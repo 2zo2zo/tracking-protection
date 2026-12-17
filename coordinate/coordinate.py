@@ -4,12 +4,17 @@
 
 # coordinate.py — tracing(YOLO) 사람 박스 → 차선(흰 우드락 + 노란 테이프) 기준 좌표
 #
-# 좌표 규약: x = 차선 중앙 0, 오른쪽 + / y = 로봇(카메라) 위치 0, 차선 방향 전방 + (단위 m)
-#           로봇이 차선에 대해 틀어져 있으면(ψ ≠ 0) x는 차선 중앙선까지의 수직 거리, y는 차선 방향으로 잰 거리
+# 좌표 규약 (출력, 단위 m) — 차량 기준 축: x = 정면(종방향), y = 횡방향(왼쪽 +), 위에서 볼 때 반시계가 +
+#   x = 로봇(카메라) 위치 0, 차선 방향 전방 +
+#   y = 차선 중앙 0, 왼쪽 +
+#   ψ = 로봇이 차선에 대해 틀어진 각도, 왼쪽(반시계) +
+#   로봇이 차선에 대해 틀어져 있으면(ψ ≠ 0) x는 차선 방향으로 잰 거리, y는 차선 중앙선까지의 수직 거리
+#   x_robot, y_robot = 순수 로봇 좌표 (로봇 0, 로봇 정면 x, 로봇 왼쪽 y)
+#   (내부 계산·BEV 영상은 화면 그대로 '가로(오른쪽 +), 앞' 순서를 쓰고, 결과를 낼 때만 위 규약으로 바꿈)
 #
 # 하는 일 (매 프레임)
 #   1) 같은 프레임에서 노란 테이프 차선 검출 → 로봇의 차선 기준 위치 e, 방향 ψ (소실점으로 pitch 흔들림 보정)
-#   2) tracing이 준 사람 박스의 아래 중앙(발 위치)을 바닥 좌표로 → 차선 기준 (x, y)
+#   2) tracing이 준 사람 박스의 아래 중앙(발 위치)을 바닥 좌표로 → (x 정면, y 차선 중앙 기준 왼쪽 +)
 #   3) 사람별 칼만 추적 (탐지 없는 프레임은 예측) → 가장 중요한 작업자(primary) 선정
 #
 # 다른 모듈에서 쓰기
@@ -17,7 +22,7 @@
 #     proc = CoordinateProcessor()                                # 같은 폴더의 calib.npz 사용
 #     res = proc.process(frame, detections, t=time.time())
 #     res.primary      # Worker(id, x, y, vx, vy, src, in_lane, ...) 또는 None
-#     res.robot        # {"ok", "x"(=e), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
+#     res.robot        # {"ok", "y"(차선 중앙 기준 로봇 횡위치, 왼쪽 +), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
 #     res.to_dict()    # avoidance_rear / avoidance_side 로 넘길 dict (JSON 가능)
 #   한 줄로: coordinate.process(frame, detections, t)  (처음 부를 때 calib.npz로 자동 생성)
 #
@@ -30,7 +35,7 @@
 #
 # 명령 (레포 최상위에서)
 #     python coordinate/coordinate.py tune --source 0                       # 테이프 색 맞추기 → TAPE_COLOR에 반영
-#     python coordinate/coordinate.py calibrate --source 0 --y1 0.75 --y2 1.65  # 4점 클릭 → coordinate/calib.npz
+#     python coordinate/coordinate.py calibrate --source 0 --x1 0.75 --x2 1.65  # 4점 클릭 → coordinate/calib.npz
 #     python coordinate/coordinate.py run --source 0 [--tracing 모듈:함수] --show   # 차선·좌표 확인 (JSON 출력)
 # 필요 패키지: numpy, opencv-python  (라즈베리파이 카메라 모듈이면 picamera2)
 import argparse
@@ -656,13 +661,14 @@ def from_ultralytics(result):
 @dataclass
 class Worker:
     id: int
-    x: float              # 차선 기준 횡 [m] (차선 중앙 0, 오른쪽 +)
-    y: float              # 로봇 기준 종 [m] (로봇 0, 전방 +)
-    vx: float
-    vy: float
+    x: float              # 정면 거리 [m] (로봇 0, 차선 방향 전방 +)
+    y: float              # 횡 거리 [m] (차선 중앙 0, 왼쪽 +)
+    vx: float             # 전방 속도 [m/s]
+    vy: float             # 횡 속도 [m/s] (왼쪽 +)
     src: str              # "meas" = 이번 프레임 탐지로 갱신, "pred" = 예측만
     in_lane: bool
-    xv: float = None      # 로봇 좌표 횡 [m]
+    x_robot: float = None # 순수 로봇 좌표: 로봇 정면 [m]
+    y_robot: float = None #                로봇 왼쪽 + [m]
     u: float = None       # 이번 프레임 발 위치 픽셀 (meas일 때)
     v: float = None
     score: float = None
@@ -671,7 +677,7 @@ class Worker:
 @dataclass
 class CoordinateResult:
     t: float
-    robot: dict           # {"ok", "x" (= 차선 기준 로봇 횡위치 e), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
+    robot: dict           # {"ok", "y" (차선 중앙 기준 로봇 횡위치, 왼쪽 +), "psi_deg" (왼쪽 +), "lane_width", "lane_mode", "pitch_dv_px"}
     workers: list
     primary: Worker = None
     lane: LaneResult = field(default=None, repr=False)
@@ -738,15 +744,17 @@ class CoordinateProcessor:
         half = config.LANE_WIDTH / 2 + config.PRIMARY["lane_margin"]
         workers = []
         for tid, trk in self.tracks.tracks.items():
-            s = trk.state()
+            s = trk.state()                      # 내부: x = 가로(오른쪽 +), y = 앞
             m = meas_by_tid.get(tid) if trk.updated else None
-            xv, _ = lane_to_vehicle(s["x"], s["y"], lane, self.last_e)
-            workers.append(Worker(id=int(tid), x=s["x"], y=s["y"], vx=s["vx"], vy=s["vy"],
-                                  src="meas" if m else "pred", in_lane=bool(abs(s["x"]) < half), xv=xv,
+            xv, yv = lane_to_vehicle(s["x"], s["y"], lane, self.last_e)
+            workers.append(Worker(id=int(tid), x=s["y"], y=-s["x"], vx=s["vy"], vy=-s["vx"],      # → 출력 규약 (x 정면, y 왼쪽 +)
+                                  src="meas" if m else "pred", in_lane=bool(abs(s["x"]) < half),
+                                  x_robot=yv, y_robot=None if xv is None else -xv,
                                   u=m["u"] if m else None, v=m["v"] if m else None, score=m["score"] if m else None))
-        ahead = [w for w in workers if w.in_lane and w.y > -1.0]
-        primary = min(ahead, key=lambda w: w.y) if ahead else (min(workers, key=lambda w: np.hypot(w.x, w.y)) if workers else None)
-        robot = {"ok": lane.ok, "x": lane.e, "psi_deg": None if lane.psi is None else float(np.degrees(lane.psi)),
+        ahead = [w for w in workers if w.in_lane and w.x > -1.0]
+        primary = min(ahead, key=lambda w: w.x) if ahead else (min(workers, key=lambda w: np.hypot(w.x, w.y)) if workers else None)
+        robot = {"ok": lane.ok, "y": None if lane.e is None else -lane.e,
+                 "psi_deg": None if lane.psi is None else float(np.degrees(lane.psi)),
                  "lane_width": lane.width, "lane_mode": lane.mode, "pitch_dv_px": float(self.lane_det.dv)}
         return CoordinateResult(t=t, robot=robot, workers=workers, primary=primary, lane=lane)
 
@@ -823,7 +831,7 @@ def vehicle_H_from_lane_H(H_lane, img_size):
 
 
 def calibrate_from_clicks(img_pts, y1, y2, img_size, aligned=False):
-    """img_pts: 노란 테이프 '바깥쪽 끝' 위 4점 (왼-가까운, 오-가까운, 오-먼, 왼-먼), y1·y2: 카메라에서 종거리 [m]
+    """img_pts: 노란 테이프 '바깥쪽 끝' 위 4점 (왼-가까운, 오-가까운, 오-먼, 왼-먼), y1·y2: 카메라에서 정면 거리 [m] (명령의 --x1·--x2)
     → (로봇 좌표 H, 그때 로봇 e, ψ)"""
     lane_pts = [(-OUTER_X, y1), (OUTER_X, y1), (OUTER_X, y2), (-OUTER_X, y2)]
     H_lane = compute_homography(img_pts, lane_pts)
@@ -849,10 +857,10 @@ def preview_bev(frame, H):
 def cmd_calibrate(argv=None):
     ap = argparse.ArgumentParser(prog="coordinate.py calibrate", description=(
         "노란 테이프 바깥쪽 끝 4점을 왼-가까운 → 오-가까운 → 오-먼 → 왼-먼 순서로 클릭. "
-        "y1·y2 = 카메라에서 그 점들까지 종거리[m]. 로봇이 차선 중앙·나란하지 않아도 자동으로 보정."))
+        "x1·x2 = 카메라에서 그 점들까지 정면 거리[m]. 로봇이 차선 중앙·나란하지 않아도 자동으로 보정."))
     ap.add_argument("--source", default=str(config.CAMERA["source"]))
-    ap.add_argument("--y1", type=float, default=0.75, help="가까운 두 점의 종거리 [m]")
-    ap.add_argument("--y2", type=float, default=1.65, help="먼 두 점의 종거리 [m] (예: 우드락 끝)")
+    ap.add_argument("--x1", "--y1", dest="y1", type=float, default=0.75, help="가까운 두 점까지 정면 거리 x [m]")
+    ap.add_argument("--x2", "--y2", dest="y2", type=float, default=1.65, help="먼 두 점까지 정면 거리 x [m] (예: 우드락 끝)")
     ap.add_argument("--points", default=None, help='화면 없이: "u,v u,v u,v u,v" (클릭 순서와 같음)')
     ap.add_argument("--aligned", action="store_true", help="로봇이 차선 중앙에 나란히 있다고 보고 자세 보정 안 함")
     ap.add_argument("--out", default=config.CALIB_FILE)   # 기본: 이 파일 옆 calib.npz
@@ -1009,11 +1017,11 @@ def cmd_run(argv=None):
             for d in map(Detection.from_any, dets or []):
                 cv2.rectangle(vis, (int(d.x1), int(d.y1)), (int(d.x2), int(d.y2)), (255, 0, 255), 2)
             r = res.robot
-            txt = f"e={r['x']:+.3f} psi={r['psi_deg']:+.1f} {r['lane_mode']}" if r["ok"] else "lane: none"
+            txt = f"robot y={r['y']:+.3f} psi={r['psi_deg']:+.1f} {r['lane_mode']}" if r["ok"] else "lane: none"
             cv2.putText(vis, txt, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
             if res.primary:
                 p = res.primary
-                cv2.putText(vis, f"worker #{p.id} x={p.x:+.2f} y={p.y:.2f} [{p.src}]", (8, 44),
+                cv2.putText(vis, f"worker #{p.id} x={p.x:.2f} y={p.y:+.2f} [{p.src}]", (8, 44),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 0, 255), 2)
             cv2.imshow("coordinate", vis)
             b = draw_bev(res.lane)

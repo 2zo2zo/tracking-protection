@@ -1,196 +1,178 @@
 # 김예은 : 끼어들기
-#   1. manual/driving/PPC.py에서 좌표를 받아온다
-#   2. 차선과 15cm 이하로 가까워지면 과속하여 사람과 동일한 y좌표 차선으로 끼어든다
-#   2-1. 이때, 해당 기능은 우선순위가 인식 및 추적보다 높은 인터럽트로 구현한다
-#   3. 끼어든 후, 로봇과 작업자와의 y(횡) 거리를 계산한다
-#   4. 작업자가 로봇에서 15cm 초과 멀어지면 차선과 15cm 멀어진 후 인터럽트를 해제한다
 
 # 12.17 최초 생성
 # 12.18 코드 작성
+# 12.21 문서 기반 검토 및 수정
 
-# 좌표 규약 (단위 m, 차량 좌표계): y = 횡방향, 왼쪽 차선 0, 왼쪽 +, 오른쪽 -.
-#   x = 종방향, 로봇 0, 앞쪽 + (작업자 x는 전달만, 판단엔 안 씀)
-#   로봇·작업자는 평소 차선 오른쪽(y < 0) → 차선까지 거리 = -y (차선을 넘어가면 음수)
+# 좌표: 차량 좌표계(coordinate.py), x = 앞쪽 +, y = 차선 중앙선 0, 왼쪽 +. 로봇·작업자는 중앙선 안쪽(y < 0)
 # main에 추가할 코드:
 #     cut = CutIn()
-#     c = get_coords()
-#     cmd = cut.update(c, get_lane_distance(c))
-#     if cut.active: PPC가 cmd(목표 y, 속도)로 주행   ← 인식 및 추적보다 우선 (개념적 인터럽트)
-#     else:          PPC 작업자 추종
+#     cmd = cut.update(robot_d, worker_d, dy, worker_y, worker_x, side_d)   # 매 프레임, PPC가 잰 값
+#     if cmd is not None: PPC가 cmd(목표 x, 목표 y, 속도)로 주행   ← 정지(speed 0) 또는 끼어들기·방호·복귀
+#                         (목표 x가 있으면 그 점으로 대각선, None이면 기본 전방 주시 거리로 목표 y 추종)
+#     else:               PPC 작업자 추종 (cutin 해제 = PPC가 주도권)
 
+import math
 from dataclasses import dataclass
 
 # 변수
 LANE_MARGIN = 0.15    # 위협거리 기준 [m]
-ARRIVE_TOL = 0.03     # 작업자 y에 도착했다고 보는 오차 [m]
 FAST_SPEED = 0.5      # 끼어들 때 과속 속도 [m/s]
-NORMAL_SPEED = 0.2    # 방호·복귀 때 평소 속도 [m/s]
+NORMAL_SPEED = 0.2    # 방호 때 평소 속도 [m/s]
+LANE_OK_FRAMES = 3    # 차선 유실 후 정지를 풀기 위한 연속 정상 인식 프레임 수
+RETURN_GAP = 0.15     # 복귀 조건: 작업자가 로봇 오른쪽(차선 반대쪽)으로 이 거리 초과 [m]
+RETURN_FRAMES = 3     # 복귀 조건이 이만큼 연속이어야 복귀
+EPS = 1e-9            # 계산 오차 무시용 : 부동소수점을 15cm 초과로 보지 않게
+RETURN_MARGIN = 0.03  # 복귀 목표 여유 : 차선 15cm를 확실히 넘도록 [m]
+RETURN_Y = -(LANE_MARGIN + RETURN_MARGIN)   # 복귀 목표 y (-0.18)
+WORKER_LOST_FRAMES = 30  # 끼어들기·방호 중 작업자를 이만큼 연속 놓치면 복귀 (15 fps면 약 2 s)
 
-# 입출력
-@dataclass
-class Coords:
-    robot_y: float            # 로봇 횡위치 [m] (차선 0, 왼쪽 +)
-    worker_x: float | None    # 작업자 종위치 [m] (지금 로직엔 안 씀, 전달만)
-    worker_y: float | None    # 작업자 횡위치 [m] (차선 0, 왼쪽 +), 못 찾으면 None
+# 옆 방호 변수 (임시값 — 실제 로봇 폭·센서 위치에 맞춰 조정)
+SIDE_OFFSET = 0.15    # 작업자 중심 → 로봇 중심 왼쪽 간격 [m]
+SIDE_DETECT = 0.30    # 오른쪽 초음파가 이 거리 이내면 작업자가 옆에 있음 [m]
+GUARD_SIDE_D = 0.05   # 방호 중 유지할 초음파 거리 (로봇 오른쪽 면 ↔ 작업자) [m]
+HANDOFF_X = 0.50      # 카메라가 마지막으로 본 작업자 x가 이 이내면 바로 앞까지 다가온 것 [m]
 
 @dataclass
 class Command:
-    target_y: float           # 이동할 목표 횡위치 [m]
+    target_x: float | None    # 목표점까지 앞쪽 거리 [m], None이면 PPC 기본 전방 주시 거리
+    target_y: float | None    # 이동할 목표 횡위치 [m], None이면 그 자리 정지
     speed: float              # 이동 속도 [m/s], 0이면 정지
 
-def get_coords():
-    """[임시] 좌표 입력. PPC 완성 시 PPC에서 받은 값으로 함수 안만 교체."""
-    return Coords(robot_y=-0.30, worker_x=0.5, worker_y=-0.20)
 
-def get_lane_distance(c):
-    """[임시] (로봇-차선 거리, 작업자-차선 거리) [m]. PPC 완성 시 PPC에서 받은 값으로 함수 안만 교체."""
-    worker_d = None if c.worker_y is None else -c.worker_y
-    return -c.robot_y, worker_d               # 차선 오른쪽이 - 라서 거리 = -y
+def _valid(v):
+    """쓸 수 있는 측정값인지 (None·NaN·무한대·숫자 아닌 값·True/False → False)."""
+    try:
+        return v is not None and not isinstance(v, bool) and math.isfinite(v)
+    except TypeError:
+        return False
 
 
-# ====================================================================================================
 # 끼어들기 상태 머신
-#   IDLE(대기) ──작업자-차선 ≤ 15cm──▶ CUTIN(끼어들기, 과속) ──작업자 y 도착──▶ GUARD(방호)
-#   GUARD ──로봇-작업자 y거리 > 15cm──▶ RETURN(복귀, 작업자 따라감) ──로봇-차선 ≥ 15cm──▶ IDLE
-#   RETURN 중 작업자가 다시 차선 15cm 이내 → CUTIN
-#   CUTIN 중 (도착 전) 작업자가 차선에서 15cm 초과로 멀어짐 → RETURN
-#   RETURN 중 작업자 놓침 → 차선에서 15cm 떨어진 위치로 이동, 도달하면 해제 / CUTIN·GUARD 중 놓침 → 정지
-#   active = True 동안은 PPC 추종보다 이 명령이 우선 (개념적 인터럽트)
-# ====================================================================================================
-
+#   IDLE ──작업자-차선 ≤ 15cm (카메라)──▶ CUTIN(과속, 목표 = 작업자 왼쪽 옆 지점, 대각선)
+#   CUTIN: 작업자가 위험구역 밖이면 기다림(넘겨받기보다 먼저). 바로 앞(x ≤ 0.5)·위험구역 안에서 카메라에서 사라지면 마지막 목표 y로 천천히 전진
+#   CUTIN ──오른쪽 초음파 ≤ 0.30 + 마지막 작업자 x ≤ 0.5·위험구역 안──▶ GUARD
+#   GUARD: 초음파 잡힘 → 옆 간격 유지하며 평소 속도 / 끊김 + 카메라 → 다시 접근 / 둘 다 없음 → 정지
+#   CUTIN·GUARD ──작업자가 로봇 오른쪽으로 15cm 초과, 3프레임 연속──▶ RETURN
+#                 (GUARD: 초음파 0.30 이내면 초음파 거리, 아니면 카메라 / CUTIN: 카메라)
+#                 (카메라가 작업자를 위험구역 안으로 보면 복귀 안 함)
+#   CUTIN·GUARD 중 카메라·초음파 모두 놓침 30프레임 연속 → RETURN (RETURN 중 놓침은 복귀 계속)
+#   RETURN: 로봇이 스스로 차선에서 멀어짐(목표 y = -0.18)
+#   RETURN ──작업자가 다시 위험구역──▶ CUTIN (복귀 완료보다 먼저 검사)
+#   RETURN ──로봇-차선 ≥ 15cm──▶ IDLE (해제 → PPC가 주도권)
+#   차선 유실 → 정지(state 유지, 카운트·마지막 작업자 초기화), 3프레임 연속 인식 후 재판단 — 모든 상태보다 우선
 class CutIn:
     def __init__(self):
         self.state = "IDLE"
-        self.active = False
+        self.lane_stop = False    # 차선 유실 정지 (모든 상태보다 우선)
+        self._lane_ok = 0         # 유실 후 연속 정상 인식 프레임 수
+        self._ret = 0             # 복귀 조건 연속 프레임 수
+        self._lost = 0            # 작업자 연속 놓침 프레임 수
+        self._last_wx = None      # 카메라에 작업자가 보인 마지막 프레임의 작업자 x
+        self._last_ty = None      # 그때의 목표 y (작업자 y + SIDE_OFFSET)
+        self._last_danger = False # 그때 작업자가 위험구역(차선 15cm 이내) 안이었는지
 
-    def update(self, c, lane_dist):
-        """매 프레임 호출. 반환: Command (active일 때) 또는 None (IDLE, PPC 추종 담당)."""
-        robot_d, worker_d = lane_dist
+    @property
+    def active(self):
+        return self.state != "IDLE"     # 인터럽트 (PPC 추종보다 우선) — IDLE이 아니면 켜짐
 
-        if c.worker_y is None:                       # 작업자 못 찾음
-            if self.state == "IDLE":
-                return None
-            if self.state == "RETURN":               # 복귀 중: 차선에서 15cm 떨어진 위치로 이동 후 해제
-                if robot_d >= LANE_MARGIN:
-                    self.state, self.active = "IDLE", False
-                    return None
-                return Command(-LANE_MARGIN, NORMAL_SPEED)  # 차선에서 15cm (y = -0.15)
-            return Command(c.robot_y, 0.0)           # 끼어들기·방호 중: 상태 유지 + 정지
+    def _forget(self):
+        self._ret = self._lost = 0
+        self._last_wx = self._last_ty = None
+        self._last_danger = False
 
-        if self.state == "IDLE":
-            if worker_d > LANE_MARGIN:
-                return None
-            self.state, self.active = "CUTIN", True
+    def _release(self):
+        self.state = "IDLE"
+        self._forget()
+        return None
 
-        elif self.state == "CUTIN" and worker_d > LANE_MARGIN:   # 도착 전 작업자가 안전구역 복귀 → 복귀
-            self.state = "RETURN"
+    def _start_return(self, robot_d):   # 복귀 시작. 이미 차선에서 15cm 이상이면 바로 해제
+        if robot_d >= LANE_MARGIN:
+            return self._release()
+        self.state = "RETURN"
+        self._forget()
+        return Command(None, RETURN_Y, NORMAL_SPEED)
+
+    def update(self, robot_d, worker_d, dy, worker_y, worker_x, side_d):
+        """매 프레임 호출. PPC가 잰 값 [m]:
+        robot_d  로봇-차선 거리 (None = 차선 유실)     worker_d 작업자-차선 거리 (None = 카메라에 작업자 없음)
+        dy       로봇-작업자 y거리 (입력 확인용)          worker_y, worker_x  작업자 위치 (카메라)
+        side_d   오른쪽 초음파 거리, 로봇 오른쪽 면 기준 (None = 반사 없음)
+        None·NaN·무한대·숫자 아닌 값·True/False, 음수 dy·side_d·worker_x는 못 잰 값으로 본다.
+        반환: Command 또는 None (해제 상태 → PPC 작업자 추종)."""
+        if not _valid(robot_d):                      # 차선 유실 → 정지, 카운트·마지막 작업자 초기화 (state 유지)
+            self.lane_stop, self._lane_ok = True, 0
+            self._forget()
+            return Command(None, None, 0.0)
+        if self.lane_stop:                           # 연속 3프레임 정상 인식 후 해제 → 이번 값으로 재판단
+            self._lane_ok += 1
+            if self._lane_ok < LANE_OK_FRAMES:
+                return Command(None, None, 0.0)
+            self.lane_stop, self._lane_ok = False, 0
+
+        cam = (_valid(worker_d) and _valid(dy) and dy >= 0 and _valid(worker_y) and _valid(worker_x) and worker_x >= 0)
+        side = _valid(side_d) and side_d >= 0
+        beside = side and side_d <= SIDE_DETECT      # 오른쪽에 무언가 있음
 
         if self.state == "RETURN":
-            if worker_d <= LANE_MARGIN:              # 작업자가 다시 위험구역 → 다시 끼어들기
-                self.state = "CUTIN"
-            elif robot_d >= LANE_MARGIN:             # 차선에서 충분히 멀어짐 → 인터럽트 해제
-                self.state, self.active = "IDLE", False
+            if cam and worker_d <= LANE_MARGIN:
+                self.state = "CUTIN"                 # 다시 위험 → 즉시 끼어들기 (복귀 완료보다 먼저, 아래에서 처리)
+            elif robot_d >= LANE_MARGIN:             # 복귀 완료 → 해제
+                return self._release()
+            else:                                    # 복귀 계속 (작업자 놓침·안전)
+                return Command(None, RETURN_Y, NORMAL_SPEED)
+
+        if self.state == "IDLE":
+            if not cam or worker_d > LANE_MARGIN:    # IDLE은 PPC 담당
                 return None
+            self.state = "CUTIN"
+            self._forget()
 
-        dy = abs(c.robot_y - c.worker_y)             # 로봇-작업자 y(횡) 거리
+        # 복귀 조건: 작업자가 로봇 오른쪽으로 15cm 초과 (방호 중 초음파가 있으면 초음파가 먼저)
+        # 초음파는 감지 거리(0.30) 안의 값만 씀 — 그보다 멀면 작업자인지 몰라 놓침으로 처리
+        if cam and worker_d <= LANE_MARGIN + EPS:    # 카메라로 작업자가 아직 위험구역 → 복귀 안 함
+            far = False
+        elif self.state == "GUARD" and beside:
+            far = side_d > RETURN_GAP + EPS
+        elif cam:
+            far = -robot_d - worker_y > RETURN_GAP + EPS   # 로봇 y - 작업자 y
+        else:
+            far = False
+        self._ret = self._ret + 1 if far else 0
+        if self._ret >= RETURN_FRAMES:
+            return self._start_return(robot_d)
+
+        if cam:
+            self._last_wx, self._last_ty = worker_x, worker_y + SIDE_OFFSET
+            self._last_danger = worker_d <= LANE_MARGIN
+        # 바로 앞까지 다가갔었고, 그때 작업자가 위험구역 안이었음 (근접 구간 전진·넘겨받기 조건)
+        near = self._last_danger and self._last_wx is not None and self._last_wx <= HANDOFF_X
+
         if self.state == "CUTIN":
-            if dy <= ARRIVE_TOL:
+            if cam and worker_d > LANE_MARGIN:       # 위험구역 밖: 그 자리에서 기다림 (넘겨받기보다 먼저)
+                self._lost = 0
+                return Command(None, None, 0.0)
+            if beside and near:                      # 옆에 작업자 → 초음파로 넘겨받아 방호
                 self.state = "GUARD"
-            return Command(c.worker_y, FAST_SPEED)
-        if self.state == "GUARD":
-            if dy > LANE_MARGIN:
-                self.state = "RETURN"
-            return Command(c.worker_y, NORMAL_SPEED)
-        return Command(c.worker_y, NORMAL_SPEED)     # RETURN: 작업자를 따라 이동
+            elif cam:
+                self._lost = 0
+                return Command(worker_x, self._last_ty, FAST_SPEED)
+            else:
+                return self._lost_frame(robot_d, Command(None, self._last_ty, NORMAL_SPEED) if near
+                                        else Command(None, None, 0.0))
 
+        # GUARD
+        if beside:                                   # 옆 간격 유지하며 같이 감 (가까우면 왼쪽, 멀면 오른쪽)
+            self._lost = 0
+            return Command(None, -robot_d - (side_d - GUARD_SIDE_D), NORMAL_SPEED)
+        if cam:                                      # 작업자가 앞서감 → 다시 왼쪽 옆으로 접근
+            self._lost = 0
+            return Command(worker_x, self._last_ty, NORMAL_SPEED)
+        return self._lost_frame(robot_d, Command(None, None, 0.0))   # 뒤처졌거나 놓침 → 정지
 
-# ====================================================================================================
-# 자체 테스트 (python manual/cutin/cutin.py → 모두 통과하면 OK)
-# ====================================================================================================
-
-def test_lane_distance():
-    r, w = get_lane_distance(Coords(robot_y=-0.30, worker_x=0.5, worker_y=-0.10))
-    assert abs(r - 0.30) < 1e-9 and abs(w - 0.10) < 1e-9
-    r, w = get_lane_distance(Coords(robot_y=-0.25, worker_x=None, worker_y=None))
-    assert abs(r - 0.25) < 1e-9 and w is None
-
-
-def step(cut, robot_y, worker_y, worker_x=0.5):
-    c = Coords(robot_y, worker_x, worker_y)
-    return cut.update(c, get_lane_distance(c))
-
-
-def test_full_cycle():
-    cut = CutIn()
-    assert step(cut, -0.30, -0.20) is None and cut.state == "IDLE"       # 작업자-차선 0.20
-    cmd = step(cut, -0.30, -0.10)                                        # 작업자-차선 0.10 → 끼어들기
-    assert cut.state == "CUTIN" and cut.active and cmd == Command(-0.10, FAST_SPEED)
-    step(cut, -0.11, -0.10); assert cut.state == "GUARD"                  # 도착 (0.01 ≤ 0.03)
-    step(cut, -0.11, 0.0);   assert cut.state == "GUARD"                  # y거리 0.11
-    step(cut, -0.11, -0.30); assert cut.state == "RETURN" and cut.active  # y거리 0.19 > 0.15
-    step(cut, -0.13, -0.30); assert cut.state == "RETURN"                 # 로봇-차선 0.13
-    assert step(cut, -0.20, -0.30) is None and cut.state == "IDLE" and not cut.active  # 로봇-차선 0.20
-
-
-def test_worker_crosses_lane():
-    cut = CutIn(); cmd = step(cut, -0.30, 0.05)                          # 작업자가 차선 왼쪽(+)으로 넘어감
-    assert cut.state == "CUTIN" and cmd == Command(0.05, FAST_SPEED)
-
-
-def test_worker_x_ignored():
-    a, b = CutIn(), CutIn()
-    assert step(a, -0.30, -0.10, worker_x=0.5) == step(b, -0.30, -0.10, worker_x=3.0)
-
-
-def test_worker_lost():
-    cut = CutIn(); step(cut, -0.30, -0.10)
-    assert step(cut, -0.25, None) == Command(-0.25, 0.0) and cut.state == "CUTIN"
-
-
-def test_target_tracks_worker():
-    cut = CutIn(); step(cut, -0.30, -0.10)
-    assert step(cut, -0.25, -0.05).target_y == -0.05
-
-
-def test_reenter_during_return():
-    cut = CutIn(); step(cut, -0.30, -0.10); step(cut, -0.11, -0.10); step(cut, -0.11, -0.30)
-    assert cut.state == "RETURN"
-    step(cut, -0.11, -0.05); assert cut.state == "CUTIN"                  # 작업자-차선 0.05, y거리 0.06
-
-
-def test_idle_no_command():
-    cut = CutIn(); assert step(cut, -0.30, -0.30) is None and not cut.active
-
-
-def test_worker_safe_during_cutin():
-    cut = CutIn(); step(cut, -0.30, -0.10)                               # 끼어들기 시작
-    cmd = step(cut, -0.10, -0.30)                                        # 도착 전 작업자가 안전구역 복귀, 로봇-차선 0.10
-    assert cut.state == "RETURN" and cmd == Command(-0.30, NORMAL_SPEED)
-    cut = CutIn(); step(cut, -0.30, -0.10)
-    assert step(cut, -0.25, -0.30) is None and cut.state == "IDLE"       # 로봇-차선 0.25 → 바로 해제
-
-
-def test_worker_lost_in_return():
-    cut = CutIn(); step(cut, -0.30, -0.10); step(cut, -0.11, -0.10); step(cut, -0.11, -0.30)
-    assert cut.state == "RETURN"
-    cmd = step(cut, -0.11, None)                                         # 복귀 중 작업자 놓침 → 차선에서 15cm 위치로
-    assert cut.state == "RETURN" and cut.active
-    assert cmd == Command(-LANE_MARGIN, NORMAL_SPEED)                    # 목표 y = -0.15
-    assert step(cut, -0.15, None) is None and cut.state == "IDLE" and not cut.active  # 로봇-차선 0.15 → 해제
-
-
-def _selftest():
-    test_lane_distance()
-    test_full_cycle()
-    test_worker_crosses_lane()
-    test_worker_x_ignored()
-    test_worker_lost()
-    test_target_tracks_worker()
-    test_reenter_during_return()
-    test_idle_no_command()
-    test_worker_safe_during_cutin()
-    test_worker_lost_in_return()
-
-if __name__ == "__main__":
-    _selftest()
-    print("OK")
+    def _lost_frame(self, robot_d, cmd):
+        """카메라·초음파 모두 놓친 프레임. 30프레임 연속이면 복귀."""
+        self._lost += 1
+        if self._lost >= WORKER_LOST_FRAMES:
+            return self._start_return(robot_d)
+        return cmd

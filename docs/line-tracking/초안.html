@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>라인 추적 인터페이스</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: single reading column, wide tables scroll inside their own box; lane-tape accent */
+:root{
+  --bg:#f7f8f6; --surface:#ffffff; --fg:#1b1f1d; --mute:#5d6661; --line:#d9ddd8;
+  --accent:#c2412d; --accent-soft:#fde8e4; --in:#1f6f8b; --out:#7a3f9d;
+  --font-body:"Noto Sans KR",system-ui,sans-serif; --font-head:"Space Grotesk","Noto Sans KR",sans-serif; --font-mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#121514; --surface:#1a1e1c; --fg:#e7ebe8; --mute:#9aa49e; --line:#2d3330;
+  --accent:#ff7a63; --accent-soft:#3b1f1a; --in:#5fb6d4; --out:#c597e3; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#121514; --surface:#1a1e1c; --fg:#e7ebe8; --mute:#9aa49e; --line:#2d3330;
+  --accent:#ff7a63; --accent-soft:#3b1f1a; --in:#5fb6d4; --out:#c597e3; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.65 var(--font-body)}
+.wrap{max-width:960px;margin:0 auto;padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:40px}
+header{display:grid;gap:10px;border-left:6px solid var(--accent);padding-left:16px}
+h1{font:700 clamp(28px,4vw,38px)/1.15 var(--font-head);margin:0;text-wrap:balance}
+h2{font:700 21px/1.3 var(--font-head);margin:0 0 12px;text-wrap:balance}
+h3{font:600 16px/1.4 var(--font-head);margin:20px 0 8px}
+p{margin:0 0 10px;max-width:68ch}
+.meta{display:flex;flex-wrap:wrap;gap:8px 16px;color:var(--mute);font-size:13px}
+.pill{display:inline-block;font:600 11px/1 var(--font-mono);letter-spacing:.04em;padding:4px 7px;border-radius:4px;white-space:nowrap}
+.draft{background:var(--accent-soft);color:var(--fg);border:1px solid var(--accent)}
+.in{color:var(--in);border:1px solid var(--in)}
+.out{color:var(--out);border:1px solid var(--out)}
+code,.mono{font-family:var(--font-mono);font-size:.88em}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;min-width:620px;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{font:600 12px/1.3 var(--font-head);letter-spacing:.03em;color:var(--mute);background:var(--bg)}
+tr:last-child td{border-bottom:0}
+td:first-child{font-family:var(--font-mono);font-size:13px;white-space:nowrap}
+pre{margin:0;overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:14px 16px;font:13px/1.6 var(--font-mono)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.two>div{min-width:0}
+ul,ol{margin:0;padding-left:20px;display:grid;gap:4px}
+.mermaid{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto;margin:0}
+.prio{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px}
+.prio .arrow{color:var(--mute)}
+.note{border-left:3px solid var(--accent);padding:4px 0 4px 12px;color:var(--mute);font-size:14px;max-width:72ch}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+<header>
+  <div class="meta"><span class="pill draft">초안</span><span>2026-12-22</span><span>라인 추적 담당</span><span class="mono">auto/driving/driving.py</span><span>모드 2</span></div>
+  <h1>라인 추적 인터페이스 설계</h1>
+  <p>모드 2에서 방호 중이 아닐 때의 주행을 맡는 모듈입니다. 왼쪽 라인을 따라 앞뒤로 왕복하고, 틀어지거나 벗어나면 멈춰서 바로잡고, 방호가 끝나면 주행 위치로 돌아옵니다.</p>
+</header>
+
+<section>
+  <h2>역할 범위</h2>
+  <div class="two">
+    <div><h3>하는 일</h3><ul>
+      <li>한쪽 라인을 따라 종방향 왕복 주행 (회전 없이 전진, 차선 끝에서 후진)</li>
+      <li>헤딩 오차 보정, 라인 거리 d₀ 보정</li>
+      <li>차선을 놓치면 정지</li>
+      <li>방호에 제어권 넘기기, 방호 해제 후 주행 위치로 복귀</li></ul></div>
+    <div><h3>하지 않는 일</h3><ul>
+      <li>차선 인식, y·ψ 계산 — 좌표 전처리</li>
+      <li>위험 판단, 방호 이동 — 측면 방호 (인지판단·끼어들기)</li>
+      <li>작업자 인식·추적 — 인식·추적</li>
+      <li>모드 전환, 모터 최종 구동 — 통합</li></ul></div>
+  </div>
+</section>
+
+<section>
+  <h2>좌표와 오차</h2>
+  <p>좌표 전처리(<code>coordinate.py</code>) 규약을 그대로 따릅니다. 헤딩·거리 오차는 <b>전방 카메라</b>로 측정합니다. 직선 차선이라 후진할 때도 전방 카메라 값이 그대로 맞습니다. 후방 카메라는 후진 중 차선 끝 판단에만 씁니다.</p>
+  <div class="scroll"><table>
+    <tr><th>기호</th><th>의미</th><th>부호 / 식</th></tr>
+    <tr><td>y</td><td>차선 중앙에서 로봇까지 옆 거리</td><td>왼쪽 +</td></tr>
+    <tr><td>ψ</td><td>헤딩 오차 (차선 대비 로봇 방향)</td><td>왼쪽(반시계) +. 좌표 전처리가 ±10°로 자름</td></tr>
+    <tr><td>side</td><td>따라갈 라인</td><td>+1 왼쪽 라인 (기본), −1 오른쪽 라인</td></tr>
+    <tr><td>d</td><td>따라가는 라인(테이프 중심선)까지 거리</td><td>왼쪽: W/2 − y, 오른쪽: y + W/2</td></tr>
+    <tr><td>y₀</td><td>목표 옆 위치</td><td>side · (W/2 − d₀). 왼쪽 라인, d₀ = 0.15 m이면 약 +0.14 m</td></tr>
+    <tr><td>x_far</td><td>따라가는 라인에서 가장 멀리 보이는 점까지 종거리</td><td>차선 끝 판단용</td></tr>
+    <tr><td>vx, vy, wz</td><td>로봇 좌표계 명령</td><td>정면 +, 왼쪽 +, 반시계 +</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <h2><span class="pill in">IN</span> 입력</h2>
+  <div class="scroll"><table>
+    <tr><th>이름</th><th>보내는 쪽</th><th>필드</th><th>비고</th></tr>
+    <tr><td>robot</td><td>좌표 전처리 (전방 카메라)</td><td><code>ok</code>, <code>y</code>, <code>psi_deg</code>, <code>lane_width</code>, <code>lane_mode</code>, <code>x_far</code></td><td><code>process(frame, None).robot</code>. <code>x_far</code>는 추가 요청 항목. 프레임마다</td></tr>
+    <tr><td>rear_x_far</td><td>좌표 전처리 (후방 카메라)</td><td><code>float | None</code></td><td>후진 중 차선 끝 판단용. 후방 카메라 보정 파일 필요</td></tr>
+    <tr><td>takeover</td><td>측면 방호</td><td><code>bool</code></td><td>방호가 제어권을 가져감 (CutinSide mode ≠ 0)</td></tr>
+    <tr><td>resume</td><td>측면 방호</td><td><code>bool</code></td><td>방호 해제, 주행 위치 복귀 요청 (mode == 3)</td></tr>
+    <tr><td>guard_cmd</td><td>측면 방호</td><td><code>(vx, vy)</code> m/s</td><td>방호 중 매 프레임 이동 명령. 방호 중 횡이동량을 적분해 두는 데 씀</td></tr>
+    <tr><td>설정</td><td>통합</td><td><code>follow_side</code>, <code>d0</code>, <code>speed</code></td><td>시작할 때 한 번. 기본 왼쪽, 0.15 m</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <h2><span class="pill out">OUT</span> 출력</h2>
+  <div class="scroll"><table>
+    <tr><th>이름</th><th>받는 쪽</th><th>필드</th><th>비고</th></tr>
+    <tr><td>DriveCommand</td><td>모터 구동</td><td><code>vx</code>, <code>vy</code> (m/s), <code>wz</code> (rad/s)</td><td>방호 중(YIELD)에는 <code>None</code>. 방호 명령이 모터를 씀</td></tr>
+    <tr><td>DriveStatus</td><td>통합</td><td><code>state</code>, <code>direction</code>, <code>returned</code>, <code>lane_ok</code>, <code>alarm</code></td><td><code>returned</code>는 RETURN → DRIVE 때 한 번 True. <code>alarm</code>은 복귀 실패 정지</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <h2>상태 머신</h2>
+  <p class="prio">우선순위 <b>방호(takeover)</b><span class="arrow">›</span><b>차선 소실(HOLD)</b><span class="arrow">›</span><b>헤딩 보정</b><span class="arrow">›</span><b>거리 보정</b><span class="arrow">›</span>주행</p>
+<pre class="mermaid">
+stateDiagram-v2
+  [*] --> DRIVE
+  DRIVE --> ALIGN_YAW: |ψ| > a_ψ
+  DRIVE --> ALIGN_LAT: |y₀−y| > a_d
+  ALIGN_YAW --> ALIGN_LAT: |ψ| < b_ψ, 거리도 벗어남
+  ALIGN_YAW --> DRIVE: |ψ| < b_ψ
+  ALIGN_LAT --> DRIVE: |y₀−y| < b_d
+  DRIVE --> DRIVE: 차선 끝 → 방향 반전
+  DRIVE --> HOLD: 차선 소실
+  HOLD --> DRIVE: 차선 다시 보임
+  DRIVE --> YIELD: takeover
+  ALIGN_YAW --> YIELD: takeover
+  ALIGN_LAT --> YIELD: takeover
+  YIELD --> RETURN: resume
+  RETURN --> DRIVE: y, ψ 정렬 완료
+  RETURN --> HOLD: 되돌아가도 차선 없음
+</pre>
+  <div class="scroll" style="margin-top:16px"><table>
+    <tr><th>상태</th><th>명령 (vx, vy, wz)</th><th>다음 상태 조건</th></tr>
+    <tr><td>DRIVE</td><td>(direction · speed, 0, 0)</td><td>|ψ| &gt; a_ψ → ALIGN_YAW · |y₀−y| &gt; a_d → ALIGN_LAT · 차선 끝 → direction 반전</td></tr>
+    <tr><td>ALIGN_YAW</td><td>(0, 0, −k_ψ·ψ)</td><td>|ψ| &lt; b_ψ → 거리도 벗어났으면 ALIGN_LAT, 아니면 DRIVE</td></tr>
+    <tr><td>ALIGN_LAT</td><td>(0, k_y·(y₀−y), 0)</td><td>|y₀−y| &lt; b_d → DRIVE</td></tr>
+    <tr><td>HOLD</td><td>(0, 0, 0)</td><td>robot.ok → DRIVE</td></tr>
+    <tr><td>YIELD</td><td>None (방호에 넘김). guard_cmd 횡성분 적분</td><td>resume → RETURN</td></tr>
+    <tr><td>RETURN</td><td>차선 보임: 법선 방향 이동 + 요 정렬 / 안 보임: 적분한 횡이동만큼 저속으로 되돌아감</td><td>|y₀−y| &lt; b_d 그리고 |ψ| &lt; b_ψ → DRIVE (returned) · 다 되돌아가도 차선 없음 → HOLD (alarm)</td></tr>
+  </table></div>
+  <p class="note">시작 조건은 큰 값 a, 끝 조건은 작은 값 b로 나눠서 경계에서 상태가 떨리지 않게 합니다. 헤딩을 먼저 맞추는 이유: 틀어진 채로 vy를 주면 비스듬히 움직이고, 회전하면 카메라 위치가 옆으로 움직여 맞춰 둔 거리가 다시 틀어지기 때문입니다.</p>
+</section>
+
+<section class="two">
+  <div><h2>차선 끝 판단</h2>
+  <p>구역이 사각형이라 직선 차선은 끝에서 끊깁니다. 따라가는 라인의 가장 먼 점까지 거리 <code>x_far</code>가 줄어들다가 기준 아래로 내려오면 끝으로 봅니다.</p>
+<pre>x_far_진행방향 = robot.x_far    (전진, 전방 카메라)
+               = rear_x_far      (후진, 후방 카메라)
+at_end = x_far_진행방향 &lt; X_END  # N 프레임 연속</pre>
+  <p class="note">순간적인 인식 실패는 x_far가 갑자기 사라지고, 차선 끝은 점점 짧아집니다. N 프레임 연속 조건으로 둘을 구분합니다.</p></div>
+  <div><h2>RETURN: 주행 위치로 복귀</h2>
+  <ol>
+    <li>YIELD 동안 방호 명령의 횡속도를 적분: <code>Δy_guard += guard_vy · dt</code></li>
+    <li>RETURN 진입 시 차선이 보이면 가장 가까운 라인 쪽 <code>side = sign(y)</code>로 고정하고 아래 식으로 복귀</li>
+    <li>차선이 안 보이면 <code>vy = −sign(Δy_guard) · V_SEARCH</code>로 천천히 되돌아가다가 차선이 보이면 2번으로</li>
+    <li>|Δy_guard|만큼 다 되돌아가도 안 보이면 정지하고 alarm</li>
+  </ol>
+<pre>y₀    = side · (W/2 − d₀)
+v_lat = clamp(k_y·(y₀ − y), ±V_LAT_MAX)
+vx    = −v_lat · sin ψ        # 라인 법선 방향
+vy    =  v_lat · cos ψ
+wz    = −k_ψ · ψ              # 동시에 요 정렬</pre></div>
+</section>
+
+<section>
+  <h2>Python 시그니처</h2>
+  <p>모드 1 끼어들기와 같은 모양입니다. 방호 중에는 명령 자리에 None을 돌려줍니다.</p>
+<pre>@dataclass
+class DriveCommand: vx: float; vy: float; wz: float
+@dataclass
+class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; alarm: bool
+
+class LineTracker:
+    def __init__(self, follow_side: int = +1, d0: float = 0.15, speed: float = SPEED): ...
+    state: str      # "DRIVE" | "ALIGN_YAW" | "ALIGN_LAT" | "HOLD" | "YIELD" | "RETURN"
+    direction: int  # +1 전진, −1 후진
+
+    def update(self, robot: dict, rear_x_far: float | None,
+               takeover: bool, resume: bool, guard_cmd: tuple[float, float],
+               dt: float) -> tuple[DriveCommand | None, DriveStatus]: ...</pre>
+</section>
+
+<section>
+  <h2>상수</h2>
+  <p>값이 적힌 것은 실험 전 시작값입니다. 게인과 속도는 실차 시험으로 맞춥니다.</p>
+  <div class="scroll"><table>
+    <tr><th>이름</th><th>값</th><th>의미</th></tr>
+    <tr><td>FOLLOW_SIDE</td><td>+1 (왼쪽 라인)</td><td>기본으로 따라갈 라인</td></tr>
+    <tr><td>D0</td><td>0.15 m</td><td>따라가는 라인과의 목표 간격</td></tr>
+    <tr><td>A_D / B_D</td><td>0.03 m / 0.01 m</td><td>거리 보정 시작 / 끝</td></tr>
+    <tr><td>A_PSI / B_PSI</td><td>5° / 2°</td><td>헤딩 보정 시작 / 끝</td></tr>
+    <tr><td>X_END</td><td>0.50 m</td><td>차선 끝 판단 거리 (카메라 최소 시야 약 0.35 m보다 크게)</td></tr>
+    <tr><td>END_FRAMES</td><td>5</td><td>차선 끝으로 보기 위한 연속 프레임 수</td></tr>
+    <tr><td>V_SEARCH</td><td>0.05 m/s</td><td>차선을 못 찾을 때 되돌아가는 횡속도</td></tr>
+    <tr><td>K_Y / K_PSI</td><td>실험으로 조정</td><td>횡·요 게인</td></tr>
+    <tr><td>SPEED / V_LAT_MAX</td><td>실험으로 조정</td><td>종방향 속도 / 복귀 횡이동 최대 속도</td></tr>
+  </table></div>
+</section>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>if (window.mermaid) mermaid.initialize({startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default"});</script>
+</body>
+</html>

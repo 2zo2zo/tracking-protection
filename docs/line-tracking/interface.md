@@ -1,0 +1,123 @@
+# 라인 추적(모드 2) 인터페이스
+
+작성: 2026-12-22 / 라인 추적 담당 / 대상 코드: `auto/driving/driving.py` (시험: `auto/driving/fake_input.py`)
+요청 사항은 [requests.md](requests.md)에 따로 정리.
+
+## 1. 역할 범위
+
+모드 2(자율주행하다 따라가서 끼어드는 모드)에서 **방호 중이 아닐 때의 주행**을 맡는다.
+
+| 하는 일 | 하지 않는 일 |
+|---|---|
+| 한쪽 라인을 따라 종방향 왕복 주행 (회전 없이 전진, 차선 끝에서 후진) | 차선 인식, y·ψ 계산 — 좌표 전처리 |
+| 헤딩 오차 보정, 라인 거리 d₀ 보정 | 위험 판단, 방호 이동 — 측면 방호 |
+| 차선을 놓치면 정지 | 작업자 인식·추적 — 인식·추적 |
+| 방호에 제어권 넘기기, 방호 해제 후 주행 위치로 복귀 | 모드 전환, 모터 최종 구동 — 통합 |
+
+## 2. 좌표와 오차 (coordinate.py 규약)
+
+| 기호 | 의미 | 부호 / 식 |
+|---|---|---|
+| `y` | 차선 중앙에서 로봇까지 옆 거리 [m] | 왼쪽 + |
+| `ψ` | 헤딩 오차 (차선 대비 로봇 방향) | 왼쪽(반시계) +. 입력은 `psi_deg`, 좌표 전처리가 ±10°로 자름 |
+| `side` | 따라갈 라인 | +1 왼쪽 라인 (기본), −1 오른쪽 라인 |
+| `y₀` | 목표 옆 위치 | `side · (W/2 − d₀)`. 왼쪽 라인, d₀ = 0.15 m, W = 0.58 m이면 +0.14 m |
+| `x_far` | 진행 방향 라인에서 가장 멀리 보이는 점까지 종거리 [m] | 차선 끝 판단용 |
+| `vx, vy, wz` | 로봇 좌표계 명령 [m/s, m/s, rad/s] | 정면 +, 왼쪽 +, 반시계 + |
+
+- 헤딩·거리 오차는 **전방 카메라**로 측정한다. 직선 차선이라 후진할 때도 그대로 맞다.
+- 후방 카메라는 후진 중 차선 끝 판단(`rear_x_far`)에만 쓴다.
+
+## 3. 입력
+
+| 인자 | 보내는 쪽 | 형식 | 비고 |
+|---|---|---|---|
+| `robot` | 좌표 전처리 (전방 카메라) | `dict`: `ok`, `y`, `psi_deg`, `lane_width`, `lane_mode`, `x_far` | `process(frame, None).robot`. **`x_far`는 추가 요청 항목** |
+| `rear_x_far` | 좌표 전처리 (후방 카메라) | `float \| None` | 후진 중 차선 끝 판단. 없으면 후진 중 방향 반전 안 함 |
+| `takeover` | 측면 방호 | `bool` | 방호가 제어권을 가짐 (`CutinResult.mode != 0`) |
+| `resume` | 측면 방호 | `bool` | 방호 해제, 복귀 요청 (`mode == 3`) |
+| `guard_cmd` | 측면 방호 | `(vx, vy)` [m/s] | 방호 중 매 프레임 명령. 횡성분을 적분해 둠 |
+| `dt` | 통합 (메인 루프) | `float` [s] | 직전 호출과의 시간 차 |
+| 생성자 인자 | 통합 | `follow_side`, `d0`, `speed` | 기본 +1, 0.15 m, 0.15 m/s |
+
+## 4. 출력
+
+| 이름 | 받는 쪽 | 형식 | 비고 |
+|---|---|---|---|
+| `DriveCommand` | 통합 → 모터 | `vx`, `vy`, `wz` | **방호 중(YIELD)에는 `None`** → 방호 명령을 모터로 |
+| `DriveStatus` | 통합 | `state`, `direction`, `returned`, `lane_ok`, `alarm` | `returned`: RETURN → DRIVE 때 한 번 True. `alarm`: 복귀 실패로 정지 |
+
+모터 구동은 교수님 자료 `raspbot_setup/files/examples/mecanum.py`의 `drive(vx, vy, wz)`를 쓴다 (메카넘 역기구학 포함, 축 방향 동일, 단위 PWM −255~255). 변환은 `to_pwm(cmd)`.
+
+## 5. 상태 머신
+
+우선순위: **방호(takeover)** > **복귀(RETURN)** > **차선 소실(HOLD)** > 헤딩 보정 > 거리 보정 > 주행
+
+```
+                 |ψ| > A_PSI                    |e| > A_D
+   ┌──────────▶ ALIGN_YAW ──(|ψ| < B_PSI)──▶ ALIGN_LAT ──(|e| < B_D)──┐
+   │                                                                   ▼
+ DRIVE ◀──────────────────────────────────────────────────────────── DRIVE
+   │   차선 끝(x_far < X_END, 5프레임) → direction 반전
+   ├──(차선 소실)──▶ HOLD ──(차선 보임)──▶ DRIVE
+   └──(takeover)──▶ YIELD ──(resume 또는 takeover 꺼짐)──▶ RETURN ──(정렬 완료)──▶ DRIVE
+                                                            └──(되돌아가도 차선 없음)──▶ HOLD (alarm)
+```
+
+| 상태 | 명령 (vx, vy, wz) | 다음 상태 조건 |
+|---|---|---|
+| `DRIVE` | (direction · speed, 0, 0) | \|ψ\| > A_PSI → ALIGN_YAW · \|e\| > A_D → ALIGN_LAT · 차선 끝 → direction 반전 |
+| `ALIGN_YAW` | (0, 0, −K_PSI·ψ) | \|ψ\| < B_PSI → 거리도 벗어났으면 ALIGN_LAT, 아니면 DRIVE |
+| `ALIGN_LAT` | (0, K_Y·e, 0) | \|e\| < B_D → DRIVE · \|ψ\| > A_PSI → ALIGN_YAW |
+| `HOLD` | (0, 0, 0) | 차선 보임 → DRIVE |
+| `YIELD` | `None` | resume 또는 takeover 꺼짐 → RETURN |
+| `RETURN` | 아래 식 | \|e\| < B_D 그리고 \|ψ\| < B_PSI → DRIVE (returned) · 되돌아가도 차선 없음 → HOLD (alarm) |
+
+`e = y₀ − y`. 시작 조건은 큰 값 A, 끝 조건은 작은 값 B로 나눠 경계에서 상태가 떨리지 않게 한다.
+헤딩을 먼저 맞추는 이유: 틀어진 채로 vy를 주면 비스듬히 움직이고, 회전하면 카메라 위치가 옆으로 움직여 맞춰 둔 거리가 다시 틀어진다.
+
+### RETURN: 주행 위치로 복귀
+
+1. YIELD 동안 방호 명령 횡속도를 적분: `Δy_guard += guard_vy · dt`
+2. 차선이 보이면 진입 순간 가장 가까운 라인 `side = sign(y)`로 고정하고 (이후 그 라인을 따라감)
+   ```
+   v_lat = clamp(K_Y · (y₀ − y), ±V_LAT_MAX)
+   vx = −v_lat · sin ψ,  vy = v_lat · cos ψ,  wz = −K_PSI · ψ     # 라인 법선 방향 + 요 정렬
+   ```
+3. 차선이 안 보이면 `vy = −sign(Δy_guard) · V_SEARCH`로 되돌아가다가 보이면 2번으로
+4. |Δy_guard|만큼 다 되돌아가도 안 보이면 HOLD + alarm
+
+명령값 적분이라 바퀴 슬립만큼 오차가 있다. 차선이 보이는 순간 카메라 기준으로 넘어간다.
+
+## 6. Python 인터페이스
+
+```python
+from driving import LineTracker, to_pwm
+from mecanum import drive
+
+tracker = LineTracker(follow_side=+1, d0=0.15, speed=0.15)
+cmd, status = tracker.update(robot, rear_x_far, takeover, resume, guard_cmd, dt)
+if cmd is not None:
+    drive(*to_pwm(cmd))
+
+@dataclass
+class DriveCommand: vx: float = 0.0; vy: float = 0.0; wz: float = 0.0
+@dataclass
+class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; alarm: bool
+```
+
+## 7. 상수 (driving.py 상단, 실차 시험으로 조정)
+
+| 이름 | 값 | 의미 |
+|---|---|---|
+| `FOLLOW_SIDE` | +1 | 기본으로 따라갈 라인 (왼쪽) |
+| `D0` | 0.15 m | 라인(테이프 중심선)과의 목표 간격 |
+| `SPEED` | 0.15 m/s | 종방향 속도 |
+| `A_D` / `B_D` | 0.03 / 0.01 m | 거리 보정 시작 / 끝 |
+| `A_PSI` / `B_PSI` | 5° / 2° | 헤딩 보정 시작 / 끝 |
+| `K_Y` / `K_PSI` | 1.5 / 2.0 [1/s] | 횡·요 게인 |
+| `V_LAT_MAX` / `WZ_MAX` | 0.15 m/s / 0.8 rad/s | 횡이동·회전 최대 |
+| `X_END` / `END_FRAMES` | 0.50 m / 5 | 차선 끝 판단 |
+| `V_SEARCH` | 0.05 m/s | 복귀 중 차선 찾기 횡속도 |
+| `LANE_WIDTH` | 0.58 m | `lane_width`가 없을 때 (coordinate.LANE_WIDTH) |
+| `PWM_PER_MPS` / `PWM_PER_RADPS` | 400 / 120 | m/s·rad/s → PWM. 측정해서 고칠 것 |

@@ -1,0 +1,115 @@
+# 김주형 : 라인 추적 가짜 입력 (카메라·모터 없이 driving.py 시험)
+
+# fake_input.py — 차선 위 로봇을 간단한 운동학으로 흉내 내서 coordinate.py 형식의 가짜 입력을 만든다.
+#
+# 실행:  python auto/driving/fake_input.py        → 시나리오 5개 실행, 상태 전이 출력, 마지막에 OK
+#
+# 가짜 세계 (차선 좌표)
+#   X = 차선 방향 위치 [m] (0 ~ LANE_LEN), Y = 차선 중앙 기준 옆 위치 [m] (왼쪽 +), PSI = 헤딩 [rad]
+#   카메라 = 로봇 위치 그대로 (카메라 장착 오프셋, 잡음, 지연 없음)
+
+import math
+from driving import LineTracker, D0, B_D, B_PSI
+
+DT = 0.05
+LANE_LEN = 3.0          # 직선 차선 길이 [m] (사각형 구역의 한 변)
+W = 0.58                # 테이프 중심선 사이 폭 [m]
+VIS_Y = 0.45            # |Y|가 이보다 크면 카메라에 차선이 안 보인다고 가정
+FIT_MAX = 1.8           # coordinate.py가 피팅하는 최대 거리 (x_far 상한)
+PSI_CLIP = 10.0         # coordinate.py가 자르는 헤딩 [deg]
+
+
+class FakeWorld:
+    def __init__(self, x=1.0, y=W / 2 - D0, psi_deg=0.0):    # 기본: 왼쪽 라인에서 d0 위치
+        self.x, self.y, self.psi = x, y, math.radians(psi_deg)
+        self.lane_visible = True        # 시나리오에서 강제로 끌 수 있음
+
+    # ---- 가짜 센서 (coordinate.py res.robot 형식 + x_far) ----
+    def robot(self):
+        ok = self.lane_visible and abs(self.y) < VIS_Y
+        if not ok:
+            return {"ok": False, "y": None, "psi_deg": None, "lane_width": None,
+                    "lane_mode": "none", "x_far": None}
+        psi_deg = max(-PSI_CLIP, min(PSI_CLIP, math.degrees(self.psi)))
+        return {"ok": True, "y": self.y, "psi_deg": psi_deg, "lane_width": W,
+                "lane_mode": "left_only", "x_far": min(FIT_MAX, LANE_LEN - self.x)}
+
+    def rear_x_far(self):
+        return min(FIT_MAX, self.x) if abs(self.y) < VIS_Y else None
+
+    # ---- 로봇 좌표계 명령 → 차선 좌표계 이동 ----
+    def move(self, vx, vy, wz, dt=DT):
+        c, s = math.cos(self.psi), math.sin(self.psi)
+        self.x += (vx * c - vy * s) * dt
+        self.y += (vx * s + vy * c) * dt
+        self.psi += wz * dt
+
+
+def run(name, world, steps, tracker=None, guard=None, hide=None):
+    """steps 프레임 동안 실행. guard(k) → (takeover, resume, (gvx, gvy)), hide(k) → 차선 숨김 여부."""
+    tracker = tracker or LineTracker()
+    print(f"\n== {name}")
+    states, dirs, last, returned = [], [], None, False
+    for k in range(steps):
+        takeover, resume, gcmd = guard(k) if guard else (False, False, (0.0, 0.0))
+        world.lane_visible = not (hide and hide(k))
+        cmd, st = tracker.update(world.robot(), world.rear_x_far(), takeover, resume, gcmd, DT)
+        if cmd is None:                         # 방호 중 → 방호 명령으로 이동 (차선 좌표계로 근사)
+            world.x += gcmd[0] * DT
+            world.y += gcmd[1] * DT
+        else:
+            world.move(cmd.vx, cmd.vy, cmd.wz)
+        returned |= st.returned
+        if not dirs or dirs[-1] != st.direction:
+            dirs.append(st.direction)
+        tag = f"{st.state}/{'+' if st.direction > 0 else '-'}"
+        if tag != last:
+            print(f"  t={k * DT:5.2f}s  {tag:14s} x={world.x:5.2f} y={world.y:+.3f} "
+                  f"psi={math.degrees(world.psi):+5.1f}°  alarm={st.alarm}")
+            states.append(st.state)
+            last = tag
+    tracker.dirs = dirs                         # 방향 변화 기록 (시나리오 2 검사용)
+    return tracker, states, returned
+
+
+def y0(side):
+    return side * (W / 2 - D0)
+
+
+def main():
+    # 1) 헤딩·거리 오차가 둘 다 있으면: 헤딩 먼저 → 거리 → 주행
+    w = FakeWorld(x=1.0, y=y0(+1) - 0.08, psi_deg=8)
+    t, s, _ = run("1. 헤딩 + 거리 오차", w, 120)
+    assert s[:3] == ["ALIGN_YAW", "ALIGN_LAT", "DRIVE"], s
+    assert abs(w.y - y0(+1)) < 0.03 and abs(w.psi) < B_PSI * 1.5
+
+    # 2) 차선 끝에서 방향 반전 (전진 → 후진 → 전진)
+    w = FakeWorld(x=1.0, y=y0(+1))
+    t, s, _ = run("2. 왕복 주행", w, 700)
+    assert t.dirs[:3] == [+1, -1, +1], t.dirs
+    assert 0 < w.x < LANE_LEN, w.x
+
+    # 3) 방호 → 해제 → 가장 가까운 라인(왼쪽)으로 복귀
+    w = FakeWorld(x=1.0, y=y0(+1))
+    guard = lambda k: ((True, False, (0.05, 0.04)) if 10 <= k < 50 else
+                       (True, True, (0.0, 0.0)) if k == 50 else (False, False, (0.0, 0.0)))
+    t, s, ret = run("3. 방호 후 복귀 (차선 보임)", w, 160, guard=guard)
+    assert "YIELD" in s and "RETURN" in s and ret, s
+    assert abs(w.y - y0(+1)) < 0.03
+
+    # 4) 방호로 차선 밖까지 나감 → 방호 횡이동만큼 되돌아가며 찾기 → 가까운 라인(오른쪽)으로 복귀
+    w = FakeWorld(x=1.0, y=y0(+1))
+    guard = lambda k: ((True, False, (0.0, -0.2)) if k < 60 else (False, False, (0.0, 0.0)))
+    t, s, ret = run("4. 방호 후 복귀 (차선 안 보임)", w, 260, guard=guard)
+    assert ret and t.side == -1 and abs(w.y - y0(-1)) < 0.03, (s, t.side, w.y)
+
+    # 5) 주행 중 잠깐 차선 소실 → HOLD → 다시 주행
+    w = FakeWorld(x=1.0, y=y0(+1))
+    t, s, _ = run("5. 차선 소실", w, 60, hide=lambda k: 20 <= k < 30)
+    assert s == ["DRIVE", "HOLD", "DRIVE"], s
+
+    print("\nOK")
+
+
+if __name__ == "__main__":
+    main()

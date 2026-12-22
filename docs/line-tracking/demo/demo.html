@@ -22,22 +22,20 @@ nav button{color:var(--dim);padding:4px 0 8px;border-bottom:4px solid transparen
 nav button[aria-current=true]{color:#fff;border-color:var(--tape)}
 #note{position:absolute;right:48px;top:36px;font-size:18px;color:var(--dim)}
 #guess{position:absolute;left:48px;top:98px;font-size:20px;font-weight:700;padding:9px 16px;background:rgba(15,18,20,.72);border-left:4px solid var(--YIELD)}
-.cam{position:absolute;left:1172px;width:380px;height:285px;border:2px solid rgba(255,255,255,.28);background:#0c0e0f}
-.cam.on{border:4px solid var(--tape);background:none}
+.cam{position:absolute;left:1172px;width:380px;height:285px;border:4px solid rgba(20,23,25,.85)}
+.cam.on{border-color:var(--tape)}
 .cam span{position:absolute;left:14px;top:10px;font-size:19px;font-weight:800;text-shadow:0 1px 5px #000}
-.cam em{position:absolute;inset:0;display:grid;place-items:center;font-style:normal;font-size:20px;color:rgba(255,255,255,.38)}
-.cam.on em{display:none}
 .cam p{position:absolute;right:14px;top:11px;margin:0;font-size:18px;font-weight:700;text-shadow:0 1px 5px #000}
 #c0{top:96px}#c1{top:401px}
 #state{position:absolute;left:48px;bottom:34px;width:600px}
 #states{display:flex;gap:20px;font-size:17px;font-weight:700;color:rgba(255,255,255,.4);margin-bottom:10px}
 #now{font-size:50px;font-weight:800;line-height:1.1;letter-spacing:-.02em}
 #why{font-size:22px;line-height:1.35;margin-top:6px;height:30px;white-space:nowrap}
-#graphs{position:absolute;right:48px;bottom:30px;display:flex;gap:26px}
+#graphs{position:absolute;right:48px;bottom:20px;display:flex;gap:26px}
 .graph{width:258px;cursor:crosshair}
 .graph h2{height:26px;line-height:26px;margin:0 0 4px;font-size:16px;font-weight:700;color:var(--dim);display:flex;justify-content:space-between;align-items:center}
 .graph b{color:#fff;font-size:20px;font-variant-numeric:tabular-nums}
-.graph svg{display:block;width:258px;height:74px;overflow:visible}
+.graph svg{display:block;width:258px;height:98px;overflow:visible}
 #cmp{position:absolute;inset:0;pointer-events:none}
 #steps{position:absolute;left:48px;top:98px;display:flex;gap:10px;pointer-events:auto}
 #steps button{font-size:20px;font-weight:700;padding:9px 18px;background:rgba(15,18,20,.62);color:rgba(255,255,255,.8)}
@@ -56,10 +54,10 @@ nav button[aria-current=true]{color:#fff;border-color:var(--tape)}
   <canvas id="gl"></canvas><div id="shade"></div>
   <svg id="over" viewBox="0 0 1600 900" aria-hidden="true"></svg>
   <nav id="nav" aria-label="장면"></nav><div id="note"></div>
-  <div id="guess" hidden>방호 동작은 제 담당 기능이 아니어서 상상으로 구현한 예시입니다</div>
+  <div id="guess" hidden>방호 동작은 측면 방호 파트의 기능으로, 이해를 돕기 위한 예시입니다</div>
   <div id="live">
-    <div class="cam" id="c0"><em>꺼짐</em><span>전방 카메라</span><p></p></div>
-    <div class="cam" id="c1"><em>꺼짐</em><span>후방 카메라</span><p></p></div>
+    <div class="cam" id="c0"><span>전방 카메라</span><p></p></div>
+    <div class="cam" id="c1"><span>후방 카메라</span><p></p></div>
     <div id="state"><div id="states"></div><div id="now" role="status"></div><div id="why"></div></div>
     <div id="graphs"></div>
   </div>
@@ -247,20 +245,23 @@ function why(rows, i) {
   return WHY[r[ST]];
 }
 // 작은 그래프
-const GW = 258, GH = 74;
+const GW = 258, GH = 74, GB = 24;                                               // GB: 아래 상태 띠와 시간 글자
 class Graph {
-  constructor(name, unit, get, range, lim) { Object.assign(this, {unit, get, range, lim}); const d = this.d = document.createElement("div"); d.className = "graph"; d.innerHTML = `<h2>${name}<b></b></h2>`; this.b = d.querySelector("b"); this.s = el("svg", {viewBox: `0 0 ${GW} ${GH}`, "aria-label": name}, d); $("graphs").appendChild(d);
+  constructor(name, unit, get, range, lim) { Object.assign(this, {unit, get, range, lim}); const d = this.d = document.createElement("div"); d.className = "graph"; d.innerHTML = `<h2>${name}<b></b></h2>`; this.b = d.querySelector("b"); this.s = el("svg", {viewBox: `0 0 ${GW} ${GH + GB}`, "aria-label": name}, d); $("graphs").appendChild(d);
     const go = e => { const r = this.s.getBoundingClientRect(); t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur; render(); }; d.addEventListener("pointerdown", go); d.addEventListener("pointermove", e => e.buttons && go(e)); }
   load(rows) {
     this.rows = rows; const s = this.s, R = this.range(), y = v => GH/2 - Math.max(-1, Math.min(1, v / R)) * (GH/2 - 3), x = this.x = i => i / (rows.length - 1) * GW; s.replaceChildren();
+    const end = (rows.length - 1) * D.dt, big = end > 18 ? 5 : end > 12 ? 3 : 2;                    // 세 그래프가 같은 시간 눈금을 쓴다
     if (this.lim) el("rect", {x: 0, y: y(this.lim), width: GW, height: y(-this.lim) - y(this.lim), fill: "rgba(255,255,255,.1)"}, s);
     el("line", {x1: 0, x2: GW, y1: GH/2, y2: GH/2, stroke: "rgba(255,255,255,.4)"}, s);
+    for (let q = 0; q <= end + 1e-6; q++) { const X0 = q / end * GW, m = q % big === 0; el("line", {x1: X0, x2: X0, y1: 0, y2: GH, stroke: `rgba(255,255,255,${m ? .34 : .13})`}, s); if (m) el("text", {x: X0, y: GH + 22, "text-anchor": q ? (GW - X0 < 12 ? "end" : "middle") : "start", "font-size": 13, fill: "rgba(255,255,255,.75)"}, s, q + "초"); }
+    for (let i = 0; i < rows.length;) { let j = i; while (j < rows.length && rows[j][ST] === rows[i][ST]) j++; el("rect", {x: x(i), y: GH + 2, width: x(Math.min(j, rows.length - 1)) - x(i), height: 5, fill: `var(--${rows[i][ST]})`}, s); i = j; }
     const id = "g" + Math.random().toString(36).slice(2); this.clip = el("rect", {x: 0, y: -4, height: GH + 8, width: 0}, el("clipPath", {id}, el("defs", {}, s))); const g = el("g", {"clip-path": `url(#${id})`}, s);
     const n = this.get(rows[0]).length;
     for (let k = 0; k < n; k++) { let d = "", pen = false; rows.forEach((r, i) => { const v = this.get(r)[k]; if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); pen = true; }); el("path", {d, fill: "none", stroke: n > 1 ? (k % 2 ? "var(--right)" : "var(--left)") : "#fff", "stroke-width": 2, "stroke-linejoin": "round", ...(k > 1 ? {"stroke-dasharray": "4 3"} : {})}, g); }
-    this.h = el("circle", {r: 4, fill: "#fff"}, s); this.y = y; this.n = n;
+    this.p = el("line", {y1: -2, y2: GH + 7, stroke: "#fff", "stroke-width": 1.5}, s); this.h = el("circle", {r: 4, fill: "#fff"}, s); this.y = y; this.n = n;
   }
-  at(i, u) { const x = this.x(Math.min(i + u, this.rows.length - 1)), v = this.get(this.rows[i]); this.clip.setAttribute("width", x); this.h.setAttribute("cx", x); this.h.setAttribute("visibility", v[0] == null || this.n > 1 ? "hidden" : "visible"); if (v[0] != null) this.h.setAttribute("cy", this.y(v[0]));
+  at(i, u) { const x = this.x(Math.min(i + u, this.rows.length - 1)), v = this.get(this.rows[i]); this.clip.setAttribute("width", x); this.p.setAttribute("x1", x); this.p.setAttribute("x2", x); this.h.setAttribute("cx", x); this.h.setAttribute("visibility", v[0] == null || this.n > 1 ? "hidden" : "visible"); if (v[0] != null) this.h.setAttribute("cy", this.y(v[0]));
     this.b.innerHTML = this.n > 1 ? '<span style="color:var(--left);font-size:15px">왼쪽</span> <span style="color:var(--right);font-size:15px">오른쪽</span>' : v[0] == null ? "–" : (Math.abs(v[0]) < .05 ? "" : v[0] > 0 ? "+" : "−") + Math.abs(v[0]).toFixed(1) + this.unit; }
 }
 const graphs = [new Graph("거리 오차", " cm", r => [r[E]], () => scene === 2 ? 38 : 9, D.aD), new Graph("헤딩 오차", "°", r => [r[ST] === "YIELD" ? null : r[PSI]], () => 11, D.aPsi), new Graph("바퀴 PWM", "", r => r[PWM] || [null,null,null,null], () => 160)];
@@ -297,12 +298,12 @@ function render() {
     const back = [2.0, 1.55, 1.75][scene], tgt = [focus[0], focus[1], 0], e = [focus[0] - back * .5, focus[1] - back * .84, back * (scene === 2 ? .92 : .8)];
     main = {eye: e, V: look(e, tgt), P: persp(rad(33), 16 / 9, .05, 40, -.26, .1), box: [0, 0, 1600, 900]}; cams.push(main);
     const act = p.dir > 0 ? 0 : 1, yields = p.st === "YIELD";
-    for (const c of [0, 1]) { const E = $("c" + c), live = c === act; E.classList.toggle("on", live); E.querySelector("p").textContent = ""; if (!live) continue;
-      const b = [1172 + 4, (c ? 401 : 96) + 4, 372, 277], cam = robotCam(p, c ? -1 : 1); cam.box = b; cams.push(cam);
+    for (const c of [0, 1]) { const E = $("c" + c), live = c === act; E.classList.toggle("on", live); E.querySelector("p").textContent = "";
+      const b = [1172 + 4, (c ? 401 : 96) + 4, 372, 277], cam = robotCam(p, c ? -1 : 1); cam.box = b; cams.push(cam); if (!live) continue;
       const m = mul(cam.P, cam.V), d = c ? -1 : 1, end = d > 0 ? D.lane : 0, far = Math.min(1.8, Math.abs(end - cam.eye[0])), id = "cl"; el("rect", {x: b[0], y: b[1], width: b[2], height: b[3]}, el("clipPath", {id}, el("defs", {}, over)));
       const g = el("g", {"clip-path": `url(#${id})`}, over), at = (s, yy) => px(m, [cam.eye[0] + d * s, yy, .012], b).slice(0, 2);
       if (on && !yields) for (const yy of [HB - TW/2, -HB + TW/2]) { const main = yy > 0; el("polyline", {points: [.36,.5,.7,1,1.4,far].filter(q => q <= far).map(q => at(q, yy)).join(" "), fill: "none", stroke: main ? "#19e07a" : "rgba(25,224,122,.55)", "stroke-width": main ? 5 : 3, "stroke-linecap": "round"}, g); if (far < 1.79) { const q = at(far, yy); el("circle", {cx: q[0], cy: q[1], r: 7, fill: "none", stroke: "#ff5a3c", "stroke-width": 4}, g); } }
-      E.querySelector("p").textContent = yields ? "방호 중에는 쓰지 않음" : !on ? "라인이 안 보임" : far < 1.79 ? `차선 끝까지 ${far.toFixed(1)} m` : "라인 인식 중"; }
+      E.querySelector("p").textContent = yields ? "" : !on ? "라인이 안 보임" : far < 1.79 ? `차선 끝까지 ${far.toFixed(1)} m` : "라인 인식 중"; }
     // 상태
     $("now").textContent = p.st === "DRIVE" ? (p.dir > 0 ? "전진 주행" : "후진 주행") : KO[p.st]; $("now").style.color = `var(--${p.st})`; $("why").textContent = why(rows, i);
     for (const s of $("states").children) { const o = s.dataset.k === p.st; s.style.color = o ? `var(--${p.st})` : ""; }

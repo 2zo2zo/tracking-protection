@@ -17,6 +17,8 @@ LANE_LEN = 3.0          # 직선 차선 길이 [m] (사각형 구역의 한 변)
 W = 0.58                # 테이프 중심선 사이 폭 [m]
 VIS_Y = 0.45            # |Y|가 이보다 크면 카메라에 차선이 안 보인다고 가정
 FIT_MAX = 1.8           # coordinate.py가 피팅하는 최대 거리 (x_far 상한)
+WRONG_Y = 0.33          # 라인 밖 이 거리에서 차선을 새로 잡으면 coordinate.py가 반대쪽 라인으로 착각함
+SEE_MIN = 0.65          # 라인이 이보다 짧게 보이면 coordinate.py가 차선으로 인정하지 않음
 PSI_CLIP = 10.0         # coordinate.py가 자르는 헤딩 [deg]
 
 
@@ -25,20 +27,26 @@ class FakeWorld:
                  drift=(0.0, 0.0)):                          # 바퀴 편차: 움직일 때 더해지는 (vy, wz)
         self.x, self.y, self.psi = x, y, math.radians(psi_deg)
         self.drift = drift
+        self._wrong = {}                # 카메라별 라인 착각 [m]
         self.lane_visible = True        # 시나리오에서 강제로 끌 수 있음
 
-    # ---- 가짜 센서 (coordinate.py res.robot 형식 + x_far) ----
-    def robot(self):
-        ok = self.lane_visible and abs(self.y) < VIS_Y
+    # ---- 가짜 센서 (coordinate.py res.robot 형식 + x_far). 후방 카메라는 뒤를 보므로 y 부호가 반대 ----
+    def front(self):
+        return self._see("front", self.y, LANE_LEN - self.x)
+
+    def rear(self):
+        return self._see("rear", -self.y, self.x)
+
+    def _see(self, cam, y, x_far):
+        ok = self.lane_visible and abs(y) < VIS_Y and x_far > SEE_MIN
         if not ok:
+            self._wrong.pop(cam, None)
             return {"ok": False, "y": None, "psi_deg": None, "lane_width": None,
                     "lane_mode": "none", "x_far": None}
+        y += self._wrong.setdefault(cam, -math.copysign(W, y) if abs(y) > WRONG_Y else 0.0)
         psi_deg = max(-PSI_CLIP, min(PSI_CLIP, math.degrees(self.psi)))
-        return {"ok": True, "y": self.y, "psi_deg": psi_deg, "lane_width": W,
-                "lane_mode": "left_only", "x_far": min(FIT_MAX, LANE_LEN - self.x)}
-
-    def rear_x_far(self):
-        return min(FIT_MAX, self.x) if abs(self.y) < VIS_Y else None
+        return {"ok": True, "y": y, "psi_deg": psi_deg, "lane_width": W,
+                "lane_mode": "left_only", "x_far": min(FIT_MAX, x_far)}
 
     # ---- 로봇 좌표계 명령 → 차선 좌표계 이동 ----
     def move(self, vx, vy, wz, dt=DT):
@@ -59,7 +67,7 @@ def run(name, world, steps, tracker=None, guard=None, hide=None):
     for k in range(steps):
         takeover, resume, gcmd = guard(k) if guard else (False, False, (0.0, 0.0))
         world.lane_visible = not (hide and hide(k))
-        cmd, st = tracker.update(world.robot(), world.rear_x_far(), takeover, resume, gcmd, DT)
+        cmd, st = tracker.update(world.front(), world.rear(), takeover, resume, gcmd, DT)
         # 모든 시나리오 공통: HOLD 는 바로 0, 나머지는 변화율 제한 안에서만 바뀜
         if cmd is None:
             prev = DriveCommand()
@@ -127,7 +135,7 @@ def main():
     assert t.dirs[:3] == [+1, -1, +1], t.dirs
     assert 0 < w.x < LANE_LEN, w.x
 
-    # 3) 방호 → 해제 → 가장 가까운 라인(왼쪽)으로 복귀
+    # 3) 방호 → 해제 → 따라가던 라인(왼쪽)으로 복귀
     w = FakeWorld(x=1.0, y=y0(+1))
     guard = lambda k: ((True, False, (0.05, 0.04)) if 10 <= k < 50 else
                        (True, True, (0.0, 0.0)) if k == 50 else (False, False, (0.0, 0.0)))
@@ -135,11 +143,11 @@ def main():
     assert "YIELD" in s and "RETURN" in s and ret, s
     assert abs(w.y - y0(+1)) < 0.03
 
-    # 4) 방호로 차선 밖까지 나감 → 방호 횡이동만큼 되돌아가며 찾기 → 가까운 라인(오른쪽)으로 복귀
+    # 4) 방호로 왼쪽 라인 밖까지 나감 → 되돌아가며 찾기 → 라인을 착각한 측정값을 바로잡고 왼쪽 라인으로 복귀
     w = FakeWorld(x=1.0, y=y0(+1))
-    guard = lambda k: ((True, False, (0.0, -0.2)) if k < 60 else (False, False, (0.0, 0.0)))
+    guard = lambda k: ((True, False, (0.0, 0.2)) if k < 40 else (False, False, (0.0, 0.0)))
     t, s, ret = run("4. 방호 후 복귀 (차선 안 보임)", w, 260, guard=guard)
-    assert ret and t.side == -1 and abs(w.y - y0(-1)) < 0.03, (s, t.side, w.y)
+    assert ret and t.side == +1 and abs(w.y - y0(+1)) < 0.03, (s, t.side, w.y)
 
     # 5) 주행 중 잠깐 차선 소실 → HOLD → 다시 주행
     w = FakeWorld(x=1.0, y=y0(+1))

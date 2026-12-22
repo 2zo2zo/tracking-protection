@@ -4,7 +4,7 @@
 #                여기서는 모터와 카메라가 실제처럼 불완전한 로봇으로 시험한다.
 #
 #   모터   : 명령 → to_pwm() → 바퀴 4개. 데드밴드(출발 마찰 > 주행 마찰), 바퀴마다 다른 힘, 반응 지연
-#   카메라 : 측정 지연, 잡음, 가끔 차선 놓침, 카메라가 로봇 중심보다 앞에 달림
+#   카메라 : 측정 지연, 잡음, 가끔 차선 놓침, 전방·후방 카메라가 로봇 중심에서 앞뒤로 떨어져 달림
 #
 # 실행:  python auto/driving/sim_robot.py      → 조건별 표 출력, 마지막에 OK
 #
@@ -20,6 +20,8 @@ from driving import LineTracker, D0
 DT, SUB = 0.05, 5                    # 제어 주기 [s], 한 주기를 나눠 계산하는 수
 LANE_LEN, W = 3.0, 0.58              # 차선 길이, 테이프 중심선 사이 폭 [m]
 FIT_MAX, VIS_Y = 1.8, 0.45           # x_far 상한, 차선이 보이는 최대 |y| [m]
+WRONG_Y = 0.33                       # 라인 밖 이 거리에서 차선을 새로 잡으면 반대쪽 라인으로 착각함 [m]
+SEE_MIN = 0.65                       # 라인이 이보다 짧게 보이면 coordinate.py 가 차선으로 인정하지 않음 [m]
 WHEELS = ("FL", "FR", "RL", "RR")
 
 # 가짜 로봇의 진짜 값 (가정)
@@ -31,7 +33,7 @@ TRUE = dict(
     delay=0.15,                      # 카메라 촬영 → 좌표 출력 지연 [s]
     noise_y=0.004, noise_psi=0.4,    # 측정 잡음 (표준편차) [m], [deg]
     miss=0.0,                        # 프레임마다 차선을 놓칠 확률
-    cam_x=0.10,                      # 로봇 중심에서 카메라까지 앞쪽 거리 [m]
+    cam_x=0.10,                      # 로봇 중심에서 전방·후방 카메라까지 거리 [m]
 )
 
 
@@ -41,20 +43,25 @@ class SimRobot:
         self.x, self.y, self.psi = x, y, math.radians(psi_deg)
         self.v = dict.fromkeys(WHEELS, 0.0)        # 바퀴 속도 (run 위로 남은 PWM 단위)
         self.rng = random.Random(seed)
+        self._wrong = {+1: None, -1: None}         # 카메라별 라인 착각 [m]. None = 차선을 잡고 있지 않음
         self._q = deque()
 
-    def _measure(self):
-        y = self.y + self.p["cam_x"] * math.sin(self.psi)
-        if abs(y) > VIS_Y or self.rng.random() < self.p["miss"]:
-            return {"ok": False, "y": None, "psi_deg": None, "lane_width": None, "lane_mode": "none", "x_far": None}, None
+    def _see(self, d):
+        """카메라 하나의 res.robot. d = +1 전방, -1 후방 (뒤를 보므로 y 부호가 반대)."""
+        y = d * (self.y + d * self.p["cam_x"] * math.sin(self.psi))
+        x_far = (LANE_LEN - self.x if d > 0 else self.x) - self.p["cam_x"]
+        if abs(y) > VIS_Y or x_far < SEE_MIN or self.rng.random() < self.p["miss"]:
+            self._wrong[d] = None
+            return {"ok": False, "y": None, "psi_deg": None, "lane_width": None, "lane_mode": "none", "x_far": None}
+        if self._wrong[d] is None:
+            self._wrong[d] = -math.copysign(W, y) if abs(y) > WRONG_Y else 0.0
         psi = math.degrees(self.psi) + self.rng.gauss(0, self.p["noise_psi"])
-        return ({"ok": True, "y": y + self.rng.gauss(0, self.p["noise_y"]), "psi_deg": max(-10, min(10, psi)),
-                 "lane_width": W, "lane_mode": "left_only", "x_far": min(FIT_MAX, LANE_LEN - self.x)},
-                min(FIT_MAX, self.x))
+        return {"ok": True, "y": y + self._wrong[d] + self.rng.gauss(0, self.p["noise_y"]), "psi_deg": max(-10, min(10, psi)),
+                "lane_width": W, "lane_mode": "left_only", "x_far": min(FIT_MAX, x_far)}
 
     def camera(self):
-        """지연된 (robot dict, rear_x_far)."""
-        self._q.append(self._measure())
+        """지연된 (전방, 후방) res.robot."""
+        self._q.append((self._see(+1), self._see(-1)))
         return self._q.popleft() if len(self._q) > round(self.p["delay"] / DT) else self._q[0]
 
     def move(self, pwm):
@@ -103,8 +110,8 @@ def simulate(secs=60, pwm_min=50, k_err=1.0, offset=(0.0, 0.0), tracker=LineTrac
         n, drive, stops, first, flips = round(secs / DT), 0, 0, None, 0
         ys, ps, last, last_dir = [], [], "DRIVE", 1
         for k in range(n):
-            cam, rear = r.camera()
-            cmd, st = t.update(cam, rear, dt=DT)
+            front, rear = r.camera()
+            cmd, st = t.update(front, rear, dt=DT)
             r.move(driving.to_pwm(cmd))
             drive += st.state == "DRIVE"
             stops += st.state != "DRIVE" and last == "DRIVE"

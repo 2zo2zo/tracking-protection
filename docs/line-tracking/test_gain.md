@@ -4,7 +4,7 @@
 
 ## 1. 준비
 
-- [ ] `coordinate/calib.npz` (전방 카메라 보정 파일)
+- [ ] 카메라 보정 파일: 전방 `coordinate/calib.npz`, 후방 `coordinate/calib_rear.npz`
 - [ ] `driving.py`에 `PWM_MIN`과 속도 계수 입력 ([test_pwm.md](test_pwm.md), [test_speed.md](test_speed.md))
 - [ ] 로봇에 `raspbot_setup`, `numpy`, `opencv-python` 설치
 - [ ] 모터나 카메라를 쓰는 다른 프로그램 종료
@@ -25,7 +25,13 @@ python3 auto/driving/test_gain.py
 | 왼쪽(반시계)으로 틀기 | `헤딩`이 + |
 | 오른쪽(시계)으로 틀기 | `헤딩`이 − |
 
-카메라 번호가 0이 아니면 `--source 2`처럼 지정합니다 (picamera2는 `--source picam`).
+전방을 확인한 뒤 **후방 카메라도 같은 표로 확인**합니다. 후진할 때는 후방 카메라로 주행하기 때문입니다.
+
+```bash
+python3 auto/driving/test_gain.py --rear --source 2
+```
+
+카메라 번호는 `--source 2`처럼 지정합니다. 기본은 0번입니다 (picamera2는 `--source picam`).
 
 ## 3. 주행하며 기록
 
@@ -64,5 +70,5 @@ python3 auto/driving/test_gain.py --drive --gain 0.75
 ## 5. 알아 둘 점
 
 - **통과 기준은 임시값입니다.** 거리 1.5 cm, 헤딩 3° 안에 들어와 1초 이상 유지하면 복귀로 봅니다. 시나리오의 ±N cm, ±M°가 정해지면 `test_gain.py` 상단의 `TOL_Y`, `TOL_PSI`를 고칩니다.
-- **차선 끝에서 후진하는 동작은 시험하지 않습니다.** `x_far`가 아직 없어서 정해진 거리만 가고 멈춥니다.
+- **주행 시험은 전방 카메라로 전진만 합니다.** 차선 끝에서 후방 카메라로 바꿔 후진하는 동작은 `x_far`가 아직 없어 시험하지 않습니다.
 - picamera2를 쓰는데 테이프가 전혀 안 잡히면 빨강과 파랑이 뒤바뀌었는지 봅니다. picamera2의 `RGB888`은 이름과 달리 배열이 BGR 순서라, `coordinate.py`의 색 변환이 한 번 더 뒤집을 수 있습니다.

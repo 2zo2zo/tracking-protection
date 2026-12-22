@@ -22,18 +22,19 @@
 | `ψ` | 헤딩 오차 (차선 대비 로봇 방향) | 왼쪽(반시계) +. 입력은 `psi_deg`, 좌표 전처리가 ±10°로 자름 |
 | `side` | 따라갈 라인 | +1 왼쪽 라인 (기본), −1 오른쪽 라인 |
 | `y₀` | 목표 옆 위치 | `side · (W/2 − d₀)`. 왼쪽 라인, d₀ = 0.15 m, W = 0.58 m이면 +0.14 m |
-| `x_far` | 진행 방향 라인에서 가장 멀리 보이는 점까지 종거리 [m] | 차선 끝 판단용 |
+| `x_far` | 라인이 보이는 가장 먼 점까지 종거리 [m]. 각 카메라가 보는 방향으로 잼 | 차선 끝 판단용 |
 | `vx, vy, wz` | 로봇 좌표계 명령 [m/s, m/s, rad/s] | 정면 +, 왼쪽 +, 반시계 + |
 
-- 헤딩·거리 오차는 **전방 카메라**로 측정한다. 직선 차선이라 후진할 때도 그대로 맞다.
-- 후방 카메라는 후진 중 차선 끝 판단(`rear_x_far`)에만 쓴다.
+- 진행 방향의 카메라 하나만 쓴다. **전진은 전방(`front`), 후진은 후방(`rear`)** 카메라로 거리·헤딩·차선 끝을 모두 판단한다.
+- 후방 카메라는 뒤를 보므로 좌우(`y`) 부호가 반대이고 헤딩 부호는 같다. `driving.py`의 `from_rear()`가 변환하므로 좌표 전처리 출력을 그대로 넘긴다.
+- 후진에 후방 카메라를 쓰는 이유: 방향을 바꾼 직후 전방에는 라인이 짧게만 남아 측정이 불안정하고, 후방에는 길게 보인다.
 
 ## 3. 입력
 
 | 인자 | 보내는 쪽 | 형식 | 비고 |
 |---|---|---|---|
-| `robot` | 좌표 전처리 (전방 카메라) | `dict`: `ok`, `y`, `psi_deg`, `lane_width`, `lane_mode`, `x_far` | `process(frame, None).robot`. **`x_far`는 추가 요청 항목** |
-| `rear_x_far` | 좌표 전처리 (후방 카메라) | `float \| None` | 후진 중 차선 끝 판단. 없으면 후진 중 방향 반전 안 함 |
+| `front` | 좌표 전처리 (전방 카메라) | `dict`: `ok`, `y`, `psi_deg`, `lane_width`, `lane_mode`, `x_far` | `process(frame, None).robot`. 전진할 때 사용. **`x_far`는 추가 요청 항목** |
+| `rear` | 좌표 전처리 (후방 카메라) | `front`와 같은 형식 | 후진할 때 사용. 후방 카메라용 보정 파일 필요. 안 쓰는 쪽 카메라는 처리하지 않고 `None`을 넣어도 됨 |
 | `takeover` | 측면 방호 | `bool` | 방호가 제어권을 가짐 (`CutinResult.mode != 0`) |
 | `resume` | 측면 방호 | `bool` | 방호 해제, 복귀 요청 (`mode == 3`) |
 | `guard_cmd` | 측면 방호 | `(vx, vy)` [m/s] | 방호 중 매 프레임 명령. 횡성분을 적분해 둠 |
@@ -92,13 +93,15 @@ PI(−ψ) = −K_PSI·ψ − ∫ KI_PSI·ψ dt       (적분항 ±I_PSI_MAX, 합
 ### RETURN: 주행 위치로 복귀
 
 1. YIELD 동안 방호 명령 횡속도를 적분: `Δy_guard += guard_vy · dt`
-2. 차선이 보이면 진입 순간 가장 가까운 라인 `side = sign(y)`로 고정하고 (이후 그 라인을 따라감)
+2. 차선이 보이면 **따라가던 라인**의 d₀ 위치로, 라인의 수직 방향(최단 거리)으로 이동한다. 다른 쪽 라인으로 갈아타지 않는다
    ```
    v_lat = PI(e)
    vx = −v_lat · sin ψ,  vy = v_lat · cos ψ,  wz = PI(−ψ)     # 라인 법선 방향 + 요 정렬
    ```
 3. 차선이 안 보이면 `vy = −sign(Δy_guard) · V_SEARCH`로 되돌아가다가 보이면 2번으로
 4. |Δy_guard|만큼 다 되돌아가도 안 보이면 HOLD + alarm
+
+왼쪽 라인을 따라가는 로봇은 왼쪽 안전선 밖을 방호한다. 바깥에서는 라인이 하나만 보여, 차선을 놓쳤다 다시 잡으면 `coordinate.py`가 왼쪽 라인을 오른쪽으로 착각하고 `y`가 차선 폭만큼 틀린다. `_fix_side()`가 움직인 양으로 추정한 위치와 비교해 바로잡는다 (`lane_mode`가 `both`이면 측정값을 그대로 믿음).
 
 명령값 적분이라 바퀴 슬립만큼 오차가 있다. 차선이 보이는 순간 카메라 기준으로 넘어간다.
 
@@ -109,7 +112,7 @@ from driving import LineTracker, to_pwm
 from mecanum import bot, MOTOR
 
 tracker = LineTracker(follow_side=+1, d0=0.15, speed=0.15)
-cmd, status = tracker.update(robot, rear_x_far, takeover, resume, guard_cmd, dt)
+cmd, status = tracker.update(front, rear, takeover, resume, guard_cmd, dt)
 if cmd is not None:
     for wheel, v in to_pwm(cmd).items():
         bot.Ctrl_Muto(MOTOR[wheel], v)
@@ -134,7 +137,7 @@ class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; a
 | `I_Y_MAX` / `I_PSI_MAX` | 0.06 m/s / 0.2 rad/s | 적분항 상한 (없앨 수 있는 쏠림의 최대 크기) |
 | `V_LAT_MAX` / `WZ_MAX` | 0.15 m/s / 0.8 rad/s | 횡이동·회전 최대 |
 | `ACC_MAX` / `ALPHA_MAX` | 0.5 m/s² / 2.0 rad/s² | 명령 변화율 제한 (vx·vy / wz) |
-| `X_END` / `END_FRAMES` | 0.50 m / 5 | 차선 끝 판단 |
+| `X_END` / `END_FRAMES` | 0.80 m / 5 | 차선 끝 판단. 좌표 전처리가 차선으로 인정하는 최소 길이(약 0.65 m)보다 커야 함 |
 | `LOST_SEC` | 0.15 s | 차선을 이 시간까지 놓친 것은 직전 명령을 유지하고, 넘으면 HOLD |
 | `V_SEARCH` | 0.05 m/s | 복귀 중 차선 찾기 횡속도 |
 | `LANE_WIDTH` | 0.58 m | `lane_width`가 없을 때 (coordinate.LANE_WIDTH) |

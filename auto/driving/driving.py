@@ -12,7 +12,9 @@
 #
 # 쓰는 법
 #     tracker = LineTracker()                              # 왼쪽 라인, d0 = 0.15 m
-#     cmd, status = tracker.update(res.robot, rear_x_far, takeover, resume, guard_cmd, dt)
+#     cmd, status = tracker.update(front, rear, takeover, resume, guard_cmd, dt)
+#     front, rear = 전방·후방 카메라를 각각 coordinate.py 로 처리한 res.robot 그대로.
+#     진행 방향의 카메라만 쓴다 (전진 = front, 후진 = rear). 안 쓰는 쪽은 처리하지 않고 None 을 넣어도 됨
 #     if cmd is not None:                                  # None = 방호 중, 방호 명령 사용
 #         for wheel, v in to_pwm(cmd).items():             # from mecanum import bot, MOTOR
 #             bot.Ctrl_Muto(MOTOR[wheel], v)
@@ -23,7 +25,7 @@
 #   ALIGN_LAT  거리 보정 (vy) + 옆으로 가는 동안 헤딩 유지 (wz)
 #   HOLD       차선 소실 → 정지
 #   YIELD      방호 중 → 명령 None, 방호 횡이동량 적분
-#   RETURN     방호 해제 → 가장 가까운 라인의 d0로 복귀 (안 보이면 방호 횡이동만큼 되돌아가며 찾기)
+#   RETURN     방호 해제 → 따라가던 라인의 d0로 복귀 (안 보이면 방호 횡이동만큼 되돌아가며 찾기)
 
 import math
 from dataclasses import dataclass
@@ -41,7 +43,8 @@ V_LAT_MAX = 0.15                     # 횡이동 최대 속도 [m/s]
 WZ_MAX = 0.8                         # 회전 최대 속도 [rad/s]
 ACC_MAX = 0.5                        # vx, vy 변화율 제한 [m/s^2] (0 → 0.15 m/s 에 0.3초)
 ALPHA_MAX = 2.0                      # wz 변화율 제한 [rad/s^2]
-X_END = 0.50                         # 진행 방향 라인이 이 거리[m]보다 짧게 보이면 차선 끝
+X_END = 0.80                         # 진행 방향 라인이 이 거리[m]보다 짧게 보이면 차선 끝.
+                                     # coordinate.py 는 0.35 m 부터 0.3 m 이상 이어져야(약 0.65 m) 차선으로 인정하므로 그보다 커야 함
 LOST_SEC = 0.15                      # 차선을 이 시간[s]까지 놓친 것은 직전 명령으로 넘기고, 넘으면 HOLD
 END_FRAMES = 5                       # 차선 끝으로 보기 위한 연속 프레임 수
 V_SEARCH = 0.05                      # 복귀 중 차선을 못 찾을 때 되돌아가는 횡속도 [m/s]
@@ -93,6 +96,13 @@ def to_pwm(cmd):
             "RL": _deadband(vx + vy - wz), "RR": _deadband(vx - vy + wz)}
 
 
+def from_rear(robot):
+    """후방 카메라의 res.robot → 로봇 기준. 뒤를 보므로 좌우(y)만 뒤집히고, 헤딩 부호는 같다."""
+    if not robot or robot.get("y") is None:
+        return robot
+    return {**robot, "y": -robot["y"]}
+
+
 class LineTracker:
     def __init__(self, follow_side=FOLLOW_SIDE, d0=D0, speed=SPEED):
         self.side = follow_side
@@ -105,26 +115,46 @@ class LineTracker:
         self._end_count = 0
         self._guard_dy = 0.0         # 방호 중 누적 횡이동 [m] (명령값 적분 — 슬립만큼 오차)
         self._search_dy = 0.0        # 복귀 중 되돌아간 횡이동 [m]
-        self._return_side = None
+        self._y = None               # 로봇의 옆 위치 추정 [m]. 측정값의 좌우 라인 착각을 가려내는 용도
         self._prev = DriveCommand()  # 직전에 내보낸 명령 (변화율 제한용)
         self._i = {}                 # (상태, 방향)별 적분항 [횡 m/s, 요 rad/s]
         self._i_key = None           # 지금 쌓고 있는 (상태, 방향)
 
     # ------------------------------------------------------------------
-    def update(self, robot, rear_x_far=None, takeover=False, resume=False,
+    def update(self, front, rear=None, takeover=False, resume=False,
                guard_cmd=(0.0, 0.0), dt=0.033):
-        cmd, status = self._decide(robot, rear_x_far, takeover, resume, guard_cmd, dt)
+        robot = self._fix_side(front if self.direction > 0 else from_rear(rear))     # 진행 방향의 카메라
+        cmd, status = self._decide(robot, takeover, resume, guard_cmd, dt)
         if self.state in ("HOLD", "YIELD"):  # 다시 시작할 때 보정 상태의 적분항을 새로 쌓게
             self._i_key = None
         if cmd is None:                      # 방호 중: 모터를 넘겼으므로 돌아올 때 0 부터 시작
             self._prev = DriveCommand()
+            self._move_y(guard_cmd[1] * dt)
             return None, status
-        if self.state != "HOLD":             # HOLD 는 안전 정지라 제한 없이 바로 0
+        if self.state == "HOLD":             # HOLD 는 안전 정지라 제한 없이 바로 0
+            self._y = None                   # 멈춘 동안 사람이 옮길 수 있으므로 위치 추정을 버림
+        else:
             cmd = self._ramp(cmd, dt)
+        self._move_y(cmd.vy * dt)
         if self.state == "RETURN":
             self._search_dy += cmd.vy * dt   # 실제로 내보낸 명령만큼 되돌아간 것으로 계산
         self._prev = cmd
         return cmd, status
+
+    def _move_y(self, dy):
+        if self._y is not None:
+            self._y += dy
+
+    def _fix_side(self, robot):
+        """라인 바깥에서는 한쪽 라인만 보여 coordinate.py 가 왼쪽·오른쪽을 착각할 수 있고, 그러면 y 가
+        차선 폭만큼 틀린다. 지금까지 움직인 양으로 추정한 위치와 가장 가까운 쪽으로 바로잡는다."""
+        if not robot or not robot.get("ok") or robot.get("y") is None:
+            return robot
+        y, w = robot["y"], robot.get("lane_width") or LANE_WIDTH
+        if self._y is not None and robot.get("lane_mode") != "both":     # 두 라인이 다 보이면 착각하지 않음
+            y += w * round((self._y - y) / w)
+        self._y = y
+        return {**robot, "y": y}
 
     def _ramp(self, cmd, dt):
         """직전 명령에서 한 프레임에 바뀔 수 있는 양을 제한."""
@@ -150,7 +180,7 @@ class LineTracker:
         return (_clamp(K_Y * e + i[0], V_LAT_MAX),
                 _clamp(-K_PSI * psi + i[1], WZ_MAX))
 
-    def _decide(self, robot, rear_x_far, takeover, resume, guard_cmd, dt):
+    def _decide(self, robot, takeover, resume, guard_cmd, dt):
         """상태를 정하고 변화율 제한 전의 목표 명령을 돌려준다."""
         lane_ok = bool(robot) and bool(robot.get("ok")) \
             and robot.get("y") is not None and robot.get("psi_deg") is not None
@@ -166,7 +196,7 @@ class LineTracker:
 
         # ② 방호 해제 → 복귀 시작 (resume 프레임을 놓쳐도 takeover 가 꺼지면 복귀)
         if self.state == "YIELD":
-            self.state, self._search_dy, self._return_side = "RETURN", 0.0, None
+            self.state, self._search_dy = "RETURN", 0.0
 
         # 잠깐 놓친 프레임은 직전 명령 유지 (한 프레임 인식 실패마다 급정지하지 않게)
         if not lane_ok and self._lost <= LOST_SEC and self.state != "HOLD":
@@ -203,7 +233,7 @@ class LineTracker:
 
         # ⑤ 상태별 명령
         if self.state == "DRIVE":
-            self._check_end(robot.get("x_far") if self.direction > 0 else rear_x_far)
+            self._check_end(robot.get("x_far"))
         vy, wz = self._pi(e, psi, dt)
         if self.state == "ALIGN_YAW":
             return DriveCommand(0, 0, wz), self._status(True, False)
@@ -224,9 +254,6 @@ class LineTracker:
             return DriveCommand(), False
 
         y, psi, W = self._read(robot)
-        if self._return_side is None:                   # 진입 순간 가장 가까운 라인 고정
-            self._return_side = (1 if y >= 0 else -1) if abs(y) > 0.02 else self.side
-            self.side = self._return_side
         e = self.side * (W / 2 - self.d0) - y
         if abs(e) < B_D and abs(psi) < B_PSI:
             self.state, self.alarm, self._end_count = "DRIVE", False, 0

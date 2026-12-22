@@ -75,7 +75,7 @@ ul,ol{margin:0;padding-left:20px;display:grid;gap:4px}
 
 <section>
   <h2>좌표와 오차</h2>
-  <p>좌표 전처리(<code>coordinate.py</code>) 규약을 그대로 따릅니다. 헤딩·거리 오차는 <b>전방 카메라</b>로 측정합니다. 직선 차선이라 후진할 때도 전방 카메라 값이 그대로 맞습니다. 후방 카메라는 후진 중 차선 끝 판단에만 씁니다.</p>
+  <p>좌표 전처리(<code>coordinate.py</code>) 규약을 그대로 따릅니다. <b>진행 방향의 카메라 하나</b>로 헤딩·거리 오차와 차선 끝을 모두 판단합니다. 전진은 전방 카메라, 후진은 후방 카메라입니다.</p>
   <div class="scroll"><table>
     <tr><th>기호</th><th>의미</th><th>부호 / 식</th></tr>
     <tr><td>y</td><td>차선 중앙에서 로봇까지 옆 거리</td><td>왼쪽 +</td></tr>
@@ -92,8 +92,8 @@ ul,ol{margin:0;padding-left:20px;display:grid;gap:4px}
   <h2><span class="pill in">IN</span> 입력</h2>
   <div class="scroll"><table>
     <tr><th>이름</th><th>보내는 쪽</th><th>필드</th><th>비고</th></tr>
-    <tr><td>robot</td><td>좌표 전처리 (전방 카메라)</td><td><code>ok</code>, <code>y</code>, <code>psi_deg</code>, <code>lane_width</code>, <code>lane_mode</code>, <code>x_far</code></td><td><code>process(frame, None).robot</code>. <code>x_far</code>는 추가 요청 항목. 프레임마다</td></tr>
-    <tr><td>rear_x_far</td><td>좌표 전처리 (후방 카메라)</td><td><code>float | None</code></td><td>후진 중 차선 끝 판단용. 후방 카메라 보정 파일 필요</td></tr>
+    <tr><td>front</td><td>좌표 전처리 (전방 카메라)</td><td><code>ok</code>, <code>y</code>, <code>psi_deg</code>, <code>lane_width</code>, <code>lane_mode</code>, <code>x_far</code></td><td><code>process(frame, None).robot</code>. <code>x_far</code>는 추가 요청 항목. 프레임마다</td></tr>
+    <tr><td>rear</td><td>좌표 전처리 (후방 카메라)</td><td><code>front</code>와 같은 형식</td><td>후진할 때 사용. 후방 카메라 보정 파일 필요. 좌우 부호는 라인 추적이 변환</td></tr>
     <tr><td>takeover</td><td>측면 방호</td><td><code>bool</code></td><td>방호가 제어권을 가져감 (CutinSide mode ≠ 0)</td></tr>
     <tr><td>resume</td><td>측면 방호</td><td><code>bool</code></td><td>방호 해제, 주행 위치 복귀 요청 (mode == 3)</td></tr>
     <tr><td>guard_cmd</td><td>측면 방호</td><td><code>(vx, vy)</code> m/s</td><td>방호 중 매 프레임 이동 명령. 방호 중 횡이동량을 적분해 두는 데 씀</td></tr>
@@ -146,14 +146,14 @@ stateDiagram-v2
 <section class="two">
   <div><h2>차선 끝 판단</h2>
   <p>구역이 사각형이라 직선 차선은 끝에서 끊깁니다. 따라가는 라인의 가장 먼 점까지 거리 <code>x_far</code>가 줄어들다가 기준 아래로 내려오면 끝으로 봅니다.</p>
-<pre>x_far_진행방향 = robot.x_far    (전진, 전방 카메라)
-               = rear_x_far      (후진, 후방 카메라)
-at_end = x_far_진행방향 &lt; X_END  # N 프레임 연속</pre>
+<pre>전진: front.x_far    (전방 카메라)
+후진: rear.x_far     (후방 카메라)
+at_end = x_far &lt; X_END  # N 프레임 연속</pre>
   <p class="note">순간적인 인식 실패는 x_far가 갑자기 사라지고, 차선 끝은 점점 짧아집니다. N 프레임 연속 조건으로 둘을 구분합니다.</p></div>
   <div><h2>RETURN: 주행 위치로 복귀</h2>
   <ol>
     <li>YIELD 동안 방호 명령의 횡속도를 적분: <code>Δy_guard += guard_vy · dt</code></li>
-    <li>RETURN 진입 시 차선이 보이면 가장 가까운 라인 쪽 <code>side = sign(y)</code>로 고정하고 아래 식으로 복귀</li>
+    <li>차선이 보이면 따라가던 라인의 d₀ 위치로, 라인의 수직 방향으로 이동 (아래 식)</li>
     <li>차선이 안 보이면 <code>vy = −sign(Δy_guard) · V_SEARCH</code>로 천천히 되돌아가다가 차선이 보이면 2번으로</li>
     <li>|Δy_guard|만큼 다 되돌아가도 안 보이면 정지하고 alarm</li>
   </ol>
@@ -177,7 +177,7 @@ class LineTracker:
     state: str      # "DRIVE" | "ALIGN_YAW" | "ALIGN_LAT" | "HOLD" | "YIELD" | "RETURN"
     direction: int  # +1 전진, −1 후진
 
-    def update(self, robot: dict, rear_x_far: float | None,
+    def update(self, front: dict | None, rear: dict | None,
                takeover: bool, resume: bool, guard_cmd: tuple[float, float],
                dt: float) -> tuple[DriveCommand | None, DriveStatus]: ...</pre>
 </section>
@@ -191,7 +191,7 @@ class LineTracker:
     <tr><td>D0</td><td>0.15 m</td><td>따라가는 라인과의 목표 간격</td></tr>
     <tr><td>A_D / B_D</td><td>0.03 m / 0.01 m</td><td>거리 보정 시작 / 끝</td></tr>
     <tr><td>A_PSI / B_PSI</td><td>5° / 2°</td><td>헤딩 보정 시작 / 끝</td></tr>
-    <tr><td>X_END</td><td>0.50 m</td><td>차선 끝 판단 거리 (카메라 최소 시야 약 0.35 m보다 크게)</td></tr>
+    <tr><td>X_END</td><td>0.80 m</td><td>차선 끝 판단 거리 (차선으로 인정되는 최소 길이 약 0.65 m보다 크게)</td></tr>
     <tr><td>END_FRAMES</td><td>5</td><td>차선 끝으로 보기 위한 연속 프레임 수</td></tr>
     <tr><td>V_SEARCH</td><td>0.05 m/s</td><td>차선을 못 찾을 때 되돌아가는 횡속도</td></tr>
     <tr><td>K_Y / K_PSI</td><td>실험으로 조정</td><td>횡·요 게인</td></tr>

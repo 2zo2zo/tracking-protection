@@ -2,9 +2,10 @@
 
 # test_gain.py — 비켜 놓고 출발시켜 복귀 시간·오버슈트·출렁임을 기록하고, 게인을 어떻게 바꿀지 알려준다.
 #
-# 먼저 필요한 것: calib.npz (좌표 전처리), PWM_MIN 과 속도 계수 (test_pwm.py, test_speed.py)
+# 먼저 필요한 것: calib.npz, calib_rear.npz (좌표 전처리), PWM_MIN 과 속도 계수 (test_pwm.py, test_speed.py)
 # 실행 (로봇에서)
 #     python3 auto/driving/test_gain.py                    # 부호 확인. 모터를 쓰지 않고 y, 헤딩만 출력
+#     python3 auto/driving/test_gain.py --rear --source 2  # 후방 카메라 부호 확인
 #     python3 auto/driving/test_gain.py --drive            # 실제로 주행하며 기록. Ctrl+C 로 정지
 #     python3 auto/driving/test_gain.py --drive --gain 0.75   # 게인을 0.75배로 바꿔 시험 (파일은 안 바뀜)
 #   카메라가 0번이 아니면 --source 2 처럼 지정 (picamera2 는 --source picam)
@@ -159,24 +160,32 @@ def main():
     ap.add_argument("--gain", type=float, default=1.0, help="게인 배율 (0.3 ~ 1.5)")
     ap.add_argument("--sec", type=float, default=10.0, help="최대 주행 시간 [s]")
     ap.add_argument("--dist", type=float, default=1.0, help="최대 전진 거리 [m]")
-    ap.add_argument("--source", default="0", help="전방 카메라 번호 또는 picam")
+    ap.add_argument("--source", default="0", help="카메라 번호 또는 picam")
+    ap.add_argument("--rear", action="store_true", help="후방 카메라의 부호 확인 (calib_rear.npz 사용, 주행은 안 함)")
     a = ap.parse_args()
     if not 0.3 <= a.gain <= 1.5:
         ap.error("--gain 은 0.3 ~ 1.5 사이로 (시뮬레이션에서 1.5배부터 출렁이는 로봇이 나옴)")
+    if a.rear and a.drive:
+        ap.error("--rear 는 부호 확인에만 씁니다 (--drive 와 함께 쓸 수 없음)")
     if a.drive and driving.PWM_MIN <= 0:
         ap.error("driving.py 의 PWM_MIN 이 0 입니다. test_pwm.py, test_speed.py 를 먼저 하세요")
 
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    sys.path.insert(0, root)
+    calib = "calib_rear.npz" if a.rear else "calib.npz"
     from coordinate.coordinate import Camera, CoordinateProcessor
     try:
-        proc = CoordinateProcessor()
+        proc = CoordinateProcessor(os.path.join(root, "coordinate", calib))
     except FileNotFoundError:
-        sys.exit("coordinate/calib.npz 가 없습니다. 좌표 전처리 담당에게 받거나 coordinate.py calibrate 로 만드세요.")
+        sys.exit(f"coordinate/{calib} 가 없습니다. 좌표 전처리 담당에게 받거나 coordinate.py calibrate 로 만드세요.")
     cam = Camera(a.source, *proc.img_size)
 
     def read():
         frame = cam.read()
-        return None if frame is None else proc.process(frame).robot
+        if frame is None:
+            return None
+        robot = proc.process(frame).robot
+        return driving.from_rear(robot) if a.rear else robot
 
     if not a.drive:
         try:

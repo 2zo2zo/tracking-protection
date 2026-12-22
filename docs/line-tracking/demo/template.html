@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>라인 추적 시뮬레이션</title>
+<style>
+/* 3D 시험장이 화면 전체. 글자와 그래프는 그 위에 상자 없이 얹는다 */
+:root{--ink:#fff;--dim:rgba(255,255,255,.62);--tape:#ffc91f;
+  --DRIVE:#6cb6ff;--ALIGN_YAW:#ff9447;--ALIGN_LAT:#ff9447;--HOLD:#ffffff;--YIELD:#c3a6ff;--RETURN:#4fe0a0;--left:#5fd0e6;--right:#ffb454}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#1d2022;overflow:hidden}
+body{color:var(--ink);font-family:"NanumSquare","NanumSquare_ac","나눔스퀘어","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif;word-break:keep-all}
+#stage{position:absolute;left:50%;top:50%;width:1600px;height:900px;transform-origin:0 0;overflow:hidden}
+canvas,#over{position:absolute;inset:0;width:1600px;height:900px}
+#over{pointer-events:none}
+#shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(#15181ae0,#15181a00 13%),linear-gradient(#15181a00 72%,#15181af2 88%)}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible{outline:2px solid var(--tape);outline-offset:6px}
+nav{position:absolute;left:48px;top:30px;display:flex;gap:38px;font-size:23px;font-weight:700}
+nav button{color:var(--dim);padding:4px 0 8px;border-bottom:4px solid transparent}
+nav button[aria-current=true]{color:#fff;border-color:var(--tape)}
+#note{position:absolute;right:48px;top:36px;font-size:18px;color:var(--dim)}
+#guess{position:absolute;left:48px;top:98px;font-size:20px;font-weight:700;padding:9px 16px;background:rgba(15,18,20,.72);border-left:4px solid var(--YIELD)}
+.cam{position:absolute;left:1172px;width:380px;height:285px;border:2px solid rgba(255,255,255,.28);background:#0c0e0f}
+.cam.on{border:4px solid var(--tape);background:none}
+.cam span{position:absolute;left:14px;top:10px;font-size:19px;font-weight:800;text-shadow:0 1px 5px #000}
+.cam em{position:absolute;inset:0;display:grid;place-items:center;font-style:normal;font-size:20px;color:rgba(255,255,255,.38)}
+.cam.on em{display:none}
+.cam p{position:absolute;right:14px;top:11px;margin:0;font-size:18px;font-weight:700;text-shadow:0 1px 5px #000}
+#c0{top:96px}#c1{top:401px}
+#state{position:absolute;left:48px;bottom:34px;width:600px}
+#states{display:flex;gap:20px;font-size:17px;font-weight:700;color:rgba(255,255,255,.4);margin-bottom:10px}
+#now{font-size:50px;font-weight:800;line-height:1.1;letter-spacing:-.02em}
+#why{font-size:22px;line-height:1.35;margin-top:6px;height:30px;white-space:nowrap}
+#graphs{position:absolute;right:48px;bottom:30px;display:flex;gap:26px}
+.graph{width:258px;cursor:crosshair}
+.graph h2{height:26px;line-height:26px;margin:0 0 4px;font-size:16px;font-weight:700;color:var(--dim);display:flex;justify-content:space-between;align-items:center}
+.graph b{color:#fff;font-size:20px;font-variant-numeric:tabular-nums}
+.graph svg{display:block;width:258px;height:74px;overflow:visible}
+#cmp{position:absolute;inset:0;pointer-events:none}
+#steps{position:absolute;left:48px;top:98px;display:flex;gap:10px;pointer-events:auto}
+#steps button{font-size:20px;font-weight:700;padding:9px 18px;background:rgba(15,18,20,.62);color:rgba(255,255,255,.8)}
+#steps button[aria-pressed=true]{background:var(--tape);color:#17191a}
+.run{position:absolute;bottom:40px;width:710px;display:grid;grid-template-columns:1fr auto;column-gap:30px;align-items:end}
+#rA{left:48px}#rB{right:48px}
+.run h2{font-size:36px;font-weight:800;margin:0 0 4px}.run p{font-size:20px;margin:0;color:rgba(255,255,255,.85);height:28px;white-space:nowrap}
+.nums{display:flex;gap:26px;font-size:16px;color:var(--dim)}
+.nums b{display:block;font-size:34px;line-height:1.15;color:#fff;font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+#fail{position:absolute;inset:0;display:grid;place-items:center;font-size:26px}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl"></canvas><div id="shade"></div>
+  <svg id="over" viewBox="0 0 1600 900" aria-hidden="true"></svg>
+  <nav id="nav" aria-label="장면"></nav><div id="note"></div>
+  <div id="guess" hidden>방호 동작은 제 담당 기능이 아니어서 상상으로 구현한 예시입니다</div>
+  <div id="live">
+    <div class="cam" id="c0"><em>꺼짐</em><span>전방 카메라</span><p></p></div>
+    <div class="cam" id="c1"><em>꺼짐</em><span>후방 카메라</span><p></p></div>
+    <div id="state"><div id="states"></div><div id="now" role="status"></div><div id="why"></div></div>
+    <div id="graphs"></div>
+  </div>
+  <div id="cmp" hidden><div id="steps"></div><div class="run" id="rA"></div><div class="run" id="rB"></div></div>
+</div>
+<script>
+const D = /*DATA*/null;
+const MODELS = /*MODELS*/null;   // 블렌더에서 만든 라즈봇, 작업자, 차량 (make_models.py)
+const $ = id => document.getElementById(id);
+const KO = {DRIVE:"주행", ALIGN_YAW:"헤딩 보정", ALIGN_LAT:"거리 보정", HOLD:"정지", YIELD:"방호 중", RETURN:"복귀"};
+const RGB = {DRIVE:[.13,.5,.95], ALIGN_YAW:[1,.42,.08], ALIGN_LAT:[1,.42,.08], HOLD:[.95,.95,.95], YIELD:[.5,.3,.95], RETURN:[.05,.72,.42]};
+// 기록 한 줄: [x, y, psi, 상태, 방향, 거리 오차 cm, [FL,FR,RL,RR], [vx,vy,wz], 보이는 라인 길이, 작업자]
+const X=0, Y=1, PSI=2, ST=3, DIR=4, E=5, PWM=6, CMD=7, FAR=8, WK=9, HB=.30, TW=.02;
+
+// ================================================================ 행렬 (열 우선)
+const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3]; return o; };
+const T = (x, y, z) => new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1]);
+const S = (x, y, z) => new Float32Array([x,0,0,0, 0,y,0,0, 0,0,z,0, 0,0,0,1]);
+const Rz = a => { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]); };
+const Ry = a => { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); };
+const chain = (...m) => m.reduce(mul), sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]], unit = a => { const l = Math.hypot(...a); return a.map(v => v / l); };
+function look(eye, to, up = [0, 0, 1]) { const z = unit(sub(eye, to)), x = unit(cross(up, z)), y = cross(z, x); return new Float32Array([x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,eye),-dot(y,eye),-dot(z,eye),1]); }
+function persp(fovy, asp, n, f, sx = 0, sy = 0) { const t = 1 / Math.tan(fovy / 2); return new Float32Array([t/asp,0,0,0, 0,t,0,0, -sx,-sy,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0]); }
+const ortho = (w, h, n, f) => new Float32Array([1/w,0,0,0, 0,1/h,0,0, 0,0,2/(n-f),0, 0,0,(f+n)/(n-f),1]);
+const project = (m, p) => { const w = m[3]*p[0]+m[7]*p[1]+m[11]*p[2]+m[15]; return [(m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12])/w, (m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13])/w, w]; };
+
+// ================================================================ 도형 만들기: 꼭짓점 = 위치3 법선3 색3
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+class Geo {
+  constructor() { this.v = []; }
+  tri(a, b, c, n, col, na = n, nb = n, nc = n) { this.v.push(...a, ...na, ...col, ...b, ...nb, ...col, ...c, ...nc, ...col); }
+  quad(a, b, c, d, n, col) { this.tri(a, b, c, n, col); this.tri(a, c, d, n, col); }
+  box(x, y, z, sx, sy, sz, color, m) {
+    const c = hex(color), h = [sx/2, sy/2, sz/2], P = (i, j, k) => this.at([x + i*h[0], y + j*h[1], z + k*h[2]], m), N = n => this.dir(n, m);
+    this.quad(P(1,-1,-1),P(1,1,-1),P(1,1,1),P(1,-1,1),N([1,0,0]),c); this.quad(P(-1,1,-1),P(-1,-1,-1),P(-1,-1,1),P(-1,1,1),N([-1,0,0]),c);
+    this.quad(P(1,1,-1),P(-1,1,-1),P(-1,1,1),P(1,1,1),N([0,1,0]),c); this.quad(P(-1,-1,-1),P(1,-1,-1),P(1,-1,1),P(-1,-1,1),N([0,-1,0]),c);
+    this.quad(P(-1,-1,1),P(1,-1,1),P(1,1,1),P(-1,1,1),N([0,0,1]),c); this.quad(P(-1,1,-1),P(1,1,-1),P(1,-1,-1),P(-1,-1,-1),N([0,0,-1]),c);
+    return this;
+  }
+  at(p, m) { return m ? [m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12], m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13], m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]] : p; }
+  dir(p, m) { return m ? [m[0]*p[0]+m[4]*p[1]+m[8]*p[2], m[1]*p[0]+m[5]*p[1]+m[9]*p[2], m[2]*p[0]+m[6]*p[1]+m[10]*p[2]] : p; }
+  // z 방향 원기둥·원뿔. r0 아래, r1 위. m 으로 눕힘
+  cyl(x, y, z, r0, r1, h, color, m, n = 28) {
+    const c = hex(color), k = (r0 - r1) / h;
+    for (let i = 0; i < n; i++) {
+      const a = i / n * 2 * Math.PI, b = (i + 1) / n * 2 * Math.PI, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), p = (q, w, r, t) => this.at([x + q*r, y + w*r, z + t], m);
+      const na = this.dir(unit([ca, sa, k]), m), nb = this.dir(unit([cb, sb, k]), m), A = p(ca,sa,r0,0), B = p(cb,sb,r0,0), C = p(cb,sb,r1,h), E = p(ca,sa,r1,h);
+      this.tri(A, B, C, na, c, na, nb, nb); this.tri(A, C, E, na, c, na, nb, na);
+      this.tri(p(0,0,0,h), E, C, this.dir([0,0,1], m), c); this.tri(p(0,0,0,0), B, A, this.dir([0,0,-1], m), c);
+    }
+    return this;
+  }
+  ball(x, y, z, rx, ry, rz, color, lo = -1, n = 20) {
+    const c = hex(color), p = (i, j) => { const a = i / n * 2 * Math.PI, t = Math.asin(lo) + (Math.PI / 2 - Math.asin(lo)) * j / 10; return [Math.cos(a)*Math.cos(t), Math.sin(a)*Math.cos(t), Math.sin(t)]; };
+    const w = q => [x + q[0]*rx, y + q[1]*ry, z + q[2]*rz], m = q => unit([q[0]/rx, q[1]/ry, q[2]/rz]);
+    for (let i = 0; i < n; i++) for (let j = 0; j < 10; j++) { const a = p(i,j), b = p(i+1,j), d = p(i+1,j+1), e = p(i,j+1); this.tri(w(a),w(b),w(d),m(a),c,m(a),m(b),m(d)); this.tri(w(a),w(d),w(e),m(a),c,m(a),m(d),m(e)); }
+    return this;
+  }
+}
+const lay = Float32Array.from([1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1]);            // z축 원기둥을 y축으로 눕힘
+const fwd = Float32Array.from([0,0,-1,0, 0,1,0,0, 1,0,0,0, 0,0,0,1]);            // z축 원기둥을 x축으로 눕힘
+
+function trackGeo(lanes, road) {
+  const g = new Geo(), L = D.lane;
+  for (const oy of lanes) {
+    for (let x = 0; x < L - .01; x += .9) g.box(x + .45, oy, .005, .897, 2*HB, .01, "#eceae4");            // 우드락 판 (이음매가 보임)
+    for (const y of [HB - TW/2, -HB + TW/2]) g.box(L/2, oy + y, .0103, L, TW, .0012, "#f2a900");
+    for (let x = .06; x < L; x += .15) g.box(x, oy + HB - D.d0, .0104, .075, .006, .0006, "#2f7fe0");      // 목표선
+  }
+  if (road) { g.box(L/2, 1.12, .001, 9, .9, .002, "#3b3f42"); for (let x = -2.6; x < 6.5; x += .62) g.box(x, 1.56, .0025, .32, .03, .001, "#d9dcdd"); g.box(L/2, .69, .0025, 9, .022, .001, "#d9dcdd"); }
+  return g;
+}
+
+// ================================================================ WebGL
+const cv = $("gl"), gl = cv.getContext("webgl2", {antialias: true, preserveDrawingBuffer: true});
+if (!gl) { $("stage").insertAdjacentHTML("beforeend", '<div id="fail">이 브라우저에서는 3D 화면을 열 수 없습니다. 크롬에서 하드웨어 가속을 켜고 다시 열어 주세요.</div>'); throw new Error("no webgl2"); }
+const SM = 2048;
+function prog(vs, fs) { const p = gl.createProgram(); for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const h = gl.createShader(t); gl.shaderSource(h, "#version 300 es\nprecision highp float;\n" + s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h); } gl.linkProgram(p); const u = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const a = gl.getActiveUniform(p, i).name; u[a] = gl.getUniformLocation(p, a); } return {p, u}; }
+const IN = "layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec4 c; uniform mat4 M, VP;";
+const lit = prog(IN + "uniform mat4 LP; out vec3 w, N; out vec4 C, l; void main(){ vec4 q=M*vec4(p,1.); w=q.xyz; N=mat3(M)*n; C=c; l=LP*q; gl_Position=VP*q; }",
+`uniform sampler2D sh; uniform vec3 eye, sun, tint; uniform float floorOn, glow, far; uniform vec3 sky; uniform vec2 mid; in vec3 w, N; in vec4 C, l; out vec4 o; uniform float model;
+float h(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+float ns(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+void main(){ vec3 n=normalize(N), v=normalize(eye-w), a=pow(C.rgb*tint,vec3(2.2)); float gl=model*C.a;
+ if(floorOn>.5){ float q=ns(w.xy*1.7)*.5+ns(w.xy*6.)*.3+ns(w.xy*90.)*.2; a=pow(vec3(.43,.445,.45)*(.82+.36*q),vec3(2.2)); vec2 g=abs(fract(w.xy/2.4+.21)-.5); a*=1.-.35*smoothstep(.4975,.499,max(g.x,g.y)); }
+ vec3 s=l.xyz/l.w*.5+.5; float k=0.; float b=.0009+.0016*(1.-max(dot(n,sun),0.));
+ for(int i=-2;i<=2;i++) for(int j=-2;j<=2;j++) k+= s.z-b > texture(sh, s.xy+vec2(i,j)*1.15/${SM}.).r ? 0.:1.; k/=25.; if(s.x<0.||s.x>1.||s.y<0.||s.y>1.) k=1.;
+ float d=max(dot(n,sun),0.)*k; vec3 e=mix(vec3(.24,.25,.28),vec3(.40,.44,.50),n.z*.5+.5); vec3 r=normalize(sun+v);
+ vec3 c=a*(e*.9+vec3(1.0,.93,.82)*1.02*d)+vec3(1.,.96,.9)*k*d*gl*gl*1.1*pow(max(dot(n,r),0.),mix(14.,130.,gl)); vec3 R=reflect(-v,n); float fr=pow(1.-max(dot(n,v),0.),4.); c=mix(c, mix(vec3(.16,.165,.17),vec3(.62,.70,.80),smoothstep(-.1,.6,R.z)), gl*gl*(.10+.55*fr)); c+=a*glow;
+ float f=smoothstep(far,far*3.,length((w.xy-mid)*vec2(.72,1.))); c=mix(c,sky,f);
+ c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14); o=vec4(pow(clamp(c,0.,1.),vec3(1./2.2)),1.); }`);
+const dep = prog(IN + "void main(){ gl_Position=VP*M*vec4(p,1.); }", "void main(){}");
+const flat = prog(IN + "uniform vec4 col; uniform float vc; out vec4 C; out vec2 q; void main(){ C=vec4(mix(col.rgb,c.rgb,vc),col.a); q=n.xy; gl_Position=VP*M*vec4(p,1.); }", "uniform float fade; in vec4 C; in vec2 q; out vec4 o; void main(){ o=vec4(C.rgb, C.a*mix(1.,1.-q.x,fade)); }");
+function mesh(g) { const a = gl.createVertexArray(), b = gl.createBuffer(), v = new Float32Array(g.v); gl.bindVertexArray(a); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW); for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12); } return {a, n: v.length / 9}; }
+function load(name) {                                                           // 꼭짓점 16바이트: 위치 int16x4, 법선 int8x4, 색+광택 uint8x4
+  const m = MODELS[name], raw = b => Uint8Array.from(atob(b), c => c.charCodeAt(0)), a = gl.createVertexArray(), ix = raw(m.i);
+  gl.bindVertexArray(a); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, raw(m.v), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ix, gl.STATIC_DRAW);
+  [[3, gl.SHORT, 0], [3, gl.BYTE, 8], [4, gl.UNSIGNED_BYTE, 12]].forEach(([n, t, o], i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, t, true, 16, o); });
+  gl.bindVertexArray(null); return {a, n: ix.length / (m.big ? 4 : 2), t: m.big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, s: S(m.s, m.s, m.s)};
+}
+const shTex = gl.createTexture(), shFb = gl.createFramebuffer();
+gl.bindTexture(gl.TEXTURE_2D, shTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SM, SM, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+gl.bindFramebuffer(gl.FRAMEBUFFER, shFb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shTex, 0); gl.drawBuffers([gl.NONE]); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+gl.enable(gl.DEPTH_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+const M = {floor: (() => { const g = new Geo(); g.quad([-14,-14,0],[18,-14,0],[18,14,0],[-14,14,0],[0,0,1],[1,1,1]); return mesh(g); })(), ...Object.fromEntries(Object.keys(MODELS).map(k => [k, load(k)])),
+  one: mesh(trackGeo([0], true)), two: mesh(trackGeo([.5, -.5], false)),
+  wedge: (() => { const g = new Geo(), t = 320 / 754; g.v.push(.3,-.3*t,0, .1,0,0, 1,1,1, 1.8,-1.8*t,0, 1,0,0, 1,1,1, 1.8,1.8*t,0, 1,0,0, 1,1,1, .3,-.3*t,0, .1,0,0, 1,1,1, 1.8,1.8*t,0, 1,0,0, 1,1,1, .3,.3*t,0, .1,0,0, 1,1,1); return mesh(g); })()};
+const SUN = unit([-.62, .5, .92]);
+
+// ================================================================ 장면 구성
+const lerp = (a, b, u) => a + (b - a) * u, rad = a => a * Math.PI / 180;
+function pose(rows, i, u) { const a = rows[i], b = rows[Math.min(i + 1, rows.length - 1)]; return {x: lerp(a[X], b[X], u), y: lerp(a[Y], b[Y], u), psi: rad(lerp(a[PSI], b[PSI], u)), st: a[ST], dir: a[DIR], r: a, i}; }
+const spin = new Map();                                                          // 바퀴 회전각 (움직인 양에서 계산)
+function wheels(rows) {
+  if (!spin.has(rows)) { let a = [0,0,0,0]; spin.set(rows, rows.map((r, i) => { const q = rows[Math.min(i + 1, rows.length - 1)], c = Math.cos(rad(r[PSI])), s = Math.sin(rad(r[PSI])), dx = q[X]-r[X], dy = q[Y]-r[Y], f = dx*c+dy*s, l = -dx*s+dy*c, w = rad(q[PSI]-r[PSI])*.14, now = a; a = a.map((v, k) => v + (f + [-1,1,1,-1][k]*l + [-1,1,-1,1][k]*w) / .032); return now; })); }
+  return spin.get(rows);
+}
+function addRobot(out, rows, p, u, oy = 0) {
+  const b = chain(T(p.x, p.y + oy, .011), Rz(p.psi)), W = wheels(rows), a = W[p.i], n = W[Math.min(p.i + 1, W.length - 1)];
+  out.push([M.robot, b], [M.lamp, b, RGB[p.st], 1.6]);
+  [[.075,.071,M.wl],[.075,-.071,M.wr],[-.075,.071,M.wr],[-.075,-.071,M.wl]].forEach(([x, y, m], k) => out.push([m, chain(b, T(x, y, .0325), Ry(lerp(a[k], n[k], u)))]));
+}
+const walk = new Map();
+function addWorker(out, rows, i, u) {
+  const a = rows[i][WK]; if (!a) return;
+  const b = rows[Math.min(i + 1, rows.length - 1)][WK];
+  if (!walk.has(rows)) { let s = 0, h = rad(rows[0][WK][2]), v = 0; walk.set(rows, rows.map((r, k) => { const q = rows[Math.min(k + 1, rows.length - 1)][WK], d = Math.hypot(q[0]-r[WK][0], q[1]-r[WK][1]); s += d; v += ((d > .0015 ? 1 : 0) - v) * .25; let g = rad(r[WK][2]) - h; g = Math.atan2(Math.sin(g), Math.cos(g)); h += g * .16; return [s, h, v]; })); }
+  const w = walk.get(rows)[i], n = walk.get(rows)[Math.min(i + 1, rows.length - 1)], ph = lerp(w[0], n[0], u) / .16 * Math.PI, sw = Math.sin(ph) * .5 * w[2];
+  const m = chain(T(lerp(a[0], b[0], u), lerp(a[1], b[1], u), .011 + Math.abs(Math.cos(ph)) * .005 * w[2]), Rz(lerp(w[1], n[1], u))), idle = a[3] ? 0 : (1 - w[2]);
+  out.push([M.body, m], [M.leg, chain(m, T(0,.0165,.122), Ry(sw))], [M.leg, chain(m, T(0,-.0165,.122), Ry(-sw))]);
+  for (const [y, w] of [[.046, sw], [-.046, -sw]]) out.push(a[3] ? [M.armc, chain(m, T(.004, y, .196), S(1, y > 0 ? 1 : -1, 1))] : [M.arm, chain(m, T(0, y, .196), Ry(-w - idle * .35), S(1, y > 0 ? 1 : -1, 1))]);
+  if (a[3]) out.push([M.load, chain(m, T(.107, 0, .108))]);
+}
+const CONES = [[-.35,.52],[.55,.52],[3.05,.52],[3.95,.52],[.1,-.55],[1.0,-.62],[3.6,-.6]];
+const trails = new Map();
+function trail(rows, oy) {                                                       // 지나온 길 띠. 한 칸 = 꼭짓점 6개
+  const key = rows; if (trails.has(key)) return trails.get(key);
+  const g = new Geo(), w = .007, z = .0118;
+  rows.forEach((r, i) => { const q = rows[Math.min(i + 1, rows.length - 1)]; let dx = q[X]-r[X], dy = q[Y]-r[Y], l = Math.hypot(dx, dy) || 1e-9; const n = [-dy/l*w, dx/l*w], c = RGB[r[ST]], k = r[ST] === "DRIVE" && r[DIR] < 0 ? -.016 : 0, P = (a, s) => [a[X] + n[0]*s, a[Y] + n[1]*s + oy + k, z + i * 1e-7];
+    if (l < 1e-6) { for (let j = 0; j < 6; j++) g.v.push(...P(r, 0), 0,0,1, ...c); return; } g.quad(P(r,-1), P(q,-1), P(q,1), P(r,1), [0,0,1], c); });
+  const m = mesh(g); trails.set(key, m); return m;
+}
+let PW = 1600, PH = 900;
+function draw(items, extra, cams, mid) {                                         // cams: [{V, P, eye, box:[x,y,w,h] (무대 좌표)}]
+  const L = mul(ortho(3.3, 2.1, .1, 9), look([mid[0]+SUN[0]*4, mid[1]+SUN[1]*4, SUN[2]*4], [mid[0], mid[1], 0], [0, 1, 0]));
+  const put = (pr, it) => { const g = it[0]; gl.uniformMatrix4fv(pr.u.M, false, g.s ? mul(it[1], g.s) : it[1]); if (pr.u.model) gl.uniform1f(pr.u.model, g.s ? 1 : 0); gl.bindVertexArray(g.a); g.t ? gl.drawElements(gl.TRIANGLES, g.n, g.t, 0) : gl.drawArrays(gl.TRIANGLES, 0, g.n); };
+  gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, shFb); gl.viewport(0, 0, SM, SM); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(dep.p); gl.uniformMatrix4fv(dep.u.VP, false, L); items.forEach(it => put(dep, it));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  for (const c of cams) {
+    const [x, y, w, h] = c.box, k = PW / 1600, VP = mul(c.P, c.V); gl.enable(gl.SCISSOR_TEST);
+    for (const f of ["viewport", "scissor"]) gl[f](Math.round(x*k), Math.round((900-y-h)*k), Math.round(w*k), Math.round(h*k));
+    c.inset ? gl.clearColor(.60, .645, .68, 1) : gl.clearColor(.115, .125, .133, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(lit.p); gl.bindTexture(gl.TEXTURE_2D, shTex); gl.uniform1i(lit.u.sh, 0); gl.uniformMatrix4fv(lit.u.VP, false, VP); gl.uniformMatrix4fv(lit.u.LP, false, L); gl.uniform3fv(lit.u.eye, c.eye); gl.uniform3fv(lit.u.sun, SUN); gl.uniform2fv(lit.u.mid, mid); gl.uniform1f(lit.u.far, c.inset ? 2.6 : 1.8); gl.uniform3fv(lit.u.sky, c.inset ? [.205, .243, .278] : [.0125, .0145, .016]);
+    gl.uniform1f(lit.u.floorOn, 1); gl.uniform1f(lit.u.glow, 0); gl.uniform3f(lit.u.tint, 1, 1, 1); put(lit, [M.floor, T(0,0,0)]); gl.uniform1f(lit.u.floorOn, 0);
+    for (const it of items) { if (c.skip && c.skip.has(it[0])) continue; gl.uniform3fv(lit.u.tint, it[2] || [1,1,1]); gl.uniform1f(lit.u.glow, it[3] || 0); put(lit, it); }
+    if (!c.inset) { gl.enable(gl.BLEND); gl.depthMask(false); gl.useProgram(flat.p); gl.uniformMatrix4fv(flat.u.VP, false, VP);
+      for (const e of extra) { gl.uniform4fv(flat.u.col, e.col || [1,1,1,1]); gl.uniform1f(flat.u.vc, e.vc ? 1 : 0); gl.uniform1f(flat.u.fade, e.fade ? 1 : 0); gl.uniformMatrix4fv(flat.u.M, false, e.m || T(0,0,0)); gl.bindVertexArray(e.mesh.a); gl.drawArrays(gl.TRIANGLES, 0, e.n ?? e.mesh.n); }
+      gl.depthMask(true); gl.disable(gl.BLEND); }
+    gl.disable(gl.SCISSOR_TEST);
+  }
+}
+
+// ================================================================ 화면 위 글자와 선
+const NS = "http://www.w3.org/2000/svg", over = $("over");
+const el = (tag, at, parent, text) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (text != null) n.textContent = text; if (parent) parent.appendChild(n); return n; };
+const px = (m, p, b = [0, 0, 1600, 900]) => { const q = project(m, p); return [b[0] + (q[0] + 1) / 2 * b[2], b[1] + (1 - q[1]) / 2 * b[3], q[2]]; };
+const label = (x, y, t, size = 20, fill = "#fff", anchor = "middle") => el("text", {x, y, "font-size": size, "font-weight": 800, fill, "text-anchor": anchor, stroke: "#101314", "stroke-width": 5, "stroke-linejoin": "round", "paint-order": "stroke"}, over, t);
+const SCENES = [
+  {name: "전체 주행", rows: D.trip, speed: () => 1.5},
+  {name: "벗어났을 때 보정", rows: D.bump, speed: t => t > 3.7 && t < 6.6 ? .4 : 1},
+  {name: "방호 후 복귀", rows: D.guard, speed: () => 1, car: true},
+  {name: "단계별 비교"}];
+let scene = 0, step = 1, t = 0, dur = 1, playing = true, scale = 1, focus = null;
+const WHY = {DRIVE:"라인과 15 cm를 유지하며 주행", ALIGN_YAW:"멈추고 회전해서 차선과 나란히 맞춤", ALIGN_LAT:"옆으로 움직여 라인과 15 cm로 맞춤", HOLD:"차선을 놓쳐 정지", YIELD:"측면 방호가 로봇을 움직임", RETURN:"따라가던 라인으로 복귀"};
+function why(rows, i) {
+  const r = rows[i], s = i * D.dt;
+  if (scene === 0) { if (r[DIR] > 0) return r[FAR] != null && r[FAR] < 1.3 ? "앞쪽 차선이 끊긴 곳에 가까워짐" : "전방 카메라로 라인을 보며 전진"; const k = rows.findIndex(q => q[DIR] < 0) * D.dt; return s - k < 2.4 ? "앞쪽 차선이 끊김. 후방 카메라로 바꿔 후진" : i >= rows.length - 21 ? "뒤쪽 차선도 끊김. 왕복 완료" : r[FAR] != null && r[FAR] < 1.3 ? "뒤쪽 차선이 끊긴 곳에 가까워짐" : "후방 카메라로 라인을 보며 후진"; }
+  if (scene === 1 && s > 3.95 && s < 4.85) return "자재를 나르던 작업자가 로봇에 부딪힘";
+  if (scene === 2 && r[ST] === "DRIVE" && s > 1.8 && s < 3.4) return "작업자가 왼쪽 안전선 쪽으로 걸어감";
+  if (scene === 2 && r[ST] === "YIELD") return r[Y] > .4 && r[X] > 2.05 ? "안전선 밖에서 작업자를 막고 있음" : "작업자를 막으러 안전선 밖으로 이동";
+  if (r[ST] === "RETURN" && r[FAR] == null) return "나갔던 만큼 되돌아가며 라인을 찾음";
+  return WHY[r[ST]];
+}
+// 작은 그래프
+const GW = 258, GH = 74;
+class Graph {
+  constructor(name, unit, get, range, lim) { Object.assign(this, {unit, get, range, lim}); const d = this.d = document.createElement("div"); d.className = "graph"; d.innerHTML = `<h2>${name}<b></b></h2>`; this.b = d.querySelector("b"); this.s = el("svg", {viewBox: `0 0 ${GW} ${GH}`, "aria-label": name}, d); $("graphs").appendChild(d);
+    const go = e => { const r = this.s.getBoundingClientRect(); t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur; render(); }; d.addEventListener("pointerdown", go); d.addEventListener("pointermove", e => e.buttons && go(e)); }
+  load(rows) {
+    this.rows = rows; const s = this.s, R = this.range(), y = v => GH/2 - Math.max(-1, Math.min(1, v / R)) * (GH/2 - 3), x = this.x = i => i / (rows.length - 1) * GW; s.replaceChildren();
+    if (this.lim) el("rect", {x: 0, y: y(this.lim), width: GW, height: y(-this.lim) - y(this.lim), fill: "rgba(255,255,255,.1)"}, s);
+    el("line", {x1: 0, x2: GW, y1: GH/2, y2: GH/2, stroke: "rgba(255,255,255,.4)"}, s);
+    const id = "g" + Math.random().toString(36).slice(2); this.clip = el("rect", {x: 0, y: -4, height: GH + 8, width: 0}, el("clipPath", {id}, el("defs", {}, s))); const g = el("g", {"clip-path": `url(#${id})`}, s);
+    const n = this.get(rows[0]).length;
+    for (let k = 0; k < n; k++) { let d = "", pen = false; rows.forEach((r, i) => { const v = this.get(r)[k]; if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); pen = true; }); el("path", {d, fill: "none", stroke: n > 1 ? (k % 2 ? "var(--right)" : "var(--left)") : "#fff", "stroke-width": 2, "stroke-linejoin": "round", ...(k > 1 ? {"stroke-dasharray": "4 3"} : {})}, g); }
+    this.h = el("circle", {r: 4, fill: "#fff"}, s); this.y = y; this.n = n;
+  }
+  at(i, u) { const x = this.x(Math.min(i + u, this.rows.length - 1)), v = this.get(this.rows[i]); this.clip.setAttribute("width", x); this.h.setAttribute("cx", x); this.h.setAttribute("visibility", v[0] == null || this.n > 1 ? "hidden" : "visible"); if (v[0] != null) this.h.setAttribute("cy", this.y(v[0]));
+    this.b.innerHTML = this.n > 1 ? '<span style="color:var(--left);font-size:15px">왼쪽</span> <span style="color:var(--right);font-size:15px">오른쪽</span>' : v[0] == null ? "–" : (Math.abs(v[0]) < .05 ? "" : v[0] > 0 ? "+" : "−") + Math.abs(v[0]).toFixed(1) + this.unit; }
+}
+const graphs = [new Graph("거리 오차", " cm", r => [r[E]], () => scene === 2 ? 38 : 9, D.aD), new Graph("헤딩 오차", "°", r => [r[ST] === "YIELD" ? null : r[PSI]], () => 11, D.aPsi), new Graph("바퀴 PWM", "", r => r[PWM] || [null,null,null,null], () => 160)];
+for (const k in KO) { const s = document.createElement("span"); s.textContent = KO[k]; s.dataset.k = k; $("states").appendChild(s); }
+SCENES.forEach((s, i) => { const b = document.createElement("button"); b.textContent = s.name; b.onclick = () => go(i); $("nav").appendChild(b); });
+D.compare.steps.forEach((s, i) => { const b = document.createElement("button"); b.textContent = `${i + 1}단계 ${s.name}`; b.onclick = () => go(3, i); $("steps").appendChild(b); });
+for (const r of ["rA", "rB"]) $(r).innerHTML = '<div><h2></h2><p></p></div><div class="nums"><div>주행한 시간<b></b></div><div>멈춘 횟수<b></b></div><div>헤딩 오차<b></b></div></div>';
+
+function go(s, st) {
+  scene = s; if (st != null) step = st; t = 0; playing = true; focus = null;
+  [...$("nav").children].forEach((b, i) => b.setAttribute("aria-current", i === s)); $("live").hidden = s === 3; $("guess").hidden = s !== 2; $("cmp").hidden = s !== 3;
+  const rows = s < 3 ? SCENES[s].rows : D.compare.full; dur = (rows.length - 1) * D.dt;
+  if (s < 3) graphs.forEach(g => g.load(rows));
+  else { [...$("steps").children].forEach((b, i) => b.setAttribute("aria-pressed", i === step)); $("rA").querySelector("h2").textContent = `${step + 1}단계를 끈 로봇`; $("rA").querySelector("p").textContent = D.compare.steps[step].why; $("rB").querySelector("h2").textContent = "모든 단계를 켠 로봇"; $("rB").querySelector("p").textContent = "멈추지 않고 왕복"; }
+  render();
+}
+const rate = () => scene === 3 ? 2 : SCENES[scene].speed(t);
+function stats(rows, i) { let d = 0, n = 0, h = 0; for (let k = 0; k <= i; k++) { d += rows[k][ST] === "DRIVE"; n += k > 0 && rows[k-1][ST] === "DRIVE" && rows[k][ST] !== "DRIVE"; h += Math.abs(rows[k][PSI]); } return [Math.round(d / (i + 1) * 100) + "%", d ? n + "번" : "–", (h / (i + 1)).toFixed(1) + "°"]; }
+function robotCam(p, d) {                                                        // coordinate.py 와 같은 카메라: 높이 11 cm, 초점거리 754 px (640x480)
+  const a = p.psi + (d > 0 ? 0 : Math.PI), e = [p.x + D.camX * Math.cos(a), p.y + D.camX * Math.sin(a), .121];
+  return {eye: e, V: look(e, [e[0] + Math.cos(a), e[1] + Math.sin(a), .121]), P: persp(2 * Math.atan(240 / 754), 4 / 3, .02, 30), inset: true, skip: new Set([M.robot, M.lamp, M.wl, M.wr])};
+}
+function render() {
+  const n = Math.round(dur / D.dt), f = Math.min(t, dur) / D.dt + 1e-6, i = Math.min(n, Math.floor(f)), u = i === n ? 0 : f - i, items = [], extra = [], cams = [], k = rate();
+  over.replaceChildren(); $("note").textContent = `PC 시뮬레이션 (실차 시험 전)${k === 1 ? "" : `, ${k}배속`}`;
+  let mid = [D.lane / 2, .1], main;
+  if (scene < 3) {
+    const rows = SCENES[scene].rows, p = pose(rows, i, u); items.push([M.one, T(0,0,0)]); CONES.forEach(c => items.push([M.cone, chain(T(c[0], c[1], 0), Rz(c[0]))]));
+    if (SCENES[scene].car) items.push([M.car, T(-2.2 + t * .62, 1.14, 0)]);
+    addRobot(items, rows, p, u); addWorker(items, rows, i, u);
+    extra.push({mesh: trail(rows, 0), vc: 1, col: [1,1,1,.95], n: i * 6});
+    const on = p.r[FAR] != null; if (p.st !== "YIELD") extra.push({mesh: M.wedge, m: chain(T(p.x, p.y, .0135), Rz(p.psi + (p.dir > 0 ? 0 : Math.PI)), T(D.camX, 0, 0)), col: on ? [1,.8,.12,.34] : [1,1,1,.12], fade: 1});
+    const want = [lerp(D.lane / 2, p.x, scene ? .75 : .45), scene === 2 ? .2 : .06]; focus = focus && playing ? focus.map((v, q) => lerp(v, want[q], .06)) : want;
+    const back = [2.0, 1.55, 1.75][scene], tgt = [focus[0], focus[1], 0], e = [focus[0] - back * .5, focus[1] - back * .84, back * (scene === 2 ? .92 : .8)];
+    main = {eye: e, V: look(e, tgt), P: persp(rad(33), 16 / 9, .05, 40, -.26, .1), box: [0, 0, 1600, 900]}; cams.push(main);
+    const act = p.dir > 0 ? 0 : 1, yields = p.st === "YIELD";
+    for (const c of [0, 1]) { const E = $("c" + c), live = c === act; E.classList.toggle("on", live); E.querySelector("p").textContent = ""; if (!live) continue;
+      const b = [1172 + 4, (c ? 401 : 96) + 4, 372, 277], cam = robotCam(p, c ? -1 : 1); cam.box = b; cams.push(cam);
+      const m = mul(cam.P, cam.V), d = c ? -1 : 1, end = d > 0 ? D.lane : 0, far = Math.min(1.8, Math.abs(end - cam.eye[0])), id = "cl"; el("rect", {x: b[0], y: b[1], width: b[2], height: b[3]}, el("clipPath", {id}, el("defs", {}, over)));
+      const g = el("g", {"clip-path": `url(#${id})`}, over), at = (s, yy) => px(m, [cam.eye[0] + d * s, yy, .012], b).slice(0, 2);
+      if (on && !yields) for (const yy of [HB - TW/2, -HB + TW/2]) { const main = yy > 0; el("polyline", {points: [.36,.5,.7,1,1.4,far].filter(q => q <= far).map(q => at(q, yy)).join(" "), fill: "none", stroke: main ? "#19e07a" : "rgba(25,224,122,.55)", "stroke-width": main ? 5 : 3, "stroke-linecap": "round"}, g); if (far < 1.79) { const q = at(far, yy); el("circle", {cx: q[0], cy: q[1], r: 7, fill: "none", stroke: "#ff5a3c", "stroke-width": 4}, g); } }
+      E.querySelector("p").textContent = yields ? "방호 중에는 쓰지 않음" : !on ? "라인이 안 보임" : far < 1.79 ? `차선 끝까지 ${far.toFixed(1)} m` : "라인 인식 중"; }
+    // 상태
+    $("now").textContent = p.st === "DRIVE" ? (p.dir > 0 ? "전진 주행" : "후진 주행") : KO[p.st]; $("now").style.color = `var(--${p.st})`; $("why").textContent = why(rows, i);
+    for (const s of $("states").children) { const o = s.dataset.k === p.st; s.style.color = o ? `var(--${p.st})` : ""; }
+    graphs.forEach(g => g.at(i, u));
+    const m = mul(main.P, main.V);
+    // 라인과의 간격 치수: 벗어났을 때만
+    if (p.st !== "YIELD" && p.st !== "RETURN" && Math.abs(p.r[E]) > 1.2) { const a = px(m, [p.x - .17, HB - TW/2, .02]), b = px(m, [p.x - .17, p.y, .02]), c = HB - TW/2 - p.y; el("path", {d: `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`, stroke: "#ff5a3c", "stroke-width": 5, "stroke-linecap": "round"}, over); label(a[0] - 14, (a[1] + b[1]) / 2 - 10, `${(c * 100).toFixed(0)} cm`, 27, "#fff", "end"); }
+    { const q = px(m, [scene === 2 ? 2.5 : scene ? focus[0] + .95 : .16, HB - D.d0 - (scene ? .045 : .05), .012]); if (q[0] < 1130) label(q[0], q[1] + 10, "목표선", 17, "#9cc8ff", "start"); }
+    if (scene === 2) { const q = px(m, [focus[0] - .55, .66, 0]); label(q[0], q[1], "왼쪽 안전선 밖 (차량 통행)", 18, "#ffd9d0"); }
+  } else {
+    const A = D.compare.steps[step].rows, B = D.compare.full; items.push([M.two, T(0,0,0)]);
+    [[A, .5], [B, -.5]].forEach(([rows, oy]) => { const p = pose(rows, i, u); addRobot(items, rows, p, u, oy); extra.push({mesh: trail(rows, oy), vc: 1, col: [1,1,1,.95], n: i * 6}); if (p.r[FAR] != null) extra.push({mesh: M.wedge, m: chain(T(p.x, p.y + oy, .0135), Rz(p.psi + (p.dir > 0 ? 0 : Math.PI)), T(D.camX, 0, 0)), col: [1,.8,.12,.26], fade: 1}); });
+    const e = [D.lane / 2 - .28, -2.8, 2.95]; main = {eye: e, V: look(e, [D.lane / 2, 0, 0]), P: persp(rad(33), 16 / 9, .05, 40, 0, .1), box: [0, 0, 1600, 900]}; cams.push(main); mid = [D.lane / 2, 0];
+    const m = mul(main.P, main.V); for (const [txt, oy, rows] of [[`${step + 1}단계 끔`, .5, A], ["모두 켬", -.5, B]]) { const q = px(m, [0, oy + HB + .05, 0]); label(q[0], q[1], txt, 24, "#fff", "start"); const p = pose(rows, i, u), h = px(m, [p.x, p.y + oy, .2]); label(h[0], h[1] - 6, KO[p.st], 22, `var(--${p.st})`); }
+    for (const [h, r] of [["rA", A], ["rB", B]]) stats(r, i).forEach((v, q) => $(h).querySelectorAll(".nums b")[q].textContent = v);
+  }
+  draw(items, extra, cams, mid);
+}
+addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key;
+  if (k === " ") { if (t >= dur) t = 0; playing = !playing; }
+  else if (k === "ArrowRight" || k === "PageDown") go(Math.min(3, scene + 1)); else if (k === "ArrowLeft" || k === "PageUp") go(Math.max(0, scene - 1));
+  else if (scene === 3 && (k === "ArrowDown" || k === "ArrowUp")) go(3, (step + (k === "ArrowDown" ? 1 : 3)) % 4);
+  else if (/^[1-4]$/.test(k)) go(+k - 1); else if (/^[rRㄱ]$/.test(k)) go(scene);
+  else if (/^[fFㄹ]$/.test(k)) document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); else return;
+  e.preventDefault(); if (document.activeElement) document.activeElement.blur();
+});
+function fit() { scale = Math.min(innerWidth / 1600, innerHeight / 900); $("stage").style.transform = `scale(${scale}) translate(-50%,-50%)`; const k = Math.min(2, Math.max(.6, scale * (devicePixelRatio || 1))); PW = cv.width = Math.round(1600 * k); PH = cv.height = Math.round(900 * k); if (D) render(); }
+let last = null;
+function tick(now) { if (playing && last != null) { t = Math.min(dur, t + Math.min(.1, (now - last) / 1000) * rate()); render(); if (t >= dur) playing = false; } last = now; requestAnimationFrame(tick); }
+window.demo = {at(s, st, time) { if (s !== scene || st !== step) go(s, st); playing = false; t = time; render(); }, rate, dur: () => dur};   // 녹화용
+go(0); addEventListener("resize", fit); fit(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>

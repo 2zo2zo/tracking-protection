@@ -2,14 +2,15 @@
 
 # fake_input.py — 차선 위 로봇을 간단한 운동학으로 흉내 내서 coordinate.py 형식의 가짜 입력을 만든다.
 #
-# 실행:  python auto/driving/fake_input.py        → 시나리오 5개 실행, 상태 전이 출력, 마지막에 OK
+# 실행:  python auto/driving/fake_input.py        → 데드밴드 검사 + 시나리오 6개 실행, 상태 전이 출력, 마지막에 OK
 #
 # 가짜 세계 (차선 좌표)
 #   X = 차선 방향 위치 [m] (0 ~ LANE_LEN), Y = 차선 중앙 기준 옆 위치 [m] (왼쪽 +), PSI = 헤딩 [rad]
 #   카메라 = 로봇 위치 그대로 (카메라 장착 오프셋, 잡음, 지연 없음)
 
 import math
-from driving import LineTracker, D0, B_D, B_PSI
+import driving
+from driving import DriveCommand, LineTracker, D0, B_PSI, to_pwm
 
 DT = 0.05
 LANE_LEN = 3.0          # 직선 차선 길이 [m] (사각형 구역의 한 변)
@@ -50,10 +51,22 @@ def run(name, world, steps, tracker=None, guard=None, hide=None):
     tracker = tracker or LineTracker()
     print(f"\n== {name}")
     states, dirs, last, returned = [], [], None, False
+    prev = DriveCommand()
     for k in range(steps):
         takeover, resume, gcmd = guard(k) if guard else (False, False, (0.0, 0.0))
         world.lane_visible = not (hide and hide(k))
         cmd, st = tracker.update(world.robot(), world.rear_x_far(), takeover, resume, gcmd, DT)
+        # 모든 시나리오 공통: HOLD 는 바로 0, 나머지는 변화율 제한 안에서만 바뀜
+        if cmd is None:
+            prev = DriveCommand()
+        elif st.state == "HOLD":
+            assert cmd == DriveCommand(), cmd
+            prev = cmd
+        else:
+            acc = max(abs(cmd.vx - prev.vx), abs(cmd.vy - prev.vy)) / DT
+            assert acc <= driving.ACC_MAX + 1e-6, (k, st.state, acc)
+            assert abs(cmd.wz - prev.wz) / DT <= driving.ALPHA_MAX + 1e-6, (k, st.state)
+            prev = cmd
         if cmd is None:                         # 방호 중 → 방호 명령으로 이동 (차선 좌표계로 근사)
             world.x += gcmd[0] * DT
             world.y += gcmd[1] * DT
@@ -76,7 +89,28 @@ def y0(side):
     return side * (W / 2 - D0)
 
 
+def check_deadband():
+    """PWM 상수를 가짜 값으로 바꿔 놓고 바퀴별 PWM 확인 (driving.py 의 실측값과 무관)."""
+    names = ("PWM_MIN", "PWM_PER_MPS_X", "PWM_PER_MPS_Y", "PWM_PER_RADPS")
+    saved = {n: getattr(driving, n) for n in names}
+    try:
+        driving.PWM_PER_MPS_X, driving.PWM_PER_MPS_Y, driving.PWM_PER_RADPS = 400.0, 500.0, 120.0
+        driving.PWM_MIN = 0                     # 미측정: mecanum.drive() 와 같은 값
+        assert to_pwm(DriveCommand(vx=0.15)) == {"FL": 60, "FR": 60, "RL": 60, "RR": 60}
+        driving.PWM_MIN = 50
+        assert set(to_pwm(DriveCommand()).values()) == {0}      # 정지는 그대로 정지
+        assert to_pwm(DriveCommand(vy=0.03)) == {"FL": -65, "FR": 65, "RL": 65, "RR": -65}
+        assert to_pwm(DriveCommand(wz=0.1)) == {"FL": -62, "FR": 62, "RL": -62, "RR": 62}
+        assert to_pwm(DriveCommand(vx=9))["FL"] == 255          # 상한
+    finally:
+        for n, v in saved.items():
+            setattr(driving, n, v)
+    print("== 0. 데드밴드 보정 확인")
+
+
 def main():
+    check_deadband()
+
     # 1) 헤딩·거리 오차가 둘 다 있으면: 헤딩 먼저 → 거리 → 주행
     w = FakeWorld(x=1.0, y=y0(+1) - 0.08, psi_deg=8)
     t, s, _ = run("1. 헤딩 + 거리 오차", w, 120)
@@ -107,6 +141,13 @@ def main():
     w = FakeWorld(x=1.0, y=y0(+1))
     t, s, _ = run("5. 차선 소실", w, 60, hide=lambda k: 20 <= k < 30)
     assert s == ["DRIVE", "HOLD", "DRIVE"], s
+
+    # 6) 방호 후 차선을 끝내 못 찾음 → 방호 횡이동만큼만 되돌아가고 정지 + alarm
+    w = FakeWorld(x=1.0, y=y0(+1))
+    guard = lambda k: ((True, False, (0.0, -0.2)) if k < 60 else (False, False, (0.0, 0.0)))
+    t, s, ret = run("6. 복귀 실패", w, 320, guard=guard, hide=lambda k: True)
+    assert s == ["YIELD", "RETURN", "HOLD"] and t.alarm and not ret, s
+    assert abs(w.y - y0(+1)) < 0.02, w.y
 
     print("\nOK")
 

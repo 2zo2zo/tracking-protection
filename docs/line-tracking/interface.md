@@ -47,7 +47,7 @@
 | `DriveCommand` | 통합 → 모터 | `vx`, `vy`, `wz` | **방호 중(YIELD)에는 `None`** → 방호 명령을 모터로 |
 | `DriveStatus` | 통합 | `state`, `direction`, `returned`, `lane_ok`, `alarm` | `returned`: RETURN → DRIVE 때 한 번 True. `alarm`: 복귀 실패로 정지 |
 
-모터 구동은 교수님 자료 `raspbot_setup/files/examples/mecanum.py`의 `drive(vx, vy, wz)`를 쓴다 (메카넘 역기구학 포함, 축 방향 동일, 단위 PWM −255~255). 변환은 `to_pwm(cmd)`.
+모터 구동은 교수님 자료 `raspbot_setup/files/examples/mecanum.py`의 `bot.Ctrl_Muto(바퀴, PWM)`를 쓴다. `to_pwm(cmd)`가 바퀴별 PWM(−255~255)을 돌려준다. 역기구학 식은 같은 파일의 `drive()`와 같고, 데드밴드 보정(`PWM_MIN`)을 바퀴마다 넣기 위해 `drive()` 대신 쓴다.
 
 ## 5. 상태 머신
 
@@ -76,6 +76,8 @@
 `e = y₀ − y`. 시작 조건은 큰 값 A, 끝 조건은 작은 값 B로 나눠 경계에서 상태가 떨리지 않게 한다.
 헤딩을 먼저 맞추는 이유: 틀어진 채로 vy를 주면 비스듬히 움직이고, 회전하면 카메라 위치가 옆으로 움직여 맞춰 둔 거리가 다시 틀어진다.
 
+표의 명령은 **목표값**이다. 실제 출력은 변화율 제한(`ACC_MAX`, `ALPHA_MAX`)을 거쳐 조금씩 따라가므로, 상태가 바뀐 직후 0.3초 정도는 이전 명령이 줄어들며 섞인다. `HOLD`는 안전 정지라 제한 없이 바로 0이고, `YIELD`에서 돌아오면 0부터 다시 올린다.
+
 ### RETURN: 주행 위치로 복귀
 
 1. YIELD 동안 방호 명령 횡속도를 적분: `Δy_guard += guard_vy · dt`
@@ -93,12 +95,13 @@
 
 ```python
 from driving import LineTracker, to_pwm
-from mecanum import drive
+from mecanum import bot, MOTOR
 
 tracker = LineTracker(follow_side=+1, d0=0.15, speed=0.15)
 cmd, status = tracker.update(robot, rear_x_far, takeover, resume, guard_cmd, dt)
 if cmd is not None:
-    drive(*to_pwm(cmd))
+    for wheel, v in to_pwm(cmd).items():
+        bot.Ctrl_Muto(MOTOR[wheel], v)
 
 @dataclass
 class DriveCommand: vx: float = 0.0; vy: float = 0.0; wz: float = 0.0
@@ -117,7 +120,9 @@ class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; a
 | `A_PSI` / `B_PSI` | 5° / 2° | 헤딩 보정 시작 / 끝 |
 | `K_Y` / `K_PSI` | 1.5 / 2.0 [1/s] | 횡·요 게인 |
 | `V_LAT_MAX` / `WZ_MAX` | 0.15 m/s / 0.8 rad/s | 횡이동·회전 최대 |
+| `ACC_MAX` / `ALPHA_MAX` | 0.5 m/s² / 2.0 rad/s² | 명령 변화율 제한 (vx·vy / wz) |
 | `X_END` / `END_FRAMES` | 0.50 m / 5 | 차선 끝 판단 |
 | `V_SEARCH` | 0.05 m/s | 복귀 중 차선 찾기 횡속도 |
 | `LANE_WIDTH` | 0.58 m | `lane_width`가 없을 때 (coordinate.LANE_WIDTH) |
-| `PWM_PER_MPS` / `PWM_PER_RADPS` | 400 / 120 | m/s·rad/s → PWM. 측정해서 고칠 것 |
+| `PWM_MIN` | 0 (미측정) | 바퀴가 돌기 시작하는 최소 PWM. 0이면 보정 안 함. `test_pwm.py`로 측정 |
+| `PWM_PER_MPS_X` / `PWM_PER_MPS_Y` / `PWM_PER_RADPS` | 400 / 400 / 120 (임시) | 전진 / 횡이동 / 회전 속도당 `PWM_MIN` 위로 더할 PWM. `test_speed.py`로 측정 |

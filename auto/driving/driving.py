@@ -13,7 +13,9 @@
 # 쓰는 법
 #     tracker = LineTracker()                              # 왼쪽 라인, d0 = 0.15 m
 #     cmd, status = tracker.update(res.robot, rear_x_far, takeover, resume, guard_cmd, dt)
-#     if cmd is not None: mecanum.drive(*to_pwm(cmd))      # None = 방호 중, 방호 명령 사용
+#     if cmd is not None:                                  # None = 방호 중, 방호 명령 사용
+#         for wheel, v in to_pwm(cmd).items():             # from mecanum import bot, MOTOR
+#             bot.Ctrl_Muto(MOTOR[wheel], v)
 #
 # 상태
 #   DRIVE      종방향 주행 (vx만). 차선 끝이면 방향 반전
@@ -35,14 +37,19 @@ A_PSI, B_PSI = math.radians(5), math.radians(2)   # 헤딩 보정 시작 / 끝
 K_Y, K_PSI = 1.5, 2.0                # 횡 게인 [1/s], 요 게인 [1/s]
 V_LAT_MAX = 0.15                     # 횡이동 최대 속도 [m/s]
 WZ_MAX = 0.8                         # 회전 최대 속도 [rad/s]
+ACC_MAX = 0.5                        # vx, vy 변화율 제한 [m/s^2] (0 → 0.15 m/s 에 0.3초)
+ALPHA_MAX = 2.0                      # wz 변화율 제한 [rad/s^2]
 X_END = 0.50                         # 진행 방향 라인이 이 거리[m]보다 짧게 보이면 차선 끝
 END_FRAMES = 5                       # 차선 끝으로 보기 위한 연속 프레임 수
 V_SEARCH = 0.05                      # 복귀 중 차선을 못 찾을 때 되돌아가는 횡속도 [m/s]
 LANE_WIDTH = 0.58                    # lane_width가 없을 때 쓰는 값 (coordinate.LANE_WIDTH)
 
-# ---- PWM 변환 (mecanum.drive 입력 -255~255). 줄자·스톱워치로 측정해서 고칠 것 ----
-PWM_PER_MPS = 400.0                  # 1 m/s 에 해당하는 PWM
-PWM_PER_RADPS = 120.0                # 1 rad/s 에 해당하는 PWM
+# ---- PWM 변환 (바퀴별 -255~255). 실차에서 측정해서 고칠 것 ----
+PWM_MIN = 0                          # 바퀴가 돌기 시작하는 최소 PWM. 미측정(0 = 보정 안 함) → test_pwm.py 로 측정해서 입력
+# 아래 셋은 PWM_MIN 위로 더할 PWM (임시값). PWM_MIN 을 정한 뒤 test_speed.py 로 측정해서 입력
+PWM_PER_MPS_X = 400.0                # 전진·후진 1 m/s 당
+PWM_PER_MPS_Y = 400.0                # 횡이동 1 m/s 당 (롤러가 미끄러져 전진과 다름)
+PWM_PER_RADPS = 120.0                # 회전 1 rad/s 당
 
 
 @dataclass
@@ -65,9 +72,22 @@ def _clamp(v, lim):
     return max(-lim, min(lim, v))
 
 
+def _deadband(v):
+    """바퀴 하나의 PWM 에 데드밴드 보정: 0 은 0 그대로, 나머지는 PWM_MIN 만큼 밀어 올림."""
+    if abs(v) < 1:
+        return 0
+    return int(math.copysign(min(255, PWM_MIN + abs(v)), v))
+
+
 def to_pwm(cmd):
-    """DriveCommand(m/s, rad/s) → mecanum.drive(vx, vy, wz) 인자 (PWM)."""
-    return (cmd.vx * PWM_PER_MPS, cmd.vy * PWM_PER_MPS, cmd.wz * PWM_PER_RADPS)
+    """DriveCommand(m/s, rad/s) → 바퀴별 PWM {"FL", "FR", "RL", "RR"} (-255~255).
+
+    바퀴로 나누는 식은 mecanum.drive() 와 같다. 데드밴드는 바퀴마다 생기므로
+    나눈 뒤에 보정해야 해서 mecanum.drive() 대신 여기서 계산한다.
+    """
+    vx, vy, wz = cmd.vx * PWM_PER_MPS_X, cmd.vy * PWM_PER_MPS_Y, cmd.wz * PWM_PER_RADPS
+    return {"FL": _deadband(vx - vy - wz), "FR": _deadband(vx + vy + wz),
+            "RL": _deadband(vx + vy - wz), "RR": _deadband(vx - vy + wz)}
 
 
 class LineTracker:
@@ -82,10 +102,32 @@ class LineTracker:
         self._guard_dy = 0.0         # 방호 중 누적 횡이동 [m] (명령값 적분 — 슬립만큼 오차)
         self._search_dy = 0.0        # 복귀 중 되돌아간 횡이동 [m]
         self._return_side = None
+        self._prev = DriveCommand()  # 직전에 내보낸 명령 (변화율 제한용)
 
     # ------------------------------------------------------------------
     def update(self, robot, rear_x_far=None, takeover=False, resume=False,
                guard_cmd=(0.0, 0.0), dt=0.033):
+        cmd, status = self._decide(robot, rear_x_far, takeover, resume, guard_cmd, dt)
+        if cmd is None:                      # 방호 중: 모터를 넘겼으므로 돌아올 때 0 부터 시작
+            self._prev = DriveCommand()
+            return None, status
+        if self.state != "HOLD":             # HOLD 는 안전 정지라 제한 없이 바로 0
+            cmd = self._ramp(cmd, dt)
+        if self.state == "RETURN" and not status.lane_ok:
+            self._search_dy += cmd.vy * dt   # 실제로 내보낸 명령만큼 되돌아간 것으로 계산
+        self._prev = cmd
+        return cmd, status
+
+    def _ramp(self, cmd, dt):
+        """직전 명령에서 한 프레임에 바뀔 수 있는 양을 제한."""
+        dt = min(dt, 0.1)                    # 프레임이 밀려도 한 번에 크게 뛰지 않게
+        p, a, w = self._prev, ACC_MAX * dt, ALPHA_MAX * dt
+        return DriveCommand(p.vx + _clamp(cmd.vx - p.vx, a),
+                            p.vy + _clamp(cmd.vy - p.vy, a),
+                            p.wz + _clamp(cmd.wz - p.wz, w))
+
+    def _decide(self, robot, rear_x_far, takeover, resume, guard_cmd, dt):
+        """상태를 정하고 변화율 제한 전의 목표 명령을 돌려준다."""
         lane_ok = bool(robot) and bool(robot.get("ok")) \
             and robot.get("y") is not None and robot.get("psi_deg") is not None
         returned = False
@@ -102,7 +144,7 @@ class LineTracker:
             self.state, self._search_dy, self._return_side = "RETURN", 0.0, None
 
         if self.state == "RETURN":
-            cmd, returned = self._return(robot, lane_ok, dt)
+            cmd, returned = self._return(robot, lane_ok)
             return cmd, self._status(lane_ok, returned)
 
         # ③ 차선 소실 → 정지
@@ -140,14 +182,12 @@ class LineTracker:
         return DriveCommand(self.direction * self.speed, 0, 0), self._status(True, False)
 
     # ------------------------------------------------------------------
-    def _return(self, robot, lane_ok, dt):
+    def _return(self, robot, lane_ok):
         if not lane_ok:
             # 방호 때 움직인 횡이동만큼 반대로 천천히 되돌아가며 차선을 찾음
             remaining = -self._guard_dy - self._search_dy
             if abs(remaining) > 0.005:
-                vy = math.copysign(V_SEARCH, remaining)
-                self._search_dy += vy * dt
-                return DriveCommand(0, vy, 0), False
+                return DriveCommand(0, math.copysign(V_SEARCH, remaining), 0), False
             self.state, self.alarm = "HOLD", True       # 다 되돌아가도 차선 없음
             return DriveCommand(), False
 

@@ -30,15 +30,16 @@
 
 | # | 요청 | 이유 | 형식 |
 |---|---|---|---|
-| 3-1 | **모드 2 모터 최종 구동 규칙** | 라인 추적과 방호가 둘 다 명령을 냄 | 라인 추적 명령이 `None`이면 방호 명령, 아니면 라인 추적 명령을 `mecanum.drive()`로 |
-| 3-2 | **모터 구동 함수 통일** | 교수님 자료 `raspbot_setup/files/examples/mecanum.py`의 `drive(vx, vy, wz)`가 메카넘 역기구학 포함. 축 방향이 좌표 규약과 같음 | 입력은 PWM(−255~255). 라인 추적은 `to_pwm(cmd)`로 변환해서 넘김 |
+| 3-1 | **모드 2 모터 최종 구동 규칙** | 라인 추적과 방호가 둘 다 명령을 냄 | 라인 추적 명령이 `None`이면 방호 명령, 아니면 라인 추적 명령을 `to_pwm()`으로 바꿔 모터로 |
+| 3-2 | **모터 구동 함수 통일** | 교수님 자료 `raspbot_setup/files/examples/mecanum.py`의 `bot`, `MOTOR` 사용. 데드밴드를 바퀴마다 보정해야 해서 `drive()`는 쓰지 않음 | `to_pwm(cmd)` = 바퀴별 PWM. `for wheel, v in to_pwm(cmd).items(): bot.Ctrl_Muto(MOTOR[wheel], v)` |
 | 3-3 | **카메라 번호** | 전방·후방 카메라를 구분해서 프레임을 받아야 함 | picamera2 인덱스 (전방 = ?, 후방 = ?) |
 | 3-4 | **모드 2 메인 루프 호출 순서와 주기** | 라인 추적 `update()`는 매 프레임 한 번, `dt` 필요 | 카메라 → 좌표 전처리 → 측면 방호 → 라인 추적 → 모터 |
 | 3-5 | **설정값 전달 방법** | 시작할 때 한 번 | `follow_side` (기본 +1 왼쪽 라인), `d0` (기본 0.15 m), `speed` |
 
 ## 4. 라인 추적이 직접 할 것 (요청 아님)
 
-- PWM ↔ 실제 속도 보정: 출력 PWM별 실제 m/s, rad/s를 줄자와 스톱워치로 측정 → `PWM_PER_MPS`, `PWM_PER_RADPS`
+- 최소 PWM 측정: `auto/driving/test_pwm.py`를 로봇에서 실행 → `driving.py`의 `PWM_MIN`
+- PWM ↔ 실제 속도 보정 (`PWM_MIN` 입력 후): `auto/driving/test_speed.py`를 로봇에서 실행 → `PWM_PER_MPS_X`, `PWM_PER_MPS_Y`, `PWM_PER_RADPS`
 - 실차 부호 확인: 로봇을 왼쪽에 두면 y > 0, 반시계로 틀면 ψ > 0인지
 - 게인(`K_Y`, `K_PSI`)과 속도 조정
 

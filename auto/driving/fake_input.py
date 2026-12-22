@@ -2,7 +2,7 @@
 
 # fake_input.py — 차선 위 로봇을 간단한 운동학으로 흉내 내서 coordinate.py 형식의 가짜 입력을 만든다.
 #
-# 실행:  python auto/driving/fake_input.py        → 데드밴드 검사 + 시나리오 6개 실행, 상태 전이 출력, 마지막에 OK
+# 실행:  python auto/driving/fake_input.py        → 데드밴드 검사 + 시나리오 7개 실행, 상태 전이 출력, 마지막에 OK
 #
 # 가짜 세계 (차선 좌표)
 #   X = 차선 방향 위치 [m] (0 ~ LANE_LEN), Y = 차선 중앙 기준 옆 위치 [m] (왼쪽 +), PSI = 헤딩 [rad]
@@ -21,8 +21,10 @@ PSI_CLIP = 10.0         # coordinate.py가 자르는 헤딩 [deg]
 
 
 class FakeWorld:
-    def __init__(self, x=1.0, y=W / 2 - D0, psi_deg=0.0):    # 기본: 왼쪽 라인에서 d0 위치
+    def __init__(self, x=1.0, y=W / 2 - D0, psi_deg=0.0,     # 기본: 왼쪽 라인에서 d0 위치
+                 drift=(0.0, 0.0)):                          # 바퀴 편차: 움직일 때 더해지는 (vy, wz)
         self.x, self.y, self.psi = x, y, math.radians(psi_deg)
+        self.drift = drift
         self.lane_visible = True        # 시나리오에서 강제로 끌 수 있음
 
     # ---- 가짜 센서 (coordinate.py res.robot 형식 + x_far) ----
@@ -40,6 +42,8 @@ class FakeWorld:
 
     # ---- 로봇 좌표계 명령 → 차선 좌표계 이동 ----
     def move(self, vx, vy, wz, dt=DT):
+        if vx or vy or wz:
+            vy, wz = vy + self.drift[0], wz + self.drift[1]
         c, s = math.cos(self.psi), math.sin(self.psi)
         self.x += (vx * c - vy * s) * dt
         self.y += (vx * s + vy * c) * dt
@@ -148,6 +152,12 @@ def main():
     t, s, ret = run("6. 복귀 실패", w, 320, guard=guard, hide=lambda k: True)
     assert s == ["YIELD", "RETURN", "HOLD"] and t.alarm and not ret, s
     assert abs(w.y - y0(+1)) < 0.02, w.y
+
+    # 7) 바퀴 편차로 계속 쏠려도 멈추지 않고(ALIGN 없이) 왕복
+    w = FakeWorld(x=1.0, y=y0(+1), drift=(-0.01, 0.02))
+    t, s, _ = run("7. 쏠림이 있는 왕복", w, 700)
+    assert set(s) == {"DRIVE"} and t.dirs[:3] == [+1, -1, +1], (s, t.dirs)
+    assert abs(w.y - y0(+1)) < driving.A_D and abs(w.psi) < driving.A_PSI
 
     print("\nOK")
 

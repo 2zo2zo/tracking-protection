@@ -18,7 +18,7 @@
 #             bot.Ctrl_Muto(MOTOR[wheel], v)
 #
 # 상태
-#   DRIVE      종방향 주행 (vx만). 차선 끝이면 방향 반전
+#   DRIVE      종방향 주행 (vx) + 작은 오차는 달리면서 보정 (vy, wz). 차선 끝이면 방향 반전
 #   ALIGN_YAW  헤딩 보정 (wz만)
 #   ALIGN_LAT  거리 보정 (vy만)
 #   HOLD       차선 소실 → 정지
@@ -179,7 +179,10 @@ class LineTracker:
             return DriveCommand(0, _clamp(K_Y * e, V_LAT_MAX), 0), self._status(True, False)
 
         self._check_end(robot.get("x_far") if self.direction > 0 else rear_x_far)
-        return DriveCommand(self.direction * self.speed, 0, 0), self._status(True, False)
+        # 달리면서 미세 보정. DRIVE 에서는 |e| <= A_D, |psi| <= A_PSI 라 보정량도 작다.
+        # 메카넘은 vy, wz 가 vx 와 독립이라 후진할 때도 부호가 같다.
+        return DriveCommand(self.direction * self.speed, _clamp(K_Y * e, V_LAT_MAX),
+                            _clamp(-K_PSI * psi, WZ_MAX)), self._status(True, False)
 
     # ------------------------------------------------------------------
     def _return(self, robot, lane_ok):

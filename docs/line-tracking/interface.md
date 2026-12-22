@@ -66,14 +66,14 @@
 
 | 상태 | 명령 (vx, vy, wz) | 다음 상태 조건 |
 |---|---|---|
-| `DRIVE` | (direction · speed, 0, 0) | \|ψ\| > A_PSI → ALIGN_YAW · \|e\| > A_D → ALIGN_LAT · 차선 끝 → direction 반전 |
+| `DRIVE` | (direction · speed, K_Y·e, −K_PSI·ψ) | \|ψ\| > A_PSI → ALIGN_YAW · \|e\| > A_D → ALIGN_LAT · 차선 끝 → direction 반전 |
 | `ALIGN_YAW` | (0, 0, −K_PSI·ψ) | \|ψ\| < B_PSI → 거리도 벗어났으면 ALIGN_LAT, 아니면 DRIVE |
 | `ALIGN_LAT` | (0, K_Y·e, 0) | \|e\| < B_D → DRIVE · \|ψ\| > A_PSI → ALIGN_YAW |
 | `HOLD` | (0, 0, 0) | 차선 보임 → DRIVE |
 | `YIELD` | `None` | resume 또는 takeover 꺼짐 → RETURN |
 | `RETURN` | 아래 식 | \|e\| < B_D 그리고 \|ψ\| < B_PSI → DRIVE (returned) · 되돌아가도 차선 없음 → HOLD (alarm) |
 
-`e = y₀ − y`. 시작 조건은 큰 값 A, 끝 조건은 작은 값 B로 나눠 경계에서 상태가 떨리지 않게 한다.
+`e = y₀ − y`. 작은 오차(|e| ≤ A_D, |ψ| ≤ A_PSI)는 `DRIVE`에서 달리면서 고치고, 그보다 크면 멈춰서 고친다. 멈춰서 고칠 때 시작 조건은 큰 값 A, 끝 조건은 작은 값 B로 나눠 경계에서 상태가 떨리지 않게 한다.
 헤딩을 먼저 맞추는 이유: 틀어진 채로 vy를 주면 비스듬히 움직이고, 회전하면 카메라 위치가 옆으로 움직여 맞춰 둔 거리가 다시 틀어진다.
 
 표의 명령은 **목표값**이다. 실제 출력은 변화율 제한(`ACC_MAX`, `ALPHA_MAX`)을 거쳐 조금씩 따라가므로, 상태가 바뀐 직후 0.3초 정도는 이전 명령이 줄어들며 섞인다. `HOLD`는 안전 정지라 제한 없이 바로 0이고, `YIELD`에서 돌아오면 0부터 다시 올린다.

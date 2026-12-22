@@ -17,7 +17,7 @@ import onnxruntime as ort
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 상위 폴더의 hailo_yolo
 from hailo_yolo import draw, put
 
-MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "best.onnx")
+MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "best_cone.onnx")
 LABELS = ["cone"]     # data.yaml 의 names 순서 그대로
 SCORE_TH, IOU_TH = 0.5, 0.45
 

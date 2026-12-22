@@ -1,6 +1,6 @@
 # 라인 추적(모드 2) 인터페이스
 
-작성: 2026-12-22 / 라인 추적 담당 / 대상 코드: `auto/driving/driving.py` (시험: `auto/driving/fake_input.py`)
+작성: 2026-12-22 / 라인 추적 담당 / 대상 코드: `auto/driving/driving.py` (시험: `auto/driving/fake_input.py`, `sim_robot.py`)
 요청 사항은 [requests.md](requests.md)에 따로 정리.
 
 ## 1. 역할 범위
@@ -66,9 +66,9 @@
 
 | 상태 | 명령 (vx, vy, wz) | 다음 상태 조건 |
 |---|---|---|
-| `DRIVE` | (direction · speed, K_Y·e, −K_PSI·ψ) | \|ψ\| > A_PSI → ALIGN_YAW · \|e\| > A_D → ALIGN_LAT · 차선 끝 → direction 반전 |
-| `ALIGN_YAW` | (0, 0, −K_PSI·ψ) | \|ψ\| < B_PSI → 거리도 벗어났으면 ALIGN_LAT, 아니면 DRIVE |
-| `ALIGN_LAT` | (0, K_Y·e, 0) | \|e\| < B_D → DRIVE · \|ψ\| > A_PSI → ALIGN_YAW |
+| `DRIVE` | (direction · speed, PI(e), PI(−ψ)) | \|ψ\| > A_PSI → ALIGN_YAW · \|e\| > A_D → ALIGN_LAT · 차선 끝 → direction 반전 |
+| `ALIGN_YAW` | (0, 0, PI(−ψ)) | \|ψ\| < B_PSI → 거리도 벗어났으면 ALIGN_LAT, 아니면 DRIVE |
+| `ALIGN_LAT` | (0, PI(e), PI(−ψ)) | \|e\| < B_D → DRIVE · \|ψ\| > A_PSI → ALIGN_YAW |
 | `HOLD` | (0, 0, 0) | 차선 보임 → DRIVE |
 | `YIELD` | `None` | resume 또는 takeover 꺼짐 → RETURN |
 | `RETURN` | 아래 식 | \|e\| < B_D 그리고 \|ψ\| < B_PSI → DRIVE (returned) · 되돌아가도 차선 없음 → HOLD (alarm) |
@@ -76,15 +76,26 @@
 `e = y₀ − y`. 작은 오차(|e| ≤ A_D, |ψ| ≤ A_PSI)는 `DRIVE`에서 달리면서 고치고, 그보다 크면 멈춰서 고친다. 멈춰서 고칠 때 시작 조건은 큰 값 A, 끝 조건은 작은 값 B로 나눠 경계에서 상태가 떨리지 않게 한다.
 헤딩을 먼저 맞추는 이유: 틀어진 채로 vy를 주면 비스듬히 움직이고, 회전하면 카메라 위치가 옆으로 움직여 맞춰 둔 거리가 다시 틀어진다.
 
-표의 명령은 **목표값**이다. 실제 출력은 변화율 제한(`ACC_MAX`, `ALPHA_MAX`)을 거쳐 조금씩 따라가므로, 상태가 바뀐 직후 0.3초 정도는 이전 명령이 줄어들며 섞인다. `HOLD`는 안전 정지라 제한 없이 바로 0이고, `YIELD`에서 돌아오면 0부터 다시 올린다.
+표의 명령은 **목표값**이다. 실제 출력은 변화율 제한(`ACC_MAX`, `ALPHA_MAX`)을 거쳐 조금씩 따라가므로, 상태가 바뀐 직후 0.3초 정도는 이전 명령이 줄어들며 섞인다. 차선을 `LOST_SEC`보다 짧게 놓치면 직전 명령을 유지한다. `HOLD`는 안전 정지라 제한 없이 바로 0이고, `YIELD`에서 돌아오면 0부터 다시 올린다.
+
+### PI 제어
+
+```
+PI(e)  = K_Y·e   + ∫ KI_Y·e dt          (적분항 ±I_Y_MAX, 합 ±V_LAT_MAX)
+PI(−ψ) = −K_PSI·ψ − ∫ KI_PSI·ψ dt       (적분항 ±I_PSI_MAX, 합 ±WZ_MAX)
+```
+
+- 적분항은 바퀴 편차처럼 계속 한쪽으로 미는 쏠림을 상쇄한다. P만 쓰면 오차가 남고, 쏠림이 크면 ALIGN 상태에서 못 빠져나온다.
+- `DRIVE`의 적분항은 전진·후진별로 기억하고, 나머지 상태는 들어갈 때마다 0부터 쌓는다. P 출력이 이미 상한이면 쌓지 않는다.
+- `ALIGN_LAT`에서도 wz로 헤딩을 유지한다. 옆으로 가는 동안 헤딩이 틀어지면 `ALIGN_YAW`와 계속 오가기 때문이다.
 
 ### RETURN: 주행 위치로 복귀
 
 1. YIELD 동안 방호 명령 횡속도를 적분: `Δy_guard += guard_vy · dt`
 2. 차선이 보이면 진입 순간 가장 가까운 라인 `side = sign(y)`로 고정하고 (이후 그 라인을 따라감)
    ```
-   v_lat = clamp(K_Y · (y₀ − y), ±V_LAT_MAX)
-   vx = −v_lat · sin ψ,  vy = v_lat · cos ψ,  wz = −K_PSI · ψ     # 라인 법선 방향 + 요 정렬
+   v_lat = PI(e)
+   vx = −v_lat · sin ψ,  vy = v_lat · cos ψ,  wz = PI(−ψ)     # 라인 법선 방향 + 요 정렬
    ```
 3. 차선이 안 보이면 `vy = −sign(Δy_guard) · V_SEARCH`로 되돌아가다가 보이면 2번으로
 4. |Δy_guard|만큼 다 되돌아가도 안 보이면 HOLD + alarm
@@ -118,10 +129,13 @@ class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; a
 | `SPEED` | 0.15 m/s | 종방향 속도 |
 | `A_D` / `B_D` | 0.03 / 0.01 m | 거리 보정 시작 / 끝 |
 | `A_PSI` / `B_PSI` | 5° / 2° | 헤딩 보정 시작 / 끝 |
-| `K_Y` / `K_PSI` | 1.5 / 2.0 [1/s] | 횡·요 게인 |
+| `K_Y` / `K_PSI` | 1.5 / 2.0 [1/s] | 횡·요 P 게인 |
+| `KI_Y` / `KI_PSI` | 0.4 / 0.8 [1/s²] | 횡·요 I 게인 |
+| `I_Y_MAX` / `I_PSI_MAX` | 0.06 m/s / 0.2 rad/s | 적분항 상한 (없앨 수 있는 쏠림의 최대 크기) |
 | `V_LAT_MAX` / `WZ_MAX` | 0.15 m/s / 0.8 rad/s | 횡이동·회전 최대 |
 | `ACC_MAX` / `ALPHA_MAX` | 0.5 m/s² / 2.0 rad/s² | 명령 변화율 제한 (vx·vy / wz) |
 | `X_END` / `END_FRAMES` | 0.50 m / 5 | 차선 끝 판단 |
+| `LOST_SEC` | 0.15 s | 차선을 이 시간까지 놓친 것은 직전 명령을 유지하고, 넘으면 HOLD |
 | `V_SEARCH` | 0.05 m/s | 복귀 중 차선 찾기 횡속도 |
 | `LANE_WIDTH` | 0.58 m | `lane_width`가 없을 때 (coordinate.LANE_WIDTH) |
 | `PWM_MIN` | 0 (미측정) | 바퀴가 돌기 시작하는 최소 PWM. 0이면 보정 안 함. `test_pwm.py`로 측정 |

@@ -2,7 +2,7 @@
 
 # fake_input.py — 차선 위 로봇을 간단한 운동학으로 흉내 내서 coordinate.py 형식의 가짜 입력을 만든다.
 #
-# 실행:  python auto/driving/fake_input.py        → 데드밴드 검사 + 시나리오 7개 실행, 상태 전이 출력, 마지막에 OK
+# 실행:  python auto/driving/fake_input.py        → 데드밴드 검사 + 시나리오 8개 실행, 상태 전이 출력, 마지막에 OK
 #
 # 가짜 세계 (차선 좌표)
 #   X = 차선 방향 위치 [m] (0 ~ LANE_LEN), Y = 차선 중앙 기준 옆 위치 [m] (왼쪽 +), PSI = 헤딩 [rad]
@@ -10,7 +10,7 @@
 
 import math
 import driving
-from driving import DriveCommand, LineTracker, D0, B_PSI, to_pwm
+from driving import DriveCommand, LineTracker, D0, B_D, B_PSI, to_pwm
 
 DT = 0.05
 LANE_LEN = 3.0          # 직선 차선 길이 [m] (사각형 구역의 한 변)
@@ -157,7 +157,13 @@ def main():
     w = FakeWorld(x=1.0, y=y0(+1), drift=(-0.01, 0.02))
     t, s, _ = run("7. 쏠림이 있는 왕복", w, 700)
     assert set(s) == {"DRIVE"} and t.dirs[:3] == [+1, -1, +1], (s, t.dirs)
-    assert abs(w.y - y0(+1)) < driving.A_D and abs(w.psi) < driving.A_PSI
+    assert abs(w.y - y0(+1)) < 0.003 and abs(w.psi) < math.radians(0.3)     # 적분항이 남는 오차를 없앰
+
+    # 8) 쏠림이 크고 비켜서 출발해도 보정 상태에 갇히지 않음 (P 제어만으로는 못 빠져나옴)
+    w = FakeWorld(x=1.0, y=y0(+1) - 0.06, psi_deg=6, drift=(-0.04, 0.10))
+    t, s, _ = run("8. 큰 쏠림에서 보정", w, 180)
+    assert t.state == "DRIVE" and len(s) <= 4, s
+    assert abs(w.y - y0(+1)) < B_D and abs(w.psi) < B_PSI, (w.y, w.psi)
 
     print("\nOK")
 

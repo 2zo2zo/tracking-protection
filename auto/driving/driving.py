@@ -20,7 +20,7 @@
 # 상태
 #   DRIVE      종방향 주행 (vx) + 작은 오차는 달리면서 보정 (vy, wz). 차선 끝이면 방향 반전
 #   ALIGN_YAW  헤딩 보정 (wz만)
-#   ALIGN_LAT  거리 보정 (vy만)
+#   ALIGN_LAT  거리 보정 (vy) + 옆으로 가는 동안 헤딩 유지 (wz)
 #   HOLD       차선 소실 → 정지
 #   YIELD      방호 중 → 명령 None, 방호 횡이동량 적분
 #   RETURN     방호 해제 → 가장 가까운 라인의 d0로 복귀 (안 보이면 방호 횡이동만큼 되돌아가며 찾기)
@@ -34,12 +34,15 @@ D0 = 0.15                            # 따라가는 라인(테이프 중심선)�
 SPEED = 0.15                         # 종방향 속도 [m/s]
 A_D, B_D = 0.03, 0.01                # 거리 보정 시작 / 끝 [m]
 A_PSI, B_PSI = math.radians(5), math.radians(2)   # 헤딩 보정 시작 / 끝
-K_Y, K_PSI = 1.5, 2.0                # 횡 게인 [1/s], 요 게인 [1/s]
+K_Y, K_PSI = 1.5, 2.0                # P 게인: 횡 [1/s], 요 [1/s]
+KI_Y, KI_PSI = 0.4, 0.8              # I 게인: 횡, 요 [1/s^2]. 출렁이지 않게 K^2/4 보다 작게
+I_Y_MAX, I_PSI_MAX = 0.06, 0.2       # 적분항 상한 [m/s], [rad/s] = 없앨 수 있는 쏠림의 최대 크기
 V_LAT_MAX = 0.15                     # 횡이동 최대 속도 [m/s]
 WZ_MAX = 0.8                         # 회전 최대 속도 [rad/s]
 ACC_MAX = 0.5                        # vx, vy 변화율 제한 [m/s^2] (0 → 0.15 m/s 에 0.3초)
 ALPHA_MAX = 2.0                      # wz 변화율 제한 [rad/s^2]
 X_END = 0.50                         # 진행 방향 라인이 이 거리[m]보다 짧게 보이면 차선 끝
+LOST_SEC = 0.15                      # 차선을 이 시간[s]까지 놓친 것은 직전 명령으로 넘기고, 넘으면 HOLD
 END_FRAMES = 5                       # 차선 끝으로 보기 위한 연속 프레임 수
 V_SEARCH = 0.05                      # 복귀 중 차선을 못 찾을 때 되돌아가는 횡속도 [m/s]
 LANE_WIDTH = 0.58                    # lane_width가 없을 때 쓰는 값 (coordinate.LANE_WIDTH)
@@ -98,22 +101,27 @@ class LineTracker:
         self.state = "DRIVE"
         self.direction = +1          # +1 전진, -1 후진
         self.alarm = False           # 복귀 실패로 멈췄을 때 True (차선 다시 보이면 해제)
+        self._lost = math.inf        # 차선을 마지막으로 본 뒤 지난 시간 [s]
         self._end_count = 0
         self._guard_dy = 0.0         # 방호 중 누적 횡이동 [m] (명령값 적분 — 슬립만큼 오차)
         self._search_dy = 0.0        # 복귀 중 되돌아간 횡이동 [m]
         self._return_side = None
         self._prev = DriveCommand()  # 직전에 내보낸 명령 (변화율 제한용)
+        self._i = {}                 # (상태, 방향)별 적분항 [횡 m/s, 요 rad/s]
+        self._i_key = None           # 지금 쌓고 있는 (상태, 방향)
 
     # ------------------------------------------------------------------
     def update(self, robot, rear_x_far=None, takeover=False, resume=False,
                guard_cmd=(0.0, 0.0), dt=0.033):
         cmd, status = self._decide(robot, rear_x_far, takeover, resume, guard_cmd, dt)
+        if self.state in ("HOLD", "YIELD"):  # 다시 시작할 때 보정 상태의 적분항을 새로 쌓게
+            self._i_key = None
         if cmd is None:                      # 방호 중: 모터를 넘겼으므로 돌아올 때 0 부터 시작
             self._prev = DriveCommand()
             return None, status
         if self.state != "HOLD":             # HOLD 는 안전 정지라 제한 없이 바로 0
             cmd = self._ramp(cmd, dt)
-        if self.state == "RETURN" and not status.lane_ok:
+        if self.state == "RETURN":
             self._search_dy += cmd.vy * dt   # 실제로 내보낸 명령만큼 되돌아간 것으로 계산
         self._prev = cmd
         return cmd, status
@@ -126,11 +134,28 @@ class LineTracker:
                             p.vy + _clamp(cmd.vy - p.vy, a),
                             p.wz + _clamp(cmd.wz - p.wz, w))
 
+    def _pi(self, e, psi, dt):
+        """거리·헤딩 오차 → (횡속도, wz). 적분항이 바퀴 편차 같은 일정한 쏠림을 상쇄한다."""
+        key = (self.state, self.direction)
+        if key != self._i_key:
+            self._i_key = key
+            if self.state != "DRIVE":        # 보정 상태는 매번 0 부터. DRIVE 는 방향별로 배운 쏠림을 기억
+                self._i[key] = [0.0, 0.0]
+        i = self._i.setdefault(key, [0.0, 0.0])
+        dt = min(dt, 0.1)
+        if abs(K_Y * e) < V_LAT_MAX:         # 출력이 이미 상한이면 쌓지 않음 (와인드업 방지)
+            i[0] = _clamp(i[0] + KI_Y * e * dt, I_Y_MAX)
+        if abs(K_PSI * psi) < WZ_MAX:
+            i[1] = _clamp(i[1] - KI_PSI * psi * dt, I_PSI_MAX)
+        return (_clamp(K_Y * e + i[0], V_LAT_MAX),
+                _clamp(-K_PSI * psi + i[1], WZ_MAX))
+
     def _decide(self, robot, rear_x_far, takeover, resume, guard_cmd, dt):
         """상태를 정하고 변화율 제한 전의 목표 명령을 돌려준다."""
         lane_ok = bool(robot) and bool(robot.get("ok")) \
             and robot.get("y") is not None and robot.get("psi_deg") is not None
         returned = False
+        self._lost = 0.0 if lane_ok else self._lost + dt
 
         # ① 방호가 제어권을 가짐 (resume = mode 3 은 takeover 도 True 이므로 제외)
         if takeover and not resume:
@@ -143,8 +168,12 @@ class LineTracker:
         if self.state == "YIELD":
             self.state, self._search_dy, self._return_side = "RETURN", 0.0, None
 
+        # 잠깐 놓친 프레임은 직전 명령 유지 (한 프레임 인식 실패마다 급정지하지 않게)
+        if not lane_ok and self._lost <= LOST_SEC and self.state != "HOLD":
+            return self._prev, self._status(False, False)
+
         if self.state == "RETURN":
-            cmd, returned = self._return(robot, lane_ok)
+            cmd, returned = self._return(robot, lane_ok, dt)
             return cmd, self._status(lane_ok, returned)
 
         # ③ 차선 소실 → 정지
@@ -173,19 +202,19 @@ class LineTracker:
                 self.state = "DRIVE"
 
         # ⑤ 상태별 명령
+        if self.state == "DRIVE":
+            self._check_end(robot.get("x_far") if self.direction > 0 else rear_x_far)
+        vy, wz = self._pi(e, psi, dt)
         if self.state == "ALIGN_YAW":
-            return DriveCommand(0, 0, _clamp(-K_PSI * psi, WZ_MAX)), self._status(True, False)
+            return DriveCommand(0, 0, wz), self._status(True, False)
         if self.state == "ALIGN_LAT":
-            return DriveCommand(0, _clamp(K_Y * e, V_LAT_MAX), 0), self._status(True, False)
-
-        self._check_end(robot.get("x_far") if self.direction > 0 else rear_x_far)
-        # 달리면서 미세 보정. DRIVE 에서는 |e| <= A_D, |psi| <= A_PSI 라 보정량도 작다.
+            return DriveCommand(0, vy, wz), self._status(True, False)    # 옆으로 가는 동안 헤딩 유지
+        # DRIVE: 달리면서 미세 보정. |e| <= A_D, |psi| <= A_PSI 라 보정량도 작다.
         # 메카넘은 vy, wz 가 vx 와 독립이라 후진할 때도 부호가 같다.
-        return DriveCommand(self.direction * self.speed, _clamp(K_Y * e, V_LAT_MAX),
-                            _clamp(-K_PSI * psi, WZ_MAX)), self._status(True, False)
+        return DriveCommand(self.direction * self.speed, vy, wz), self._status(True, False)
 
     # ------------------------------------------------------------------
-    def _return(self, robot, lane_ok):
+    def _return(self, robot, lane_ok, dt):
         if not lane_ok:
             # 방호 때 움직인 횡이동만큼 반대로 천천히 되돌아가며 차선을 찾음
             remaining = -self._guard_dy - self._search_dy
@@ -202,9 +231,8 @@ class LineTracker:
         if abs(e) < B_D and abs(psi) < B_PSI:
             self.state, self.alarm, self._end_count = "DRIVE", False, 0
             return DriveCommand(), True
-        v_lat = _clamp(K_Y * e, V_LAT_MAX)              # 라인 법선 방향 + 동시에 요 정렬
-        return DriveCommand(-v_lat * math.sin(psi), v_lat * math.cos(psi),
-                            _clamp(-K_PSI * psi, WZ_MAX)), False
+        v_lat, wz = self._pi(e, psi, dt)                # 라인 법선 방향 + 동시에 요 정렬
+        return DriveCommand(-v_lat * math.sin(psi), v_lat * math.cos(psi), wz), False
 
     def _check_end(self, x_far):
         self._end_count = self._end_count + 1 if (x_far is not None and x_far < X_END) else 0

@@ -1,4 +1,5 @@
 """worker_tracker/node.py와 tools/fake_publisher.py를 실제 ZeroMQ로 연결한다."""
+import os
 import threading
 import time
 
@@ -15,7 +16,8 @@ from worker_tracker.node import dispatch, run
 @pytest.fixture
 def cfg():
     c = tracker_config()
-    c["PORTS"] = {k: v + 7000 for k, v in c["PORTS"].items()}      # 켜져 있는 프로그램과 겹치지 않게
+    shift = 17000 + os.getpid() // 4 % 100 * 100        # 켜져 있는 프로그램이나 동시에 도는 다른 시험과 겹치지 않게
+    c["PORTS"] = {k: v + shift for k, v in c["PORTS"].items()}
     return c
 
 

@@ -13,7 +13,10 @@ from config import load_config
 
 
 def homography(cfg, name):
-    """H @ (u, v, 1) = (오른쪽 m, 앞 m, 1). 카메라 바로 아래 바닥이 원점이고, 후방 카메라는 뒤쪽이 앞이다."""
+    """H @ (u, v, 1) = (오른쪽 m, 앞 m, 1). 로봇 정면 기준이다.
+
+    카메라 바로 아래 바닥이 원점이고, 후방 카메라는 뒤쪽이 앞이다.
+    """
     key, w, h = name.upper(), cfg["CAMERA"]["WIDTH"], cfg["CAMERA"]["HEIGHT"]
     f = w / 2 / math.tan(math.radians(cfg[key + "_FOV_DEG"]) / 2)
     pitch, height = math.radians(cfg[key + "_CAM_PITCH_DEG"]), cfg[key + "_CAM_Z"]
@@ -21,6 +24,9 @@ def homography(cfg, name):
     H = np.array([[height, 0, -height * cx],
                   [0, height * s, height * (f * c - cy * s)],
                   [0, c, -f * s - cy * c]])
+    yaw = math.radians(cfg.get(key + "_CAM_YAW_DEG", 0))     # 왼쪽으로 틀어져 달린 각도
+    c, s = math.cos(yaw), math.sin(yaw)
+    H = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ H
     return H / H[2, 2]
 
 

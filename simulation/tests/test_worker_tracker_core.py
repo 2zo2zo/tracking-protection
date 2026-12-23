@@ -58,8 +58,9 @@ def test_ignores_people_outside_lane(cfg):
     assert core.next_id == 1
 
 
-@pytest.mark.parametrize("robot_x, x", [(0.3, 0.9), (1.5, 0.6)])         # 전방, 후방 카메라
+@pytest.mark.parametrize("robot_x, x", [(0.3, 0.9), (1.7, 0.25)])        # 전방, 후방 카메라
 def test_ignores_real_person(cfg, robot_x, x):
+    """머리가 잘려도 보이는 부분만으로 PERSON_MAX_HEIGHT를 넘는 거리. 더 가까우면 축소 작업자와 구별하지 못한다."""
     options = {"robot": lambda t: (robot_x, -0.123)}
     core, _ = play(cfg, [line((x, -0.3), (0, 0))], 2, heights=[1.7], **options)
     assert core.next_id == 1
@@ -134,3 +135,68 @@ def test_needs_odom_and_fresh_message(cfg):
     assert core.next_id == 1
     core.on_detections(msg, 10.1)
     assert core.next_id == 2
+
+
+# ---------- 실물 카메라 (coordinate.py의 값) ----------
+def standing(cfg, seed):
+    """0.3m 떨어져 서 있는 두 명을 6초 본다. (평균 추적 인원, 나온 ID 수)"""
+    core, count = WorkerTrackerCore(cfg), []
+    for t, channel, msg in events([line((1.2, -0.4), (0, 0)), line((1.5, -0.4), (0, 0))], 6, cfg,
+                                  robot=lambda t: (0.4, -0.123), noise="distance", seed=seed):
+        getattr(core, "on_" + channel)(msg, t)
+        if channel == "detections" and t > 1:
+            count.append(len(core.tracks_at(t)))
+    return sum(count) / len(count), core.next_id - 1
+
+
+def test_distance_noise_does_not_multiply_people(cfg):
+    """위치 오차가 실물만큼 커도 두 명을 두 명 가까이로 센다."""
+    fixed = tracker_config(POS_NOISE_FORWARD=[0.02, 0], POS_NOISE_SIDE=[0.02, 0], MATCH_MAX=0.15)
+    noisy = [standing(cfg, seed) for seed in range(10)]
+    assert sum(n for n, _ in noisy) / 10 < 2.5
+    # 오차를 어디서나 2cm로 보면 크게 틀린다 (위 시험이 의미 있는지 확인). 잡음은 같게 둔다
+    core, worst = WorkerTrackerCore(fixed), 0
+    for t, channel, msg in events([line((1.2, -0.4), (0, 0)), line((1.5, -0.4), (0, 0))], 6, cfg,
+                                  robot=lambda t: (0.4, -0.123), noise="distance"):
+        getattr(core, "on_" + channel)(msg, t)
+        worst = max(worst, len(core.tracks))
+    assert worst > 4
+
+
+def test_passing_robot_with_real_camera_and_noise():
+    """실물 카메라와 오차로도 로봇 옆을 지나간 뒤 대부분 같은 ID다."""
+    cfg, good = tracker_config(real_camera=True), 0
+    for seed in range(20):
+        core, ids = play(cfg, [line((1.8, -0.45), (-0.25, 0))], 7, robot=lambda t: (1.0, -0.123),
+                         noise="distance", seed=seed)
+        good += len(ids[0]) == 1
+    assert good >= 16, good
+
+
+def test_far_detection_is_trusted_less(cfg):
+    core = WorkerTrackerCore(cfg)
+    near, far = (core._measure({"bbox": [0, 0, 9, 300], "ground": [x, 0.0]}, core.cameras["front"], 0.0)[1]
+                 for x in (0.5, 1.5))
+    assert far[0, 0] > near[0, 0] and far[1, 1] > near[1, 1]
+    assert far[0, 0] ** 0.5 == pytest.approx(0.05 + 0.06 * (1.5 - cfg["FRONT_CAM_X"]) ** 2)
+
+
+def test_blind_spot_follows_camera_direction():
+    """전방 카메라가 왼쪽으로 틀어져 달렸으면 오른쪽이 더 안 보인다."""
+    cfg = tracker_config(real_camera=True)
+    assert cfg["FRONT_CAM_YAW_DEG"] > 0
+    core = WorkerTrackerCore(cfg)
+    assert not core._in_blind_spot(1.0, 0.35) and core._in_blind_spot(1.0, -0.35)
+    assert core._in_blind_spot(0.35, 0.036)     # 카메라 정면이라도 너무 가까우면 발이 안 보인다
+
+
+def test_cut_feet_are_between_camera_and_image_edge():
+    """발이 화면 아래로 잘린 사람은 화면 끝의 바닥(0.27m)이 아니라 그보다 가까이 있는 것으로 본다."""
+    cfg = tracker_config(real_camera=True)
+    core, true_x = WorkerTrackerCore(cfg), cfg["FRONT_CAM_X"] + 0.15
+    for t, channel, msg in events([line((0.3 + true_x, -0.123), (0, 0))], 2, cfg):
+        if channel == "detections" and msg["camera"] == "front":
+            assert msg["objects"][0]["ground"][0] - true_x > 0.1
+        getattr(core, "on_" + channel)(msg, t)
+    assert core.next_id == 2
+    assert core.tracks_at(2)[0]["x"] - 0.3 == pytest.approx(true_x, abs=0.05)

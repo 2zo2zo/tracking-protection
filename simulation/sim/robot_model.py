@@ -38,12 +38,17 @@ def build(cfg, parent):
         add(shapes.cylinder(0.0062, 0.0004), BLACK, us_x, y, us_z, along_x)
     # 카메라 받침(폭 51.14)과 전방 카메라
     add(shapes.prism([(0.0780, 0.036, 0.062), (0.0900, 0.042, 0.068), (0.1080, 0.050, 0.060)], 0.030), DARK, 0, 0, 0)
-    add(shapes.prism([(0.0900, 0.062, 0.078), (0.1020, 0.056, 0.078), (0.1130, 0.047, 0.080),
+    housing = add(shapes.prism([(0.0900, 0.062, 0.078), (0.1020, 0.056, 0.078), (0.1130, 0.047, 0.080),
                       (0.1200, 0.047, 0.084), (0.12705, 0.047, 0.078)], 0.05114), YELLOW, 0, 0, 0)
     cam_x, cam_z = cfg["FRONT_CAM_X"], cfg["FRONT_CAM_Z"]
-    add(shapes.box(0.0036, 0.0358, 0.0350), GREEN, 0.0842, 0, cam_z)
-    add(shapes.cylinder(0.0071, 0.0180), BLACK, cam_x - 0.0090, 0, cam_z, along_x)
-    add(shapes.cylinder(0.0040, 0.0004), (0.20, 0.30, 0.55, 1), cam_x, 0, cam_z, along_x)
+    plate = add(shapes.box(0.0036, 0.0358, 0.0350), GREEN, 0.0842, 0, cam_z)
+    barrel = add(shapes.cylinder(0.0071, 0.0180), BLACK, cam_x - 0.0090, 0, cam_z, along_x)
+    glass = add(shapes.cylinder(0.0040, 0.0004), (0.20, 0.30, 0.55, 1), cam_x, 0, cam_z, along_x)
+    head = robot.attachNewNode("camera-head")      # 서보로 도는 부분
+    head.setPos(cfg["SIM"]["CAMERA_MOUNT"]["PIVOT_X"], 0, cam_z)
+    for part in (housing, plate, barrel, glass):
+        part.wrtReparentTo(head)
+    robot.setPythonTag("camera-head", head)
     # 윗덮개(길이 80, 높이 50): 허리가 들어간 모양
     add(shapes.prism([(0.0494, -0.0533, 0.0068), (0.0648, -0.0617, 0.0155), (0.0783, -0.0538, 0.0076),
                       (0.0930, -0.0633, 0.0167), (0.0997, -0.0633, 0.0167)], 0.0839), WHITE, 0, 0, 0)

@@ -84,6 +84,32 @@ def test_validate_finds_problem(name, change, word):
     assert any(word in e for e in m.validate(name, {**MADE[name], **change}))
 
 
+def test_worker_optional_keys():
+    """움직임과 가능성은 없어도 되지만, 있으면 값이 맞아야 한다."""
+    base = (3, .4, -.2, 0, .1, .3, "approach", True)
+    w = m.make_worker(*base, move="to_line", enter_prob=1)
+    assert m.validate("workers", m.make_workers([w, m.make_worker(*base)], None)) == []
+    for bad in ({"move": "up"}, {"enter_prob": 1.2}, {"enter_prob": None}):
+        assert len(m.validate("workers", m.make_workers([{**w, **bad}], None))) == 1
+        with pytest.raises(ValueError):
+            m.make_worker(*base, **{**bad, "enter_prob": bad.get("enter_prob") or -1})
+
+
 def test_validate_missing_key_and_non_object():
     assert m.validate("odom", {"t": 1, "x": 0, "y": 0}) == ["yaw: 키 없음"]
     assert m.validate("odom", None) and m.validate("odom", [1]) and m.validate("nope", {})
+
+
+def test_move_probs_is_optional_and_checked():
+    base = (3, 0.42, -0.31, 0.01, 0.05, 0.31, "approach", True)
+    good = {"to_line": 0.6, "away": 0.1, "along": 0.1, "still": 0.2}
+    assert "move_probs" not in m.make_worker(*base)
+    w = m.make_worker(*base, move_probs=good)
+    assert w["move_probs"] == good and m.validate("workers", m.make_workers([w], None)) == []
+    m.make_worker(*base, move_probs={**good, "still": 0.21})        # 합의 오차 0.01까지
+    for bad in ({**good, "still": 0.3}, {**good, "to_line": 1.2, "away": -0.5}, {"to_line": 1.0}, {**good, "up": 0.0}, {}):
+        with pytest.raises(ValueError):
+            m.make_worker(*base, move_probs=bad)
+        assert m.validate("workers", m.make_workers([{**w, "move_probs": bad}], None))
+    for bad in (None, [0.6, 0.1, 0.1, 0.2], {**good, "still": "0.2"}):
+        assert m.validate("workers", m.make_workers([{**w, "move_probs": bad}], None))

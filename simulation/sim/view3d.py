@@ -20,7 +20,7 @@ from panda3d.core import (AmbientLight, AntialiasAttrib, BitMask32, Camera, Card
 from sim import car_model, robot_model, shapes  # noqa: E402
 from sim.sound import Buzzer  # noqa: E402
 from sim.teleop import drive, screen_to_robot  # noqa: E402
-from sim.world import line_strips, ray_box  # noqa: E402
+from sim.world import Vehicle, line_strips, ray_box  # noqa: E402
 
 FONTS = ("C:/Windows/Fonts/malgun.ttf", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
          "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
@@ -28,6 +28,9 @@ MAIN, ROBOT_CAM, SHADOW = BitMask32.bit(0), BitMask32.bit(1), BitMask32.bit(2)
 SKY = (0.80, 0.86, 0.92, 1)
 GREEN, GRAY, RED = (0.1, 0.72, 0.3, 1), (0.5, 0.5, 0.5, 1), (0.85, 0.1, 0.1, 1)
 ORANGE = (1.0, 0.5, 0.0, 1)
+MOVE_NAMES = {"to_line": "라인 쪽", "away": "멀어짐", "along": "라인 따라", "still": "멈춤"}
+ZONE_COLORS = {"observe": (0.16, 0.42, 0.92), "approach": (0.98, 0.78, 0.10), "block": (0.88, 0.12, 0.12)}
+LABEL_Z, LABEL_SCALE = 0.33, 0.019      # 이름표의 높이(작업자 머리 위)와 글자 크기 (m)
 MARKS = {"seen": GREEN, "hidden": ORANGE, "out": GRAY}
 VIEWS = {   # 이름: (보는 방향, 내려보는 각도, 거리, 로봇을 따라가는가)
     "전체": (90, 44, 2.95, False),
@@ -36,7 +39,7 @@ VIEWS = {   # 이름: (보는 방향, 내려보는 각도, 거리, 로봇을 따
 }
 MIN_TILT, MAX_TILT, MIN_DIST, MAX_DIST = 6, 89.5, 0.35, 6.0
 DRAG_MARGIN = 0.2       # 작업자를 트랙 밖으로 끌 수 있는 거리
-SIDE, BOTTOM = 0.25, 0.125      # 오른쪽 칸(로봇 카메라·값)과 아래 칸(버튼)이 창에서 차지하는 비율
+SIDE, BOTTOM = 0.25, 0.17      # 오른쪽 칸(로봇 카메라·값)과 아래 칸(버튼)이 창에서 차지하는 비율
 WINDOW_RATIO = 1280 / 760
 PANEL = (0.93, 0.94, 0.95, 1)
 BUTTON, BUTTON_OFF = (0.13, 0.32, 0.72, 0.92), (0.50, 0.53, 0.58, 0.92)
@@ -90,10 +93,13 @@ class View3D:
         self.render.setAntialias(AntialiasAttrib.MAuto)
         self.font = next((self.base.loader.loadFont(str(Filename.fromOsSpecific(f)))
                           for f in FONTS if Path(f).exists()), None)
-        if self.font:
+        if self.font and self.font.getPixelsPerUnit() != 64:     # 화면을 다시 만들면 이미 설정된 글꼴이 온다
             self.font.setPixelsPerUnit(64)
+        if not self.font:
+            print("한글 글꼴이 없어 화면의 한글이 보이지 않습니다. 우분투: sudo apt install fonts-nanum")
 
         self.running, self.drag, self.orbit, self.quarter = True, None, None, 1
+        self.aim = None         # 전방 카메라 화면을 끄는 중이면 마우스가 있던 곳
         self.show_sensors = True
         self._lights()
         self._track()
@@ -103,15 +109,14 @@ class View3D:
         self._sync_workers()
         v = self.cfg["SIM"]["VEHICLE"]
         self.car_size = v["LENGTH"], v["WIDTH"], v["HEIGHT"]
-        self.car = (car_model.build_box(self.car_size, self.render, self.base.loader) if v["PHOTOS"]
-                    else car_model.build(self.car_size, self.render, (*v["COLOR"], 1)))
-        self.car.hide()
+        self.cars = []      # [(모형, 속도 글자)]. 필요한 만큼 만들어 다시 쓴다
         self.flat = None
         self._sensors()
         # 2모드의 follow_goal: 따라가는 작업자(굵은 고리)와 목표 위치(로봇 크기의 네모)
         self.target_mark = self._overlay(shapes.ring(0.075, 0.09), self.render, (0.10, 0.35, 0.95, 0.9), 0.008)
         self.goal_mark = self._overlay(shapes.box(self.cfg["ROBOT_LENGTH"], self.cfg["ROBOT_WIDTH"], 0.0004), self.render,
                                        (0.10, 0.35, 0.95, 0.35), 0.008)
+        self.show_tracks, self.track_nodes = True, []       # worker_tracker의 추적 결과
         self._leds()
         self.buzzer = Buzzer(sim.board is not None and not offscreen and self.cfg["SIM"]["PARTS"]["BUZZER_SOUND"])
         self._robot_cameras()
@@ -322,13 +327,11 @@ class View3D:
     def _sensors(self):
         c, s = self.cfg, self.cfg["SIM"]
         self.sensor_root = self.robot.attachNewNode("sensors")
-        for i, (cam_x, sign, half) in enumerate(self.sim.world.cameras.values()):
-            fan = self._overlay(shapes.sector(half, c["TRACK_LENGTH"]), self.sensor_root,
-                                (0.25, 0.50, 0.95, 0.20), 0.0040 + i * 0.0005)
-            for edge in self._track_edges():
-                fan.setClipPlane(edge)
-            fan.setX(cam_x)
-            fan.setH(0 if sign > 0 else 180)
+        cam_x, _, half = self.sim.world.cameras["rear"]
+        fan = self._fan(shapes.sector(half, c["TRACK_LENGTH"]), 0.0045)
+        fan.setX(cam_x)
+        fan.setH(180)
+        self.front_fan = self.aimed = None      # 전방 카메라에 보이는 바닥. 카메라를 돌릴 때마다 다시 그린다
         half = math.radians(s["ULTRASONIC_BEAM_DEG"]) / 2
         self.beams = {}
         for name, x, y, h in (("front", c["FRONT_US_X"], 0, 0), ("right", c["RIGHT_US_X"], c["RIGHT_US_Y"], -90)):
@@ -336,6 +339,52 @@ class View3D:
             beam.setPos(x, y, 0.006)
             beam.setH(h)
             self.beams[name] = beam
+
+    def _fan(self, node, z):
+        fan = self._overlay(node, self.sensor_root, (0.25, 0.50, 0.95, 0.20), z)
+        for edge in self._track_edges():
+            fan.setClipPlane(edge)
+        return fan
+
+    def _aim_camera(self):
+        """돌아간 각도에 맞춰 전방 카메라의 모형, 영상, 바닥의 화각 표시를 바꾼다."""
+        w = self.sim.world
+        if self.aimed != (w.pan, w.tilt):
+            self.aimed = w.pan, w.tilt
+            x, y, z, pan, tilt = w.camera_pose("front")
+            pan, tilt = math.degrees(pan), math.degrees(tilt)
+            self.pips["front"].getCamera().setPosHpr(x, y, z, pan - 90, tilt, 0)
+            self.robot.getPythonTag("camera-head").setHpr(pan - math.degrees(w.home_pan), 0, math.degrees(w.home_tilt) - tilt)
+            if self.front_fan:
+                self.front_fan.removeNode()
+            corners = w.camera_footprint(2 * self.cfg["TRACK_LENGTH"])
+            self.front_fan = self._fan(shapes.polygon(corners), 0.0040) if corners else None
+        side = f"좌우 {round(math.degrees(w.pan)):+d}°  위아래 {round(math.degrees(w.tilt)):+d}°"
+        # 영상을 읽는 프로그램(detector나 실행한 코드)은 카메라가 돈 것을 모른다
+        wrong = w.camera_turned and self.sim.board and self.sim.board.want_frame("front")
+        self.aim_text.setText(side + ("\n거리 계산과 각도 다름" if wrong else "  C: 처음으로" if w.camera_turned
+                                      else "  A/D/W/S, 드래그: 회전"))
+        self.aim_text.setFg((1, 0.45, 0.35, 1) if wrong else (1, 1, 1, 1))
+
+    def turn_camera(self, pan, tilt):
+        """지금 목표에서 pan, tilt(도)만큼 더 돌린다."""
+        w = self.sim.world
+        w.turn_camera(w.goal[0] + math.radians(pan), w.goal[1] + math.radians(tilt))
+
+    def _on_front_pip(self):
+        """마우스가 전방 카메라 화면 위에 있으면 그 안에서의 위치(0~1)."""
+        m = self.base.mouseWatcherNode
+        return self.pip_spot(m.getMouseX(), m.getMouseY()) if m and m.hasMouse() else None
+
+    def pip_spot(self, mx, my):
+        left, right, bottom, top = self.pips["front"].getDimensions()
+        return ((mx + 1) / 2 - left) / (right - left), ((my + 1) / 2 - bottom) / (top - bottom)
+
+    def drag_camera(self, spot):
+        """전방 카메라 화면을 끈 쪽으로 카메라가 돈다. 화면 폭만큼 끌면 화각만큼 돈다."""
+        wide = self.cfg["FRONT_FOV_DEG"]
+        self.turn_camera((self.aim[0] - spot[0]) * wide, (spot[1] - self.aim[1]) * wide * 3 / 4)
+        self.aim = spot
 
     def _leds(self):
         self.leds = self.robot.getPythonTag("leds")
@@ -467,23 +516,36 @@ class View3D:
             self.pip_titles[name] = f"{title} {fov}°"
             t.setText(self.pip_titles[name])
             self.pip_text[name] = t
+        self.aim_text = self._text(b.aspect2d, 0, 0, color=(1, 1, 1, 1))
+        self.aim_text.textNode.setCardColor(0, 0, 0, 0.55)
+        self.aim_text.textNode.setCardAsMargin(0.2, 0.2, 0.1, 0.1)
         self.buttons = []
-        names = [(n, self.set_view, [n]) for n in VIEWS] + [("센서 표시", self.toggle_sensors, []),
+        names = [(n, self.set_view, [n]) for n in VIEWS] + [("센서 표시", self.toggle_sensors, []), ("추적 표시", self.toggle_tracks, []),
                                                                ("작업자 교차", self.cross_crowd, []), ("작업자 -", self.change_crowd, [-1]), ("작업자 +", self.change_crowd, [1]),
-                                                               ("차량 출발", self.drive_vehicle, []), ("작업자 움직임", self.toggle_crowd, [])]
+                                                               ("작업자 움직임", self.toggle_crowd, [])]
+        traffic = self.sim.traffic
+        cars = [("차량 출발", traffic.add, []), ("차량 연속", traffic.toggle_auto, []), ("차량 멈춤", traffic.toggle_moving, []),
+                ("차속 -", traffic.change_speed, [-1]), ("차속 +", traffic.change_speed, [1]), ("차속 무작위", traffic.random_speed, [])]
         kw = {"text_font": self.font} if self.font else {}
-        x = 0.035
-        for name, call, args in names:
-            half = max(0.135, 0.027 * len(name))     # 글자가 길면 버튼도 넓게
-            self.buttons.append(DirectButton(
-                parent=b.a2dBottomLeft, text=name, command=call, extraArgs=args, text_scale=0.045,
-                pos=(x + half, 0, 0.145), frameSize=(-half, half, -0.035, 0.055), relief=DGG.FLAT,
-                frameColor=BUTTON, text_fg=(1, 1, 1, 1), **kw))
-            x += 2 * half + 0.02
+        for row, z in ((names, 0.245), (cars, 0.135)):      # 위 줄 = 시점과 작업자, 아래 줄 = 차량
+            x = 0.035
+            for name, call, args in row:
+                half = max(0.10, 0.02 + 0.0225 * len(name))     # 글자가 길면 버튼도 넓게
+                self.buttons.append(DirectButton(
+                    parent=b.a2dBottomLeft, text=name, command=call, extraArgs=args, text_scale=0.045,
+                    pos=(x + half, 0, z), frameSize=(-half, half, -0.035, 0.055), relief=DGG.FLAT,
+                    frameColor=BUTTON, text_fg=(1, 1, 1, 1), **kw))
+                x += 2 * half + 0.02
+        self.speed_text = self._text(b.a2dBottomLeft, x + 0.01, 0.135, 0.045)
+        self.button = {n[0]: b for n, b in zip(names + cars, self.buttons)}
+        self.track_button = self.button["추적 표시"]
+        self.track_info = [self._text(b.a2dTopLeft, 0.04, -0.075, 0.05), self._text(b.a2dTopLeft, 0.04, -0.13, 0.036)]
+        self.track_info[1].setText("마름모·이름표 = 추적 결과 (번호, 로봇에서 본 앞 x·왼쪽 y, 라인까지 거리, 움직임별 가능성, 1초 뒤 라인 근처 진입)   파랑 관찰 · 노랑 접근 · 빨강 차단\n"
+                                   "흐림 = 예측   발밑 고리 = 정답   초록 보임 · 주황 가려짐 · 회색 화각 밖")
         self._show_crowd()
         self._text(b.a2dBottomLeft, 0.04, 0.035, 0.038).setText(
-            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 작업자 움직임 켜기/끄기 · +/-: 작업자 수 · V: 차량 출발/정지 · L: 라인 색 · 왼쪽 드래그: 작업자, 차량" + (", 로봇" if self.sim.movable else "") + " 옮기기 · 오른쪽 드래그: 시점 회전 · 휠: 확대"
-            + (" · 0~3: 차량 경고 시험" if self.sim.risk_test else ""))
+            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 작업자 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · L: 라인 색 · T: 추적 · 왼쪽 드래그: 옮기기 · 오른쪽 드래그: 시점 · 휠: 확대"
+            + (" · 0~3: 경고 시험" if self.sim.risk_test else ""))
 
     def _mark_dirty(self):
         self.dirty = True
@@ -514,6 +576,9 @@ class View3D:
             put(self.pip_text[name], y)
             top = (y - 0.02 + 1) / 2
             self.pips[name].setDimensions(left, left + w, top - h, top)
+            if name == "front":
+                self.aim_text.setPos(x + 0.02, y - 0.02 - scale * 1.2)
+                self.aim_text.setScale(scale * 0.85)
             y -= 2 * h + 0.02 + 0.075
         for i, text in enumerate(self.info):
             put(text, y - 0.01 - i * scale * 1.5)
@@ -531,19 +596,45 @@ class View3D:
         crowd.moving = not crowd.moving
         self._show_crowd()
 
-    def drive_vehicle(self):
-        self.sim.world.drive_vehicle()
+    def _car(self):
+        c = self.cfg["SIM"]["VEHICLE"]
+        car = (car_model.build_box(self.car_size, self.render, self.base.loader) if c["PHOTOS"]
+               else car_model.build(self.car_size, self.render, (*c["COLOR"], 1)))
+        label = self._label(car)
+        label.setPos(-self.car_size[0] / 2, 0, self.car_size[2] + 0.03)
+        label.setBin("fixed", 9)
+        label.node().setTextColor(1, 1, 1, 1)
+        label.node().setCardColor(0.15, 0.17, 0.22, 0.85)
+        self._as_mark(label)
+        return car, label
 
-    def _show_vehicle(self):
-        v = self.sim.world.vehicle
-        if v.on:
-            self.car.setPos(v.x, v.y, 0)
-            self.car.show()
-        else:
-            self.car.hide()
-        text = "차량 정지" if v.on and v.moving else "차량 출발"
-        if self.buttons[-2]["text"] != text:
-            self.buttons[-2]["text"] = text
+    def _show_vehicles(self):
+        traffic, cars = self.sim.traffic, self.sim.world.vehicles
+        while len(self.cars) < len(cars):
+            self.cars.append(self._car())
+        for i, (car, label) in enumerate(self.cars):
+            if i >= len(cars):
+                car.hide()
+                continue
+            v = cars[i]
+            car.setPos(v.x, v.y, 0)
+            car.show()
+            # 멈춘 차, 앞차 때문에 늦춘 차는 따로 알린다
+            text = f"차속 {v.speed:.2f} (휠로 변경)" if v.held else "멈춤" if v.now < 0.005 else f"{v.now:.2f} m/s" + (" 앞차 따라감" if v.now < v.speed - 0.01 else "")
+            if label.node().getText() != text:
+                label.node().setText(text)
+        go, more = self.button["차량 출발"], self.button["차량 연속"]
+        text = f"차량 대기 {traffic.waiting}" if traffic.waiting else "차량 출발"
+        if go["text"] != text:
+            go["text"] = text
+        text = "차속 " + ("무작위" if traffic.speed is None else f"{traffic.speed:.2f} m/s")
+        if self.speed_text.getText() != text:
+            self.speed_text.setText(text)
+        for button, on in ((go, not traffic.full), (more, traffic.auto), (self.button["차량 멈춤"], not traffic.moving),
+                           (self.button["차속 무작위"], traffic.speed is None)):
+            color = BUTTON if on else BUTTON_OFF
+            if button["frameColor"] != color:
+                button["frameColor"] = color
 
     def change_crowd(self, by):
         crowd = self.sim.crowd
@@ -563,11 +654,122 @@ class View3D:
             else:
                 node.hide()
 
+    def toggle_tracks(self):
+        self.show_tracks = not self.show_tracks
+
+    def _track_node(self):
+        """추적된 사람 한 명의 표시: 바닥의 마름모, 막을 대상의 테두리, 이름표까지 세운 선, 이름표."""
+        root = self.render.attachNewNode("track-mark")
+        spot = self._overlay(shapes.lathe([(0.05, 0), (0, 0)], seg=4), root, (1, 1, 1, 1), 0.010)
+        edge = self._overlay(shapes.lathe([(0.115, 0), (0.09, 0)], seg=4), root, (1, 1, 1, 1), 0.010)
+        line = LineSegs("pole")
+        line.setThickness(2)
+        line.moveTo(0, 0, 0.01)
+        line.drawTo(0, 0, LABEL_Z)
+        pole = root.attachNewNode(line.create())
+        label = self._label(root)
+        label.setBin("fixed", 10 + len(self.track_nodes))     # 겹치면 하나가 통째로 위에 보인다
+        self._as_mark(root)
+        return root, spot, edge, pole, label
+
+    def _label(self, parent):
+        """늘 화면을 보는 이름표."""
+        text = TextNode("label")
+        if self.font:
+            text.setFont(self.font)
+        text.setAlign(TextNode.ACenter)
+        text.setCardAsMargin(0.25, 0.25, 0.12, 0.12)
+        text.setCardDecal(True)
+        label = parent.attachNewNode(text)
+        label.setBillboardPointEye()
+        label.setScale(LABEL_SCALE)
+        return label
+
+    @staticmethod
+    def _as_mark(node):
+        node.setTransparency(TransparencyAttrib.MAlpha)
+        node.setLightOff()
+        node.setShaderOff()
+        node.setDepthTest(False)        # 사진 뒤에 있어도 보이게
+        node.setDepthWrite(False)
+        node.hide(ROBOT_CAM | SHADOW)   # YOLO가 보는 영상에는 찍히지 않게
+
+    def _show_tracks(self):
+        on = self.show_tracks and self.sim.tracking
+        self.track_button["frameColor"] = BUTTON if on else BUTTON_OFF
+        for text in self.track_info:
+            text.show() if on else text.hide()
+        tracks, target = (on and self.sim.latest("tracks")) or [], self.sim.block_target()
+        if on:
+            self.track_info[0].setText(self.sim.track_text())
+            self.track_info[0].setFg(RED if self.sim.latest("tracks") is None else (0.1, 0.1, 0.12, 1))
+        while len(self.track_nodes) < len(tracks):
+            self.track_nodes.append(self._track_node())
+        for i, (root, spot, edge, pole, label) in enumerate(self.track_nodes):
+            if i >= len(tracks):
+                root.hide()
+                continue
+            w, (x, y) = tracks[i]
+            chosen, color = w["id"] == target, ZONE_COLORS[w["zone"]]
+            root.show()
+            root.setPos(x, y, 0)
+            alpha = 0.9 if w["visible"] else 0.4
+            for node in (spot, edge, pole):
+                node.setColor(*color, alpha)
+            edge.show() if chosen else edge.hide()
+            text = label.node()
+            row = ("대상 " if chosen else "") + self.track_row(w)
+            if text.getText() != row:
+                text.setText(row)
+            dark = w["zone"] == "approach"
+            text.setTextColor(*((0.1, 0.1, 0.12) if dark else (1, 1, 1)), 1)
+            text.setCardColor(*color, 0.92 if w["visible"] else 0.5)
+            label.setScale(LABEL_SCALE * (1.15 if chosen else 1))
+        self._spread_labels(self.track_nodes[:len(tracks)])
+
+    def _spread_labels(self, nodes):
+        """화면에서 겹치는 이름표는 뒤쪽 것을 위로 올린다. 가까운 사람의 이름표가 제자리에 남는다."""
+        cam, placed, step = self.base.cam, [], 2 * LABEL_SCALE
+        for root, _, _, pole, label in sorted(nodes, key=lambda n: n[0].getDistance(cam)):
+            text, k = label.node(), label.getSx()
+            base = LABEL_Z - text.getBottom() * k       # 모든 줄이 선 위로 올라가게
+            for i in range(20):
+                p = cam.getRelativePoint(root, (0, 0, base + i * step))
+                if p.y <= 0:
+                    break
+                half = (text.getWidth() / 2 + 0.3) * k
+                box = ((p.x - half) / p.y, (p.x + half) / p.y,
+                       (p.z + (text.getBottom() - 0.2) * k) / p.y, (p.z + (text.getTop() + 0.2) * k) / p.y)
+                if all(box[1] <= o[0] or box[0] >= o[1] or box[3] <= o[2] or box[2] >= o[3] for o in placed):
+                    break
+            else:       # 바로 위에서 볼 때처럼 올려도 비켜나지 않는다
+                i = 0
+            if p.y > 0:
+                placed.append(box)
+            z = base + i * step
+            old = label.getZ()
+            label.setZ(old + (z - old) * 0.2 if old else z)       # 튀지 않게 조금씩 옮긴다
+            pole.setSz((label.getZ() + text.getBottom() * k) / LABEL_Z)
+
+    def track_row(self, w):
+        """이름표의 글자. 움직임과 가능성은 worker_tracker가 보낼 때만 나온다."""
+        probs = w.get("move_probs")
+        rows = [f"{w['id']}번" + ("" if w["visible"] else " 예측"), f"x {w['x']:+.2f}  y {w['y']:+.2f}",
+                f"라인 {w['dist_to_line']:.2f}m" + (f"  {MOVE_NAMES[w['move']]}" if "move" in w and not probs else "")]
+        if probs:       # 대략적인 값이고 덜 깜빡이게 5% 단위로 보인다
+            names = [f"{MOVE_NAMES[k]} {round(probs[k] * 20) * 5}%" for k in ("to_line", "away", "along", "still")]
+            rows += ["  ".join(names[:2]), "  ".join(names[2:])]
+        if "enter_prob" in w:       # 실제보다 크게 나오는 값이라 숫자 대신 세 단계로 보인다
+            low, high = self.cfg["WORKER_TRACKER"]["ENTER_LEVELS"]
+            p = w["enter_prob"]
+            rows.append(f"{self.cfg['ZONE_BLOCK'] * 100:.0f}cm 안 진입 " + ("낮음" if p < low else "높음" if p >= high else "보통"))
+        return "\n".join(rows)
+
     def _show_crowd(self):
         n = len(self.sim.crowd.people)
-        self.buttons[-4]["frameColor"] = BUTTON if n else BUTTON_OFF
-        self.buttons[-3]["frameColor"] = BUTTON if n < self.sim.crowd.c["MAX_COUNT"] else BUTTON_OFF
-        self.buttons[-1]["frameColor"] = BUTTON if self.sim.crowd.moving else BUTTON_OFF
+        self.button["작업자 -"]["frameColor"] = BUTTON if n else BUTTON_OFF
+        self.button["작업자 +"]["frameColor"] = BUTTON if n < self.sim.crowd.c["MAX_COUNT"] else BUTTON_OFF
+        self.button["작업자 움직임"]["frameColor"] = BUTTON if self.sim.crowd.moving else BUTTON_OFF
 
     # ---------- 시점 ----------
     def set_view(self, name):
@@ -593,8 +795,19 @@ class View3D:
                             ("aspectRatioChanged", self._mark_dirty)):
             b.accept(event, call)
         b.accept("space", self.toggle_crowd)
-        b.accept("v", self.drive_vehicle)
+        b.accept("v", self.sim.traffic.add)
+        b.accept("n", self.sim.traffic.toggle_auto)
+        b.accept("b", self.sim.traffic.toggle_moving)
+        for key, by in (("[", -1), ("]", 1)):
+            b.accept(key, self.sim.traffic.change_speed, [by])
+        b.accept("m", self.sim.traffic.random_speed)
         b.accept("l", self.next_line_color)
+        b.accept("t", self.toggle_tracks)
+        step = self.cfg["SIM"]["CAMERA_MOUNT"]["KEY_STEP_DEG"]
+        for key, by in (("a", [step, 0]), ("d", [-step, 0]), ("w", [0, step]), ("s", [0, -step])):
+            b.accept(key, self.turn_camera, by)
+            b.accept(key + "-repeat", self.turn_camera, by)
+        b.accept("c", self.sim.world.home_camera)
         if self.sim.movable:
             b.accept("r", self.sim.world.home_robot)
         for key, by in (("+", 1), ("=", 1), ("shift-=", 1), ("-", -1)):
@@ -615,6 +828,9 @@ class View3D:
         w = self.sim.world
         if self.drag and self.drag[0] is w:     # 로봇을 잡고 휠을 돌리면 로봇이 돈다
             w.place_robot(w.x, w.y, math.remainder(w.yaw + math.copysign(TURN_STEP, 1 - k), math.tau))
+            return
+        if self.drag and isinstance(self.drag[0], Vehicle):     # 차량을 잡고 돌리면 그 차의 속도가 바뀐다
+            self.sim.traffic.change_car(self.drag[0], 1 if k < 1 else -1)
             return
         self.dist = min(MAX_DIST, max(MIN_DIST, self.dist * k))
 
@@ -650,8 +866,7 @@ class View3D:
                 along, off = closest_on_ray(origin, ray, (o.x, o.y, z))
                 if along > 0 and off <= h * 0.13 and (best is None or along < best[0]):
                     best = (along, o, z)
-        car = self.sim.world.vehicle
-        if car.on:
+        for car in self.sim.world.vehicles:
             along = ray_box(origin, ray, (*car.box, 0, self.car_size[2]))
             if along is not None and (best is None or along < best[0]):
                 best = (along, car, origin[2] + along * ray[2])
@@ -686,7 +901,7 @@ class View3D:
         p = self.on_plane(mx, my, z)
         if p:
             half = self.cfg["TRACK_WIDTH"] / 2 + DRAG_MARGIN
-            extra = self.car_size[0] if o is self.sim.world.vehicle else 0      # 차량은 앞 범퍼가 기준이다
+            extra = self.car_size[0] if isinstance(o, Vehicle) else 0      # 차량은 앞 범퍼가 기준이다
             o.x = min(self.cfg["TRACK_LENGTH"] + DRAG_MARGIN + extra, max(-DRAG_MARGIN, p[0] + dx))
             o.y = min(half, max(-half, p[1] + dy))
             if o is self.sim.world:
@@ -696,11 +911,15 @@ class View3D:
         m = self._mouse_inside()
         if m:
             self.grab(*m)
+            return
+        spot = self._on_front_pip()
+        if spot and 0 <= min(spot) and max(spot) <= 1:
+            self.aim = spot
 
     def _release(self):
         if self.drag:
             self.drag[0].held = False
-        self.drag = None
+        self.drag = self.aim = None
 
     def _orbit_start(self):
         self.orbit = self._mouse_inside()
@@ -731,6 +950,9 @@ class View3D:
         m = self._mouse()
         if m and self.drag:
             self.drag_to(*m)
+        spot = self.aim and self._on_front_pip()
+        if spot:
+            self.drag_camera(spot)
         if m and self.orbit:
             self.orbit_by(m[0] - self.orbit[0], m[1] - self.orbit[1])
             self.orbit = m
@@ -744,8 +966,10 @@ class View3D:
         for o, node, mark in zip(w.workers, self.workers, w.worker_marks()):
             self._pose(o, node)
             node.getPythonTag("mark").setColor(*MARKS[mark])
-        self._show_vehicle()
+        self._aim_camera()
+        self._show_vehicles()
         self._show_plan()
+        self._show_tracks()
         us = w.ultrasonic(0)
         for name, beam in self.beams.items():
             d = us[name]

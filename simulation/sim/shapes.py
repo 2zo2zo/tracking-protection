@@ -109,6 +109,12 @@ def ring(r1, r2):
     return lathe([(r2, 0), (r1, 0)], seg=40)
 
 
+def polygon(points):
+    """바닥에 놓는 볼록 다각형. points = [(x, y), ...]"""
+    return _mesh([(x, y, 0) for x, y in points], [(0, 0, 1)] * len(points),
+                 [(0, i, i + 1) for i in range(1, len(points) - 1)])
+
+
 def sector(half, reach=1.0, seg=24):
     """바닥에 놓는 부채꼴. +x 방향으로 좌우 half(rad)씩."""
     points = [(0, 0, 0)]

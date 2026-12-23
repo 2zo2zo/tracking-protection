@@ -77,9 +77,10 @@ def test_ultrasonic(world):
     assert u["front"] == near(0.10) and u["right"] == near(0.08)
 
 
-@pytest.mark.parametrize("camera, sign, half", [("front", 1, 60), ("rear", -1, 33)])
-def test_fov_edges(world, camera, sign, half):
-    for deg, seen in ((half - 1, True), (half + 1, False)):
+@pytest.mark.parametrize("camera, sign, low, high", [("front", 1, 8.35 - 28.05, 8.35 + 28.05), ("rear", -1, -33, 33)])
+def test_fov_edges(world, camera, sign, low, high):
+    """전방은 왼쪽으로 8.35도 틀어져 달려 있어 왼쪽이 더 넓게 보인다."""
+    for deg, seen in ((high - 1, True), (high + 1, False), (low + 1, True), (low - 1, False)):
         a = math.radians(deg)
         p = world.to_track(sign * (0.10437 + 0.5 * math.cos(a)), 0.5 * math.sin(a))
         world.workers = [Worker(*p)]
@@ -149,7 +150,7 @@ def test_side_by_side_and_outside(world):
 
 
 def test_person_just_outside_view_can_hide(world):
-    put(world, "front", (0.12, 62), (0.6, 58))
+    put(world, "front", (0.3, 38), (0.6, 35))
     assert world.sight("front") == [None, pytest.approx(0)]
 
 
@@ -157,3 +158,29 @@ def test_occlusion_switch(world):
     world.cfg["SIM"]["OCCLUSION"] = False
     put(world, "front", (0.3, 0), (0.6, 0))
     assert len(world.detections("front", 0)["objects"]) == 2 and world.worker_marks() == ["seen", "seen"]
+
+
+def test_camera_mount_speed_and_limits():
+    cfg = load_config()
+    w, m = World(cfg), cfg["SIM"]["CAMERA_MOUNT"]
+    w.turn_camera(9, 9)
+    w.move_camera(0.1)
+    home = cfg["FRONT_CAM_YAW_DEG"]
+    assert math.degrees(w.pan) == pytest.approx(home + m["SPEED_DEG"] * 0.1)
+    w.move_camera(10)
+    assert (math.degrees(w.pan), math.degrees(w.tilt)) == pytest.approx((home + m["PAN_DEG"][1], m["TILT_DEG"][1]))
+
+
+def test_turned_camera_changes_detections_and_line():
+    """왼쪽을 보면 라인만, 오른쪽을 보면 오른쪽 작업자만 보인다. 탐지 위치는 로봇 좌표 그대로다."""
+    w = World(load_config())
+    del w.workers[1:]
+    w.x, w.y = 0.9, -0.123
+    w.workers[0].x, w.workers[0].y = w.to_track(0.07, -0.35)
+    assert not w.detections("front", 0)["objects"] and w.line_state("forward", 0)["valid"]
+    w.turn_camera(math.radians(-90))
+    w.move_camera(10)
+    found = w.detections("front", 0)["objects"]
+    assert len(found) == 1 and found[0]["ground"] == pytest.approx([0.07, -0.35])
+    assert not w.line_state("forward", 0)["valid"]
+    assert w.worker_marks() == ["seen"]

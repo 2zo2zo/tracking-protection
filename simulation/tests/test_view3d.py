@@ -9,6 +9,7 @@ import messages
 from config import load_config
 from sim.core import Sim
 from sim.teleop import screen_to_robot
+from sim.calib import homography
 from sim.view3d import GREEN, ORANGE, PHOTOS, VIEWS, View3D, led_name
 
 
@@ -326,3 +327,49 @@ def test_shows_mode_target_and_goal(view):
         assert view.goal_mark.isHidden() and view.target_mark.isHidden() and "대상 없음" in view.info[4].getText()
     finally:
         sim.auto, sim.plans, sim.shown = False, False, {}
+
+
+def test_drag_and_turn_robot(view, monkeypatch):
+    """로봇도 마우스로 옮기고, 잡은 채 휠을 돌리면 방향이 바뀐다. 이동량은 놓은 자리부터 다시 잰다."""
+    w = view.sim.world
+    for o in w.workers:
+        o.x -= 1.5
+    view.set_view("위")
+    view.draw()
+    view.grab(*project(view, w.x, w.y, 0.1))
+    assert view.drag and view.drag[0] is w
+    z, (dx, dy) = view.drag[1], view.drag[2:]
+    view.drag_to(*project(view, 0.50 - dx, -0.20 - dy, z))
+    assert (w.x, w.y) == (pytest.approx(0.50, abs=1e-3), pytest.approx(-0.20, abs=1e-3))
+    dist = view.dist
+    view._zoom(0.9)
+    assert w.yaw == pytest.approx(math.radians(5)) and view.dist == dist
+    view._release()
+    w.move_robot(0.1, 0, 0, 1)
+    assert w.moved() == pytest.approx((0.1, 0, 0))
+    view._zoom(0.9)
+    assert view.dist < dist and w.yaw == pytest.approx(math.radians(5))
+    monkeypatch.setattr(view.sim, "movable", False)     # motor가 odom을 계산할 때는 옮기지 않는다
+    assert view.pick(*project(view, w.x, w.y, 0.1)) is None
+
+
+def test_line_color(view):
+    assert view.line_color == "red"
+    view.base.messenger.send("l")
+    assert view.line_color == "yellow" and view.lines[0].getColor()[1] > 0.5
+    view.base.messenger.send("l")
+    assert view.line_color == "red" and view.lines[0].getColor()[1] < 0.2
+
+
+@pytest.mark.parametrize("name, side", [("front", 1), ("rear", -1)])
+def test_calibration_matches_camera(view, name, side):
+    """보정값으로 바꾼 바닥 위치가 가상 카메라의 실제 렌즈와 맞는다."""
+    c, w = view.cfg, view.sim.world
+    view.draw()
+    H, cam = homography(c, name), view.pips[name].getCamera()
+    for forward, right in ((0.4, 0.0), (0.7, 0.2), (1.5, -0.4)):
+        p = w.to_track(w.cameras[name][0] + side * forward, -side * right)
+        x, y = project(view, *p, 0.0, cam, cam.node().getLens())
+        width, height = c["CAMERA"]["WIDTH"], c["CAMERA"]["HEIGHT"]
+        q = H @ ((x + 1) / 2 * width - 0.5, (1 - y) / 2 * height - 0.5, 1)
+        assert q[:2] / q[2] == pytest.approx((right, forward), abs=2e-3)

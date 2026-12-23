@@ -1,6 +1,6 @@
-"""진짜 OpenCV를 그대로 쓰되, 카메라를 여는 VideoCapture만 시뮬레이터의 전방 카메라로 바꾼다.
+"""진짜 OpenCV를 그대로 쓰되, 카메라를 여는 VideoCapture만 시뮬레이터의 카메라로 바꾼다.
 
-VideoCapture(0)이나 "/dev/video0"은 가상 카메라가 되고, 동영상 파일은 원래대로 열린다.
+VideoCapture(0)이나 "/dev/video0"은 가상 전방 카메라가 되고 (후방 번호는 config.yaml의 REAR_VIDEO), 동영상 파일은 원래대로 열린다.
 """
 import importlib
 import sys
@@ -25,8 +25,10 @@ class VideoCapture:
         return _RealCapture() if source is None else _RealCapture(source, *args)
 
     def __init__(self, source=None, *args):
-        from sim.board import Camera
-        self._camera, self._frame = Camera("front"), None
+        from sim.board import Camera, load_config
+        number = str(source).removeprefix("/dev/video")
+        rear = number in map(str, load_config()["SIM"]["PARTS"]["REAR_VIDEO"])
+        self._camera, self._frame = Camera("rear" if rear else "front"), None
         self._props = {_real.CAP_PROP_FRAME_WIDTH: 640.0, _real.CAP_PROP_FRAME_HEIGHT: 480.0,
                        _real.CAP_PROP_FPS: 30.0}
         self._open = self._camera.read(5.0) is not None

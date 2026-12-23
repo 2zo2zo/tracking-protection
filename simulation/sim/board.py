@@ -27,6 +27,9 @@ def parts_env(env=None):
     return env
 
 
+READY_STEPS = 5
+
+
 class Board:
     """시뮬레이터 쪽. 요청에는 화면 주기와 상관없이 바로 답한다."""
 
@@ -35,6 +38,7 @@ class Board:
         self.pwm = [0, 0, 0, 0]                                 # -255~255
         self.leds = [(0, 0, 0)] * cfg["BOARD"]["LED_COUNT"]
         self.beep = self.front_on = False
+        self.steps = 0          # 시뮬레이터가 지금까지 돈 주기 수
         self.ranges = {"front": None, "right": None}            # m. 시뮬레이터가 매 주기 채운다
         self.frames = {}        # 카메라: (번호, 높이, 폭, BGR 바이트). 3D 화면이 채운다
         self.wanted = dict.fromkeys(("front", "rear"), -math.inf)     # 영상을 마지막으로 달라고 한 시각
@@ -101,7 +105,9 @@ class Board:
             return self.ranges["right"]
         elif op == "status":
             return {"pwm": self.pwm, "leds": self.leds, "beep": self.beep}
-        elif op != "hello":
+        elif op == "hello":     # 3D 화면을 만드는 몇 초 동안은 로봇이 움직이지 않으므로 아직 준비 전이다
+            return self.steps >= READY_STEPS
+        else:
             raise ValueError(f"모르는 요청: {op}")
         return True
 
@@ -110,6 +116,7 @@ class Board:
         front = self.ranges["front"]
         mm = round(front * 1000) if self.front_on and front is not None else 0
         values = {0x1A: mm & 0xFF, 0x1B: mm >> 8,   # 앞 초음파 (mm)
+                  0x0A: 0x0F,                       # 바닥 라인 센서: 검은 선 없음
                   0x0C: 0xFF, 0x0D: 1}              # 리모컨, 버튼: 눌리지 않음
         if reg not in values:
             raise ValueError(f"가상 부품에 없는 레지스터: {reg:#04x}")

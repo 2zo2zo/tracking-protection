@@ -1,9 +1,0 @@
-# 시연용 작업자 사진. 크기는 A4에 100%로 인쇄했을 때의 m.
-# person = 그림 안에서 사람만의 범위 (왼, 위, 오른, 아래, 0~1). 가운데가 작업자의 위치가 된다.
-- {file: worker1.png, width: 0.1735, height: 0.2878, person: [0.002, 0.000, 0.491, 0.983]}
-- {file: worker2.png, width: 0.1273, height: 0.2287, person: [0.002, 0.003, 1.000, 0.998]}
-- {file: worker3.png, width: 0.1198, height: 0.2631, person: [0.146, 0.001, 0.998, 0.998]}
-- {file: worker4.png, width: 0.1982, height: 0.2885, person: [0.003, 0.000, 0.567, 0.998]}
-- {file: worker5.png, width: 0.1982, height: 0.2374, person: [0.209, 0.000, 0.998, 0.996]}
-- {file: worker6.png, width: 0.1996, height: 0.2586, person: [0.241, 0.001, 0.998, 0.998]}
-- {file: worker7.png, width: 0.2072, height: 0.2587, person: [0.267, 0.002, 0.801, 0.999]}

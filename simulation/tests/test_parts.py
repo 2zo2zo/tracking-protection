@@ -399,15 +399,16 @@ def test_servo_turns_front_camera(make_sim):
     """Ctrl_Servo와 mecanum.servo로 전방 카메라가 돈다. 90이 처음 각도다."""
     from Raspbot_Lib import Raspbot
     s = make_sim(parts_drive=True)
+    home = s.cfg["FRONT_CAM_YAW_DEG"], s.cfg["FRONT_CAM_PITCH_DEG"]
     bot = Raspbot()
     bot.Ctrl_Servo(1, 120)
     bot.Ctrl_Servo(2, 60)
     bot.Ctrl_Servo(3, 0)        # 카메라 받침이 아닌 번호
     for _ in range(10):
         s.step(DT)
-    assert (math.degrees(s.world.pan), math.degrees(s.world.tilt)) == pytest.approx((8.35 + 30, -0.48 - 30))
+    assert (math.degrees(s.world.pan), math.degrees(s.world.tilt)) == pytest.approx((home[0] + 30, home[1] - 30))
     bot.Ctrl_Servo(1, 90)
     bot.Ctrl_Servo(2, 180)
     for _ in range(20):
         s.step(DT)
-    assert (math.degrees(s.world.pan), math.degrees(s.world.tilt)) == pytest.approx((8.35, 20))
+    assert (math.degrees(s.world.pan), math.degrees(s.world.tilt)) == pytest.approx((home[0], 20))

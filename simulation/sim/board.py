@@ -24,6 +24,7 @@ LF, LB, RF, RB = range(4)       # 모터 번호: 왼쪽 앞, 왼쪽 뒤, 오른�
 def parts_env(env=None):
     """이 환경 변수로 실행한 파이썬은 실물 라이브러리 대신 가상 부품을 쓴다."""
     env = dict(os.environ if env is None else env)
+    env["VIRTUAL_CAMERA"] = "1"     # detector가 실물 카메라의 보정값을 쓰지 않게
     env["PYTHONPATH"] = os.pathsep.join([str(PARTS), str(ROOT), *filter(None, [env.get("PYTHONPATH")])])
     return env
 

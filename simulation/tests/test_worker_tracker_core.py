@@ -4,7 +4,8 @@ import math
 import pytest
 
 import messages
-from fake import events, line, tracker_config
+from detector.ground import Ground
+from fake import detection, events, line, tracker_config
 from worker_tracker.core import WorkerTrackerCore
 
 NOISE = 0.02        # 설계서 "현실감 옵션"의 위치 잡음
@@ -200,3 +201,13 @@ def test_cut_feet_are_between_camera_and_image_edge():
         getattr(core, "on_" + channel)(msg, t)
     assert core.next_id == 2
     assert core.tracks_at(2)[0]["x"] - 0.3 == pytest.approx(true_x, abs=0.05)
+
+
+@pytest.mark.parametrize("spot", [(0.8, 0.1), (1.0, -0.2), (1.5, -0.3), (1.5, 0.4)])
+def test_fake_camera_matches_detector(spot):
+    """시험용 탐지의 발 위치를 detector의 계산으로 되돌리면 같은 곳이다 (기울기까지 같은 카메라)."""
+    cfg = tracker_config(real_camera=True)
+    x1, _, x2, feet = detection("front", spot, 0.294, cfg)["bbox"]
+    ground = Ground(cfg, "front", 640, 480)
+    pixel = math.dist(ground.locate((x1 + x2) / 2, feet), ground.locate((x1 + x2) / 2, feet + 1))
+    assert math.dist(ground.locate((x1 + x2) / 2, feet), spot) < pixel + 0.002      # 박스는 픽셀의 소수점을 버린다

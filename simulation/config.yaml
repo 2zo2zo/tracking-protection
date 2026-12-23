@@ -33,16 +33,18 @@ CMD_TIMEOUT: 0.3        # cmd가 이 시간 동안 없으면 정지
 # ---------- 로봇 ----------
 ROBOT_WIDTH: 0.16583
 ROBOT_LENGTH: 0.20874
-FRONT_FOV_DEG: 56.1     # 실물 640x480 영상의 추정값: 초점거리 600 px (test_code/cutin_test.py의 CAM_F). 설계서는 120
+FRONT_FOV_DEG: 61.1     # 실물 보정값(detector/calib_front.npz)에 맞춘 근사값. 설계서는 120
 REAR_FOV_DEG: 66        # 640x480이 좌우를 자른 영상이면 약 52. 실측 필요
 WHEELBASE: 0.1172
 WHEEL_TRACK: 0.1336      # 왼쪽 바퀴와 오른쪽 바퀴의 간격 (폭 - 바퀴 두께)
 WHEEL_CENTER_X: -0.0111 # 앞뒤 바퀴 중간의 x (도면에서 잼)
 # 센서 위치 (로봇 좌표, Z는 바닥에서의 높이). 앞쪽 값은 치수 도면에서 쟀다.
 FRONT_CAM_X: 0.10437
-FRONT_CAM_Z: 0.11       # 실물 (coordinate.py, cutin_test.py의 CAM_H). 도면에서는 0.1025
-FRONT_CAM_PITCH_DEG: -0.48   # 숙이면 음수. 실물 영상의 지평선 235 px (cutin_test.py의 CAM_HORIZON)
-FRONT_CAM_YAW_DEG: 8.35 # 로봇 정면에서 틀어져 달린 각도, 왼쪽 + (coordinate.py의 mount_yaw_deg)
+# 아래 전방 카메라 값 4개와 FRONT_FOV_DEG는 가상 카메라용이다. 실물 보정값에 맞춘 근사값이라 잰 값과 다르다 (높이 실측 0.11, 도면 0.1025)
+FRONT_CAM_Z: 0.087
+FRONT_CAM_PITCH_DEG: 6.25    # 위로 들면 +, 숙이면 -
+FRONT_CAM_YAW_DEG: 10.35     # 로봇 정면에서 틀어져 달린 각도, 왼쪽 +
+FRONT_CAM_ROLL_DEG: -2.63    # 옆으로 기운 각도. 영상의 오른쪽이 위로 가면 +
 FRONT_US_X: 0.0813
 FRONT_US_Z: 0.0609
 # 아래는 도면에 없는 부품이라 가정값. 장착한 뒤 실측해서 바꿀 것
@@ -111,6 +113,8 @@ VEHICLE_RISK:               # vehicle_risk 프로그램
   LOST_MAX: 0.5             # 초, 보여야 하는 곳에서 놓친 차량 유지
   PREDICT_MAX: 3.0          # 초, 후방 카메라 화각 밖에서 예측 유지
   CLOSING_SPEED_MIN: 0.03   # m/s, 이보다 빨라야 TTC 계산
+  CAR_LENGTH: 0.57          # m, 시연 차의 길이. 한 박스로 묶인 차들에서 뒤차의 앞면을 구할 때 쓴다
+  CAR_WIDTH: 0.283          # m, 시연 차의 폭 (위와 같은 계산에 쓴다). 차를 바꾸면 SIM: VEHICLE의 LENGTH, WIDTH도 함께 바꾼다
 
 # ---------- 다른 팀원이 정할 값 ----------
 KP_LINE: null           # 라인 추적 담당
@@ -151,6 +155,7 @@ CAMERA:                 # camera 프로그램
   JPEG_QUALITY: 80
   HZ: 30
 DETECTOR:               # detector 프로그램
+  FRONT_CALIB: detector/calib_front.npz  # 실물 전방 카메라의 보정값. 시뮬레이터에서는 쓰지 않고 위의 카메라 값으로 계산한다
   BACKEND: auto         # auto | onnx(PC) | hailo(로봇)
   ONNX_MODEL: models/yolov8n.onnx       # 더 정확한 models/yolov8s.onnx로 바꿀 수 있다
   HEF_MODEL: /usr/share/hailo-models/yolov8s_h8l.hef    # 로봇에 있는 Hailo용 모델 (확인 필요)
@@ -189,7 +194,7 @@ PI:
 # ---------- 시뮬레이터 ----------
 SIM:
   VIEW: 3d              # 3d | 2d
-  LINE_COLOR: red       # 켤 때의 라인 색: red(실물, 설계서) | yellow(노란 테이프만 찾는 coordinate.py를 돌려 볼 때). 화면에서 L 키로 바꾼다
+  LINE_COLOR: red       # 켤 때의 라인 색: red(실물, 설계서) | yellow(노란 테이프만 찾는 예전 coordinate.py를 돌려 볼 때). 화면에서 L 키로 바꾼다
   LINE_COLORS:          # 0~1의 빨강, 초록, 파랑
     red: [0.85, 0.08, 0.08]
     yellow: [0.90, 0.82, 0.08]   # coordinate.py가 찾는 노란색(OpenCV H 24~30)에 맞춘 값
@@ -234,6 +239,7 @@ SIM:
     LENGTH: 0.57          # 사진을 A4에 100% 크기로 인쇄했을 때 (설계서는 길이 약 76 cm, 폭 약 30 cm)
     WIDTH: 0.283
     HEIGHT: 0.20
+    # 아래 속도는 모형의 m/s. 화면에는 실제 도로로 환산한 km/h로 나온다 (0.30 = 6.4 km/h)
     SPEED: [0.15, 0.50]   # 차량마다 이 범위에서 무작위 (설계서의 권장 속도는 약 0.3)
     SPEED_SET: null       # 켤 때의 차속. 숫자(m/s)면 모든 차가 그 속도, null이면 위 범위에서 무작위
     SPEED_LIMIT: [0.05, 1.00]     # 화면에서 정할 수 있는 차속의 범위

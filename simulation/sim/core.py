@@ -10,7 +10,7 @@ import messages
 from bus import Publisher, Subscriber
 from sim.board import Board
 from sim.crowd import Crowd
-from sim.traffic import Traffic
+from sim.traffic import Traffic, kmh
 from sim.world import World
 
 PROGRAMS = ("detector", "line_follow", "sensors", "motor")
@@ -101,7 +101,8 @@ class Sim:
             if messages.validate("workers", msg):       # 형식이 틀리면 "추적 끊김"으로 보이게 둔다
                 return
             pose = self._pose_at(msg["t"])
-            tracks = [(w, self.world.to_track(w["x"], w["y"], pose)) for w in msg["workers"]]
+            lens = self.cfg["FRONT_CAM_X"]      # workers의 x는 로봇 중심이 아니라 전방 카메라 렌즈 아래에서 잰다
+            tracks = [(w, self.world.to_track(w["x"] + lens, w["y"], pose)) for w in msg["workers"]]
             self.shown["tracks"] = now, tracks
             target = self.latest("follow_goal", {}).get("target_id")
             for w, spot in tracks:
@@ -149,8 +150,8 @@ class Sim:
         return (f"추적 {len(tracks)}명" + (f" (예측 {lost}명)" if lost else "")
                 + ("" if target is None else f"  대상 {target}번"))
 
-    def risk_text(self):
-        """화면에 쓸 차량 경고 단계와 남은 시간."""
+    def risk_text(self, gap="  "):
+        """화면에 쓸 차량 경고 단계, 남은 시간, 접근 속도(실제 도로로 환산). gap은 참값 앞에 넣을 글자."""
         if self.risk_test:
             return f"차량 경고 시험 {self.risk_level}단계"
         if self.risk is None:
@@ -158,9 +159,11 @@ class Sim:
         t, msg = self.risk
         if time.monotonic() - t > self.cfg["MSG_MAX_AGE"]:
             return "차량 경고 끊김"
-        ttc, true = msg.get("ttc"), self.world.vehicle_ttc()
+        ttc, distance, true = msg.get("ttc"), msg.get("distance"), self.world.vehicle_ttc()
+        speed = distance / ttc if ttc and distance else None      # 바로 옆이면 둘 다 0이라 뺀다
         return (f"차량 경고 {msg.get('level')}단계" + (f"  TTC {ttc:.1f}초" if ttc is not None else "")
-                + (f"  (실제 {true:.1f}초)" if true is not None else ""))
+                + ("  " + kmh(self.cfg, speed) if speed else "")
+                + (f"{gap}(실제 {true:.1f}초)" if true is not None else ""))
 
     def _due(self, name):
         """이번 주기에 보낼 개수."""

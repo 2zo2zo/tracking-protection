@@ -103,6 +103,8 @@ class World:
 
         self.mount = s["CAMERA_MOUNT"]
         self.home_pan, self.home_tilt = math.radians(cfg["FRONT_CAM_YAW_DEG"]), math.radians(cfg["FRONT_CAM_PITCH_DEG"])
+        roll = math.radians(cfg.get("FRONT_CAM_ROLL_DEG", 0))
+        self.roll = math.cos(roll), math.sin(roll)      # 전방 카메라가 옆으로 기운 각도
         self.pan, self.tilt = self.goal = self.home_pan, self.home_tilt     # 전방 카메라가 보는 각도 (rad). 왼쪽 +, 위 +
 
     # ---- 전방 카메라 받침 ----
@@ -152,19 +154,25 @@ class World:
         return (rx - x) * c + (ry - y) * s, (ry - y) * c - (rx - x) * s
 
     def camera_footprint(self, far):
-        """전방 카메라 영상에 보이는 바닥의 네 꼭짓점 (로봇 좌표). 먼 쪽은 far m에서 자른다. 바닥이 안 보이면 빈 목록."""
+        """전방 카메라 영상에 보이는 바닥의 꼭짓점들 (로봇 좌표). 먼 쪽은 far m에서 자른다. 바닥이 안 보이면 빈 목록."""
         x, y, z, heading, tilt = self.camera_pose("front")
         c, s = math.cos(tilt), math.sin(tilt)
         wide = math.tan(self.cameras["front"][2])
-        low = high = wide * 3 / 4
-        if c > 1e-6:
-            high = min(high, (-z / far - s) / c)        # 이보다 위는 far보다 멀거나 하늘이다
-        if high <= -low:
-            return []
+        rc, rs = self.roll
+        # 영상 네 귀퉁이의 (오른쪽, 위)를 기울지 않은 카메라 기준으로. 왼쪽 아래부터 시계 반대 방향
+        corners = [(a * rc - b * rs, a * rs + b * rc) for a, b in
+                   ((-wide, -wide * 3 / 4), (wide, -wide * 3 / 4), (wide, wide * 3 / 4), (-wide, wide * 3 / 4))]
+        high = (-z / far - s) / c if c > 1e-6 else math.inf        # 이보다 위는 far보다 멀거나 하늘이다
+        shape = []
+        for (a1, b1), (a2, b2) in zip(corners, corners[1:] + corners[:1]):
+            if b1 <= high:
+                shape.append((a1, b1))
+            if (b1 <= high) != (b2 <= high):
+                shape.append((a1 + (a2 - a1) * (high - b1) / (b2 - b1), high))
         out = []
-        for v, side in ((-low, 1), (-low, -1), (high, -1), (high, 1)):
+        for a, v in shape:
             k = z / -(s + v * c)
-            ahead, left = k * (c - v * s), k * wide * side
+            ahead, left = k * (c - v * s), -k * a
             out.append((x + ahead * math.cos(heading) - left * math.sin(heading),
                         y + ahead * math.sin(heading) + left * math.cos(heading)))
         return out
@@ -219,6 +227,8 @@ class World:
             _, _, z, _, tilt = self.camera_pose(camera)
             c, s = math.cos(tilt), math.sin(tilt)
             ahead, up = ahead * c - z * s, -ahead * s - z * c
+            c, s = self.roll
+            left, up = left * c - up * s, up * c + left * s      # 옆으로 기운 영상의 왼쪽과 위
             if abs(up) > ahead * math.tan(half) * 3 / 4:
                 return False
         return ahead > 0 and math.atan2(abs(left), ahead) <= half

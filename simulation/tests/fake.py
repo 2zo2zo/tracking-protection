@@ -24,7 +24,8 @@ WORKER_TRACKER = {"HZ": 15, "MATCH_DIST": 0.15, "PREDICT_MAX": 5.0, "LOST_MAX": 
                   "MATCH_MAX": 0.45, "FEET_EDGE": 2, "FORECAST_TIME": 1.0,
     "MOVE_ACCEL_NOISE": 0.5, "MOVE_SPEEDS": [0.08, 0.14, 0.20], "MOVE_STILL": 0.2}
 # 판단만 보는 시험은 카메라 값이 바뀌어도 장면이 그대로 보이게, 넓고 똑바른 전방 카메라를 쓴다
-WIDE_CAMERA = {"FRONT_FOV_DEG": 120, "FRONT_CAM_Z": 0.1025, "FRONT_CAM_PITCH_DEG": 0, "FRONT_CAM_YAW_DEG": 0}
+WIDE_CAMERA = {"FRONT_FOV_DEG": 120, "FRONT_CAM_Z": 0.1025, "FRONT_CAM_PITCH_DEG": 0, "FRONT_CAM_YAW_DEG": 0,
+               "FRONT_CAM_ROLL_DEG": 0}
 
 
 VEHICLE_RISK = {"HZ": 15, "AVG_FRAMES": 10, "HOLD": 0.5, "MATCH_DIST": 0.20, "LOST_MAX": 0.5, "PREDICT_MAX": 3.0,
@@ -89,11 +90,18 @@ def detection(camera, ground, height, cfg, conf=0.8, cls="person"):
     tan, yaw = math.tan(math.radians(cfg[name + "_FOV_DEG"] / 2)), math.radians(cfg.get(name + "_CAM_YAW_DEG", 0))
     dx, dy = (ground[0] - cfg[name + "_CAM_X"]) * side, ground[1] * side
     depth, left = dx * math.cos(yaw) + dy * math.sin(yaw), dy * math.cos(yaw) - dx * math.sin(yaw)
-    if depth <= 0 or abs(left) > depth * tan:
+    if depth <= 0:
         return None
     focal, pitch = IMAGE_W / 2 / tan, math.radians(cfg[name + "_CAM_PITCH_DEG"])
-    u = IMAGE_W / 2 - left * focal / depth
-    feet = IMAGE_H / 2 + focal * math.tan(math.atan(cfg[name + "_CAM_Z"] / depth) + pitch)
+    z, along = cfg[name + "_CAM_Z"], depth * math.cos(pitch) - cfg[name + "_CAM_Z"] * math.sin(pitch)     # along = 광축 방향 거리
+    if along <= 0:
+        return None
+    right, down = -left * focal / along, (depth * math.sin(pitch) + z * math.cos(pitch)) * focal / along
+    roll = math.radians(cfg.get(name + "_CAM_ROLL_DEG", 0))     # 영상의 오른쪽이 위로 가면 +
+    u = IMAGE_W / 2 + right * math.cos(roll) - down * math.sin(roll)
+    feet = IMAGE_H / 2 + right * math.sin(roll) + down * math.cos(roll)
+    if not 0 <= u <= IMAGE_W:
+        return None
     h = height * focal / depth
     if feet >= IMAGE_H:         # 발이 화면 아래로 잘리면 detector는 화면 끝의 바닥을 가리킨다
         ground = Ground(cfg, camera, IMAGE_W, IMAGE_H).locate(u, IMAGE_H)

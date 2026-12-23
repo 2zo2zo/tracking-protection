@@ -33,6 +33,7 @@ def view():
     cfg["PORTS"] = {k: v + 7000 for k, v in cfg["PORTS"].items()}
     cfg["SIM"]["PARTS"].update(PORT=12560, BUZZER_SOUND=False)
     cfg["SIM"]["CROWD"]["MOVE"] = False
+    cfg["DETECTOR"]["FRONT_CALIB"] = None       # 가상 카메라
     sim.board.connect_to(cfg)
     vars(sim.board._local).clear()
     s = Sim(cfg, ("camera", "detector"))

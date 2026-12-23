@@ -43,6 +43,7 @@ BUTTON, BUTTON_OFF = (0.13, 0.32, 0.72, 0.92), (0.50, 0.53, 0.58, 0.92)
 HELMETS = ((1.0, 0.86, 0.10, 1), (0.95, 0.95, 0.95, 1), (0.15, 0.40, 0.85, 1), (0.85, 0.12, 0.12, 1),
            (0.15, 0.60, 0.30, 1), (0.50, 0.25, 0.65, 1), (0.25, 0.25, 0.28, 1))
 PHOTOS = Path(__file__).resolve().parent / "workers"
+TURN_STEP = math.radians(5)     # 로봇을 잡고 휠 한 칸에 도는 각도
 FLAT_TILT = 65          # 이보다 위에서 내려다보면 사진을 눕혀서 보여준다
 STRIDE, SWING = 0.8, 26     # 두 걸음에 가는 거리(키의 배수), 다리를 흔드는 각도
 
@@ -150,7 +151,7 @@ class View3D:
         root = self.render.attachNewNode("track")
         self._paint(shapes.box(8, 8, 0.02), root, (0.62, 0.66, 0.70, 1), (length / 2, 0, -thick - 0.01))
         strips = line_strips(c)
-        self.boards = []
+        self.boards, self.lines = [], []
         for x in (board_l / 2, board_l * 3 / 2):
             for y in (-board_w / 2, board_w / 2):
                 board = self._paint(shapes.box(board_l - seam, board_w - seam, thick), root,
@@ -158,8 +159,11 @@ class View3D:
                 board.hide(SHADOW)
                 self.boards.append(board)
             for y1, y2 in strips:       # 라인도 판마다 따로 붙어 있다
-                self._paint(shapes.box(board_l - seam, y2 - y1, 0.0004), root, (0.85, 0.08, 0.08, 1),
-                            (x, (y1 + y2) / 2, 0.0002)).hide(SHADOW)
+                line = self._paint(shapes.box(board_l - seam, y2 - y1, 0.0004), root, (1, 1, 1, 1),
+                                   (x, (y1 + y2) / 2, 0.0002))
+                line.hide(SHADOW)
+                self.lines.append(line)
+        self.set_line_color(c["SIM"]["LINE_COLOR"])
         x1, x2 = c["WORK_ZONE_X"]
         low, high = strips[0][1], strips[1][0]
         self._paint(shapes.box(x2 - x1, high - low, 0.0004), root, (0.97, 0.95, 0.80, 1),
@@ -177,6 +181,15 @@ class View3D:
             label.setLightOff()
             label.setShaderOff()
             label.hide(ROBOT_CAM | SHADOW)      # 실제 트랙에는 없는 글자
+
+    def set_line_color(self, name):
+        self.line_color = name
+        for line in self.lines:
+            line.setColor(*self.cfg["SIM"]["LINE_COLORS"][name], 1)
+
+    def next_line_color(self):
+        names = list(self.cfg["SIM"]["LINE_COLORS"])
+        self.set_line_color(names[(names.index(self.line_color) + 1) % len(names)])
 
     def _robot(self):
         robot = robot_model.build(self.cfg, self.render)
@@ -469,7 +482,7 @@ class View3D:
             x += 2 * half + 0.02
         self._show_crowd()
         self._text(b.a2dBottomLeft, 0.04, 0.035, 0.038).setText(
-            ("로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 작업자 움직임 켜기/끄기 · +/-: 작업자 수 · V: 차량 출발/정지 · 왼쪽 드래그: 작업자, 차량 옮기기 · 오른쪽 드래그: 시점 회전 · 휠: 확대"
+            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 작업자 움직임 켜기/끄기 · +/-: 작업자 수 · V: 차량 출발/정지 · L: 라인 색 · 왼쪽 드래그: 작업자, 차량" + (", 로봇" if self.sim.movable else "") + " 옮기기 · 오른쪽 드래그: 시점 회전 · 휠: 확대"
             + (" · 0~3: 차량 경고 시험" if self.sim.risk_test else ""))
 
     def _mark_dirty(self):
@@ -581,6 +594,9 @@ class View3D:
             b.accept(event, call)
         b.accept("space", self.toggle_crowd)
         b.accept("v", self.drive_vehicle)
+        b.accept("l", self.next_line_color)
+        if self.sim.movable:
+            b.accept("r", self.sim.world.home_robot)
         for key, by in (("+", 1), ("=", 1), ("shift-=", 1), ("-", -1)):
             b.accept(key, self.change_crowd, [by])
         if self.sim.risk_test:
@@ -596,6 +612,10 @@ class View3D:
         self.running = False
 
     def _zoom(self, k):
+        w = self.sim.world
+        if self.drag and self.drag[0] is w:     # 로봇을 잡고 휠을 돌리면 로봇이 돈다
+            w.place_robot(w.x, w.y, math.remainder(w.yaw + math.copysign(TURN_STEP, 1 - k), math.tau))
+            return
         self.dist = min(MAX_DIST, max(MIN_DIST, self.dist * k))
 
     def _mouse(self):
@@ -620,7 +640,7 @@ class View3D:
         return tuple(a), tuple(d)
 
     def pick(self, mx, my):
-        """마우스가 가리키는 작업자나 차량의 (대상, 잡은 높이). 없으면 None."""
+        """마우스가 가리키는 작업자, 차량, 로봇(World)의 (대상, 잡은 높이). 없으면 None."""
         origin, ray = self.ray(mx, my)
         best = None
         for o, node in zip(self.sim.world.workers, self.workers):
@@ -635,6 +655,14 @@ class View3D:
             along = ray_box(origin, ray, (*car.box, 0, self.car_size[2]))
             if along is not None and (best is None or along < best[0]):
                 best = (along, car, origin[2] + along * ray[2])
+        if self.sim.movable:
+            w, c = self.sim.world, self.cfg
+            cos, sin = math.cos(w.yaw), math.sin(w.yaw)
+            at, to = (*w.to_robot(*origin[:2]), origin[2]), (ray[0] * cos + ray[1] * sin, ray[1] * cos - ray[0] * sin, ray[2])
+            l, half = c["ROBOT_LENGTH"] / 2, c["ROBOT_WIDTH"] / 2
+            along = ray_box(at, to, (-l, l, -half, half, 0, self.v["ROBOT_HEIGHT"]))
+            if along is not None and (best is None or along < best[0]):
+                best = (along, w, origin[2] + along * ray[2])
         return best and best[1:]
 
     def on_plane(self, mx, my, z):
@@ -661,6 +689,8 @@ class View3D:
             extra = self.car_size[0] if o is self.sim.world.vehicle else 0      # 차량은 앞 범퍼가 기준이다
             o.x = min(self.cfg["TRACK_LENGTH"] + DRAG_MARGIN + extra, max(-DRAG_MARGIN, p[0] + dx))
             o.y = min(half, max(-half, p[1] + dy))
+            if o is self.sim.world:
+                o.place_robot(o.x, o.y, o.yaw)
 
     def _grab(self):
         m = self._mouse_inside()
@@ -730,14 +760,16 @@ class View3D:
             self.buzzer.set(board.beep)
             parts += f"  LED {led_name(max(board.leds, key=sum))}  부저 {'켜짐' if board.beep else '꺼짐'}"
         line, alive = w.line_state(sim.direction, 0), sim.cmd_alive
-        rows = ("cmd  vx {:+.2f}  vy {:+.2f}  wz {:+.2f}".format(*sim.cmd) if alive else "cmd  없음 (정지)",
+        forward, left, turned = w.moved()
+        rows = (f"이동  앞 {forward * 100:+.1f}cm  왼쪽 {left * 100:+.1f}cm  회전 {math.degrees(turned):+.0f}°" if sim.direct else
+                "cmd  vx {:+.2f}  vy {:+.2f}  wz {:+.2f}".format(*sim.cmd) if alive else "cmd  없음 (정지)",
                 f"위치  x {w.x:.3f}  y {w.y:+.3f}  yaw {w.yaw:+.3f}",
                 f"라인 offset  {num(line['offset'])}  ({'전방' if line['camera'] == 'front' else '후방'} 카메라)",
                 f"초음파  앞 {num(us['front'])}  우측 {num(us['right'])}",
                 sim.mode_text() or "고리  초록 보임 · 주황 가려짐 · 회색 밖", parts, sim.risk_text())
         for text, row in zip(self.info, rows):
             text.setText(row)
-        self.info[0].setFg((0.1, 0.1, 0.12, 1) if alive else RED)
+        self.info[0].setFg((0.1, 0.1, 0.12, 1) if alive or sim.direct else RED)
         self._layout()
         self._place_camera()
         self._face_viewer()

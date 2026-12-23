@@ -2,12 +2,13 @@
 
 "시뮬레이터 실행.bat"   python tools/launch.py              LAUNCH.PROGRAMS 중 만들어진 것 + monitor
 "Pi 성능으로 실행.bat"  python tools/launch.py --pi         PI.PROGRAMS를 pi_run으로 Pi 5 성능에 맞춰 실행
-"내 코드 실행.bat"      python tools/launch.py --code 파일  그 파일을 가상 부품과 함께 실행
+"내 코드 실행.bat"      python tools/launch.py --code 파일 [옵션]  그 파일을 가상 부품과 함께 실행
 
 아직 없는 프로그램이 할 일은 시뮬레이터가 대신한다.
 """
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from bus import Publisher  # noqa: E402
 from config import load_config  # noqa: E402
 from sim.board import ask, parts_env  # noqa: E402
 from sim.core import PROGRAMS  # noqa: E402
+from sim.run_code import files_of, modules_of  # noqa: E402
 from tools.pi_run import find_programs, mode_programs  # noqa: E402
 
 
@@ -43,35 +45,59 @@ def start(args, pos=None, log=None):
         return subprocess.Popen([sys.executable, "-u", *args], cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT)
 
 
+def mentions(path, *words):
+    """파일이나 그 파일이 불러 쓰는 같은 프로젝트의 파일에 이 단어가 있는지."""
+    return any(w in f.read_text(encoding="utf-8", errors="replace") for f in files_of(path) for w in words)
+
+
 def role_of(path, cfg):
     """실행할 파일이 맡는 역할: 설계서의 프로그램 이름, "parts"(부품을 직접 다룸), 또는 None(그 밖)."""
     name = path.parent.name if path.name == "__main__.py" else path.stem
     if name in cfg["PORTS"] or name == "alarm":
         return name
-    source = path.read_text(encoding="utf-8", errors="replace")
-    return "parts" if "Raspbot_Lib" in source or "McLumk_Wheel_Sports" in source else None
+    return "parts" if modules_of(path) & {"Raspbot_Lib", "McLumk_Wheel_Sports", "mecanum"} else None
 
 
 def opens_camera(path):
+    return mentions(path, "VideoCapture", "picamera2")
+
+
+def ask_options(path):
+    """옵션을 받는 파일이면 물어본다. 끌어다 놓기로는 옵션을 적을 수 없다."""
     source = path.read_text(encoding="utf-8", errors="replace")
-    return "VideoCapture" in source or "picamera2" in source
+    if "sys.argv" not in source and "argparse" not in source:
+        return []
+    print(f"{path.name}은(는) 옵션을 받을 수 있는 코드입니다. 예: run --source 0")
+    try:
+        line = input("옵션 (없으면 그냥 Enter): ")
+    except EOFError:
+        return []
+    return [w.strip('"') for w in shlex.split(line, posix=False)]     # 윈도우 경로의 역슬래시를 그대로 둔다
 
 
 def wait_for_sim(sim, seconds=20):
     end = time.monotonic() + seconds
     while sim.poll() is None and time.monotonic() < end:
         try:
-            return ask("hello")
+            if ask("hello"):
+                return True
         except OSError:
             pass
+        time.sleep(0.05)
     return False
 
 
 def main():
     ap = argparse.ArgumentParser(description="한 번에 실행")
     ap.add_argument("--pi", action="store_true", help="로봇 프로그램들을 Pi 5 성능으로 실행")
-    ap.add_argument("--code", type=Path, help="가상 부품과 함께 실행할 파이썬 파일")
+    ap.add_argument("--ask", action="store_true", help="--code 파일의 옵션을 물어보기")
+    ap.add_argument("--code", nargs=argparse.REMAINDER, metavar=("파일", "옵션"),
+                    help="가상 부품과 함께 실행할 파이썬 파일. 뒤에 적은 것은 모두 그 파일의 옵션이 된다")
     args = ap.parse_args()
+    if args.code == []:
+        ap.error("--code 뒤에 파이썬 파일을 적으세요")
+    options = args.code[1:] if args.code else []
+    args.code = Path(args.code[0]) if args.code else None
     cfg = load_config()
     outside = find_programs(cfg["PI"]["OUTSIDE"])[0] if args.pi else {}     # Pi 성능 제한 없이 켤 것
     ready, _ = mode_programs(cfg, cfg["PI" if args.pi else "LAUNCH"]["PROGRAMS"])
@@ -84,6 +110,8 @@ def main():
         args.code = args.code.resolve()
         if not args.code.is_file() or args.code.suffix != ".py":
             sys.exit(f"파이썬 파일이 아닙니다: {args.code}")
+        if args.ask and not options:
+            options = ask_options(args.code)
         role = role_of(args.code, cfg)
         if role == "parts":         # 부품을 직접 다루는 코드와 motor, alarm이 다투지 않게
             programs = {}
@@ -125,8 +153,8 @@ def main():
             running[name] = start(a, log=logs / f"run_{name}.txt")
         if args.code:
             what = {"parts": "부품을 직접 다루는 코드", None: "일반 코드"}.get(role, f"{role} 프로그램")
-            print(f"실행: {args.code.name} ({what})\n" + "-" * 50, flush=True)
-            code = start(["-u", "-m", "sim.run_code", str(args.code)])
+            print(f"실행: {' '.join([args.code.name, *options])} ({what})\n" + "-" * 50, flush=True)
+            code = start(["-u", "-m", "sim.run_code", str(args.code), *options])
         elif not args.pi:
             others.append(start(["tools/monitor.py"]))
         while all(p.poll() is None for p in windows):

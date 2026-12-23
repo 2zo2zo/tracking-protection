@@ -18,7 +18,8 @@ from motor.drive import Drive
 from sensors.__main__ import read_front, valid
 from sensors.__main__ import run as run_sensors
 from sim.core import Sim
-from tools.launch import role_of
+from sim.world import World
+from tools.launch import ask_options, opens_camera, role_of
 
 DT = 1 / 30
 
@@ -277,3 +278,118 @@ def test_run_code_prefers_virtual_parts(tmp_path):
                        capture_output=True, text=True, encoding="utf-8", env=sim.board.parts_env())
     assert r.returncode == 0, r.stderr
     assert r.stdout.startswith("7 ") and r.stdout.count("parts") == 2 and "['a']" in r.stdout
+
+
+def run_code(path, *options, **kw):
+    return subprocess.run([sys.executable, "-X", "utf8", "-m", "sim.run_code", str(path), *options], cwd=sim.board.ROOT,
+                          capture_output=True, text=True, encoding="utf-8", env=sim.board.parts_env(), timeout=60, **kw)
+
+
+@pytest.fixture
+def project(tmp_path):
+    """팀 저장소처럼 폴더가 나뉘고, 시뮬레이터와 이름이 같은 config.py가 있는 프로젝트."""
+    for name, text in {"README.md": "", "config.py": "SPEED = 5", "drive/wheels.py": "from Raspbot_Lib import Raspbot",
+                       "eye/look.py": "import cv2\ndef see():\n    return cv2.VideoCapture(0)",
+                       "eye/__init__.py": "", "main/plain.py": "from math import *\nimport json",
+                       "main/bad.py": "def (", "main/go.py": "from drive.wheels import *\nprint(1)",
+                       "main/watch.py": "from eye import look"}.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def test_run_code_like_project_root(project):
+    """맨 위 폴더에서 실행한 것처럼: 옆 폴더의 모듈, 그 프로젝트의 config.py, 옵션, 키보드 입력."""
+    code = project / "main" / "main.py"
+    code.write_text("import sys, os, config, Raspbot_Lib\nfrom drive.wheels import Raspbot\nRaspbot()\n"
+                    "print(config.SPEED, sys.argv[1:], os.getcwd())\nprint(input('Enter '), input())", encoding="utf-8")
+    r = run_code(code, "run", "--source", "0", "a b", input="y\n한글\n")
+    assert r.returncode == 0, r.stderr
+    assert "5 ['run', '--source', '0', 'a b']" in r.stdout and str(project) in r.stdout and "y 한글" in r.stdout
+
+
+def test_launch_looks_into_imported_files(cfg, project):
+    main = project / "main"
+    assert role_of(main / "go.py", cfg) == "parts"          # 바퀴는 drive/wheels.py가 돌린다
+    assert role_of(main / "plain.py", cfg) is None and role_of(main / "bad.py", cfg) is None
+    assert opens_camera(main / "watch.py") and not opens_camera(main / "go.py")
+    for name in ("worker_tracker", "vehicle_risk", "motor", "sensors", "alarm"):    # 설계서 프로그램은 그대로
+        files = list((sim.board.ROOT / name).glob("*.py"))
+        assert files and not any(opens_camera(f) for f in files)
+
+
+def test_ask_options(project, monkeypatch):
+    code = project / "main" / "opt.py"
+    code.write_text("import argparse", encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda _: r'run --out "C:\my dir\a.npz" --show')
+    assert ask_options(code) == ["run", "--out", r"C:\my dir\a.npz", "--show"]
+    assert ask_options(project / "main" / "plain.py") == []
+
+
+# ---- 가상 mecanum ----
+def test_mecanum(cfg, make_sim, project, monkeypatch):
+    monkeypatch.syspath_prepend(str(sim.board.ROOT / "sim" / "parts_extra"))
+    monkeypatch.delitem(sys.modules, "mecanum", raising=False)
+    s = make_sim(parts_drive=True)
+    import mecanum
+    for command, sign in (((100,), (1, 0, 0)), ((0, 100), (0, 1, 0)), ((0, 0, -100), (0, 0, -1))):
+        mecanum.drive(*command)
+        assert [(v > 1e-6) - (v < -1e-6) for v in s.board.velocity()] == list(sign)
+    mecanum.drive(300, 0, 10.9)                         # 잘라서 정수로
+    assert s.board.pwm == [255, 255, 255, 255]
+    mecanum.stop()
+    assert s.board.pwm == [0] * 4
+    assert mecanum.read_line() == [0, 0, 0, 0]
+    mecanum.ultrasonic(True)
+    s.board.ranges = {"front": 0.321, "right": None}
+    assert mecanum.read_dist_mm() == 321
+    code = project / "main" / "wheel.py"
+    code.write_text("from mecanum import drive", encoding="utf-8")
+    assert role_of(code, cfg) == "parts"
+    code.write_text("# from mecanum import drive", encoding="utf-8")    # 설명글에만 있으면 아니다
+    assert role_of(code, cfg) is None
+
+
+def test_mecanum_of_the_project_first(project):
+    """실행하는 코드 쪽에 mecanum.py가 있으면 그것을, 없으면 가상 mecanum을 쓴다."""
+    code = project / "main" / "wheel.py"
+    code.write_text("import importlib.util as u\nprint(u.find_spec('mecanum').origin)", encoding="utf-8")
+    assert "parts_extra" in run_code(code).stdout
+    (project / "mecanum.py").write_text("", encoding="utf-8")
+    assert str(project) in run_code(code).stdout
+
+
+def test_code_waits_until_robot_can_move(make_sim):
+    """3D 화면을 만드는 동안 코드가 먼저 달리지 않게, 몇 주기 돈 뒤에야 준비됐다고 답한다."""
+    s = make_sim(parts_drive=True)
+    assert sim.board.ask("hello") is False
+    spin(s, 0.5)
+    assert sim.board.ask("hello") is True
+
+
+def test_moved_and_home(cfg):
+    w = World(cfg)
+    start = w.x, w.y, w.yaw
+    for _ in range(100):
+        w.move_robot(0, 0, 0.1 * 7, 1)
+    assert w.moved()[2] == pytest.approx(70) and abs(w.yaw) <= math.pi      # 한 바퀴를 넘겨도 센다
+    w.home_robot()
+    w.move_robot(0.2, 0.1, 0, 1)
+    assert w.moved() == pytest.approx((0.2, 0.1, 0))
+    w.home_robot()
+    assert (w.x, w.y, w.yaw) == start and w.moved() == (0, 0, 0)
+
+
+def test_calibration_files(project):
+    """calib.npz가 없어도, 로봇용 파일이 있어도 가상 카메라의 값을 주고, 로봇용 파일은 덮어쓰지 않는다."""
+    code = project / "main" / "eye.py"
+    code.write_text("import numpy as np\nd = np.load('eye/calib.npz')\nprint(d['H'].shape, int(d['img_w']), d['H'][0, 0] == 9)\n"
+                    "np.savez('eye/calib.npz', H=1)\nnp.savez('other.npz', H=2)\nprint(np.load('other.npz')['H'])",
+                    encoding="utf-8")
+    for robot_file in (None, b"robot"):
+        if robot_file:
+            (project / "eye" / "calib.npz").write_bytes(robot_file)
+        r = run_code(code)
+        assert r.returncode == 0 and "(3, 3) 640 False" in r.stdout and "\n2\n" in r.stdout, r.stderr
+        file = project / "eye" / "calib.npz"
+        assert (file.read_bytes() if file.exists() else None) == robot_file

@@ -2,8 +2,7 @@
 
 함수 이름과 인자는 공개된 비공식 문서를 따랐다. 제조사 파일과 다르면 여기를 고친다.
 """
-from config import load_config
-from sim.board import ask
+from sim.board import ask, load_config     # config로 부르면 실행하는 코드의 config.py와 섞인다
 
 # 색 번호: 빨강, 초록, 파랑, 노랑, 보라, 청록, 하양, 꺼짐
 COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255), (0, 255, 255),

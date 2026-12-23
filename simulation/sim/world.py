@@ -94,9 +94,7 @@ class World:
     def __init__(self, cfg):
         self.cfg = cfg
         s = cfg["SIM"]
-        self.x = float(cfg["START_X"])
-        self.y = -(cfg["LINE_MARGIN"] + cfg["ROBOT_WIDTH"] / 2)
-        self.yaw = 0.0
+        self.home_robot()
         self.workers = [Worker(*p, look=i) for i, p in enumerate(s["WORKERS"])]
         v = s["VEHICLE"]
         self.vehicle = Vehicle(v["START_X"], v["LANE_Y"], v["LENGTH"], v["WIDTH"], v["SPEED"])
@@ -116,12 +114,27 @@ class World:
         return self.x + x * c - y * s, self.y + x * s + y * c
 
     # ---- 이동 ----
+    def home_robot(self):
+        """로봇을 시작 위치에 놓는다."""
+        self.place_robot(float(self.cfg["START_X"]), -(self.cfg["LINE_MARGIN"] + self.cfg["ROBOT_WIDTH"] / 2), 0.0)
+
+    def place_robot(self, x, y, yaw):
+        """로봇을 이 자리에 놓는다. 이동량(moved)은 여기부터 다시 잰다."""
+        self.x, self.y, self.yaw, self.turned = x, y, yaw, 0.0
+        self.home = x, y, yaw
+
+    def moved(self):
+        """놓은 자리에서 움직인 (앞 m, 왼쪽 m, 반시계 rad). 한 바퀴를 넘겨도 계속 더한다."""
+        dx, dy, c, s = self.x - self.home[0], self.y - self.home[1], math.cos(self.home[2]), math.sin(self.home[2])
+        return dx * c + dy * s, dy * c - dx * s, self.turned
+
     def move_robot(self, vx, vy, wz, dt):
         mid = self.yaw + wz * dt / 2
         c, s = math.cos(mid), math.sin(mid)
         self.x += (vx * c - vy * s) * dt
         self.y += (vx * s + vy * c) * dt
         yaw = self.yaw + wz * dt
+        self.turned += wz * dt
         self.yaw = math.atan2(math.sin(yaw), math.cos(yaw))
 
     def drive_vehicle(self):

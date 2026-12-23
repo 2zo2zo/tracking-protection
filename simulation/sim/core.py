@@ -19,6 +19,8 @@ class Sim:
     def __init__(self, cfg, real=(), parts_drive=False):
         """parts_drive = motor 프로그램 없이 코드가 바퀴를 직접 돌린다."""
         self.cfg = cfg
+        self.direct = parts_drive
+        self.movable = "motor" not in real     # odom을 motor가 계산하면 로봇을 손으로 옮긴 것을 모른다
         self.parts_drive = parts_drive or "motor" in real
         self.board = None
         # alarm을 시험할 수 있게 vehicle_risk가 없으면 정한 단계를 대신 보낸다 (숫자 키 0~3)
@@ -150,6 +152,7 @@ class Sim:
         t, w = time.time(), self.world
         if self.board:
             us = w.ultrasonic(t)
+            self.board.steps += 1
             self.board.ranges = {"front": us["front"], "right": us["right"]}
         now = time.monotonic()
         for _ in range(self._due("detections")):    # t는 찍은 시각이라 받는 쪽에서 지연을 알 수 있다

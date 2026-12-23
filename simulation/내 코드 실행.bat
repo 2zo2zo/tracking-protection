@@ -12,5 +12,5 @@ if "%~1"=="" (
   pause
   exit /b 1
 )
-".venv\Scripts\python.exe" tools\launch.py --code "%~1"
+".venv\Scripts\python.exe" tools\launch.py --ask --code %*
 if errorlevel 1 pause

@@ -19,23 +19,23 @@
 #     else:               PPC 작업자 추종 (cutin 해제 = PPC가 주도권)
 
 from .command import Command, valid
-from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, RETURN_GAP, RETURN_FRAMES, EPS,
+from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, RETURN_GAP, RETURN_FRAMES,
                      RETURN_Y, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, GUARD_SIDE_D, HANDOFF_X)
 from .tracker import WorkerTracker
 
 
 # 끼어들기 상태 머신
-#   IDLE ──작업자-차선 ≤ 15cm (카메라)──▶ CUTIN(과속, 목표 = 작업자 왼쪽 옆 지점, 대각선)
+#   IDLE ──작업자-차선 ≤ 20cm (카메라)──▶ CUTIN(과속, 목표 = 작업자 왼쪽 옆 지점, 대각선)
 #   CUTIN: 작업자가 위험구역 밖이면 기다림(넘겨받기보다 먼저). 바로 앞(x ≤ 0.5)·위험구역 안에서 카메라에서 사라지면 마지막 목표 y로 천천히 전진
 #   CUTIN ──오른쪽 초음파 ≤ 0.30 + 마지막 작업자 x ≤ 0.5·위험구역 안──▶ GUARD
 #   GUARD: 초음파 잡힘 → 옆 간격 유지하며 평소 속도 / 끊김 + 카메라 → 다시 접근 / 둘 다 없음 → 정지
-#   CUTIN·GUARD ──작업자가 로봇 오른쪽으로 15cm 초과, 3프레임 연속──▶ RETURN
+#   CUTIN·GUARD ──작업자가 로봇 오른쪽으로 20cm 초과, 3프레임 연속──▶ RETURN
 #                 (GUARD: 초음파 0.30 이내면 초음파 거리, 아니면 카메라 / CUTIN: 카메라)
 #                 (카메라가 작업자를 위험구역 안으로 보면 복귀 안 함)
 #   CUTIN·GUARD 중 카메라·초음파 모두 놓침 30프레임 연속 → RETURN (RETURN 중 놓침은 복귀 계속)
-#   RETURN: 로봇이 스스로 차선에서 멀어짐(목표 y = -0.18)
+#   RETURN: 로봇이 스스로 차선에서 멀어짐(목표 y = -0.23)
 #   RETURN ──작업자가 다시 위험구역──▶ CUTIN (복귀 완료보다 먼저 검사)
-#   RETURN ──로봇-차선 ≥ 15cm──▶ IDLE (해제 → PPC가 주도권)
+#   RETURN ──로봇-차선 ≥ 20cm──▶ IDLE (해제 → PPC가 주도권)
 #   차선 유실 → 정지(state 유지, 카운트·마지막 작업자 초기화), 3프레임 연속 인식 후 재판단 — 모든 상태보다 우선
 #   작업자 추적: 끼어들기 시작 때 카메라 값으로 칼만 필터 시작·id 고정 → 카메라(x·y)·방호 중 초음파(y) 갱신,
 #               고정 id 아니거나(id 없음 포함) 예측과 너무 다른 측정은 걸러냄. 복귀·해제 때 지움(차선 유실 땐 유지).
@@ -49,7 +49,7 @@ class CutIn:
         self._lost = 0            # 작업자 연속 놓침 프레임 수
         self._last_wx = None      # 카메라에 작업자가 보인 마지막 프레임의 작업자 x
         self._last_ty = None      # 그때의 목표 y (작업자 y + SIDE_OFFSET)
-        self._last_danger = False # 그때 작업자가 위험구역(차선 15cm 이내) 안이었는지
+        self._last_danger = False # 그때 작업자가 위험구역(차선 20cm 이내) 안이었는지
         self._trk = WorkerTracker()  # 작업자 추적 (id 고정·칼만·걸러내기)
 
     @property
@@ -76,7 +76,7 @@ class CutIn:
         self._forget()
         return None
 
-    def _start_return(self, robot_d):   # 복귀 시작. 이미 차선에서 15cm 이상이면 바로 해제
+    def _start_return(self, robot_d):   # 복귀 시작. 이미 차선에서 20cm 이상이면 바로 해제
         if robot_d >= LANE_MARGIN:
             return self._release()
         self.state = "RETURN"
@@ -125,14 +125,14 @@ class CutIn:
 
         self._trk.update(cam, beside and self.state == "GUARD", robot_d, worker_x, worker_y, side_d, worker_id)
 
-        # 복귀 조건: 작업자가 로봇 오른쪽으로 15cm 초과 (방호 중 초음파가 있으면 초음파가 먼저)
+        # 복귀 조건: 작업자가 로봇 오른쪽으로 20cm 초과 (방호 중 초음파가 있으면 초음파가 먼저)
         # 초음파는 감지 거리(0.30) 안의 값만 씀 — 그보다 멀면 작업자인지 몰라 놓침으로 처리
-        if cam and worker_d <= LANE_MARGIN + EPS:    # 카메라로 작업자가 아직 위험구역 → 복귀 안 함
+        if cam and worker_d <= LANE_MARGIN:          # 카메라로 작업자가 아직 위험구역 → 복귀 안 함
             far = False
         elif self.state == "GUARD" and beside:
-            far = side_d > RETURN_GAP + EPS
+            far = side_d > RETURN_GAP
         elif cam:
-            far = -robot_d - worker_y > RETURN_GAP + EPS   # 로봇 y - 작업자 y
+            far = -robot_d - worker_y > RETURN_GAP   # 로봇 y - 작업자 y
         else:
             far = False
         self._ret = self._ret + 1 if far else 0

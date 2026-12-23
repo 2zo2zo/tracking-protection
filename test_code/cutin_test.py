@@ -13,8 +13,8 @@
 #     --tracing  "모듈:함수" (frame → 사람 박스 리스트). 없으면 키트의 hailo_yolo로 "person"을 찾음
 #
 # 로봇 실행 전 준비
-#   - 카메라 보정은 필요 없음 (아래 CAM_ 값 사용, coordinate/calib.npz가 있으면 그 파일을 씀)
-#   - 카메라 방향은 camera1~3.png를 찍을 때(pan 0, tilt 21)와 같아야 함
+#   - 카메라 보정은 필요 없음 (아래 CAM_ 값 사용. calib.npz를 새로 만들었으면 USE_CALIB_NPZ = True)
+#   - 카메라 방향은 CAM_ 값을 맞춘 때(12.23 화면)와 같아야 함. 바꾸면 CAM_HORIZON을 다시 맞춤
 #   - 키트 설치가 끝난 로봇의 터미널에서 실행 (~/venv가 Raspbot_Lib, hailo_yolo를 찾아 줌)
 #   - 초음파가 로봇 오른쪽을 보고 있어야 함
 # 카메라 화면 (로봇): 진한 분홍 칠 = 빨간색으로 본 곳, 선 = 찾은 테이프와 가운데 선, 노란 박스 = 지금 보는 작업자, 초록 = 다른 사람
@@ -44,10 +44,12 @@ RED_H = 8            # 색상 0~8, 171~179를 빨간색으로 봄. 피부가 차
 RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 안 봄. 테이프를 못 찾으면 낮춤
 WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 봄. 바닥이 흰색이 아니면 False
 WHITE_S, WHITE_V = 100, 80   # 흰 바닥으로 보는 범위: 색 진하기 100 이하, 밝기 80 이상 (0~255). 그래도 못 찾으면 WHITE_S를 올리고 WHITE_V를 낮춤
-# 카메라 기본 보정값: camera1~3.png의 노란 테이프로 추정 (640x480). 옆 거리는 잘 맞고, 앞 거리는 대략값
+# 카메라 기본 보정값: 흰 판의 테두리와 이음새가 직선·직각이 되도록 맞춤 (640x480)
+USE_CALIB_NPZ = False   # True = 아래 CAM_ 값 대신 coordinate/calib.npz 사용. 지금 파일은 현재 카메라 자세와 안 맞아서 끔
 CAM_F = 600          # 초점 거리 [px]. 앞 거리가 실제보다 멀게 나오면 줄이고, 가깝게 나오면 키움
-CAM_H = 0.11         # 카메라 높이 [m]
-CAM_HORIZON = 235    # 지평선이 보이는 화면 세로 위치 [px]
+CAM_H = 0.125        # 카메라 높이 [m]. 두 테이프 바깥 폭이 실측 0.60 m로 나오게 맞춤
+CAM_HORIZON = 254    # 지평선이 보이는 화면 세로 위치 [px] (렌즈 왜곡을 편 화면 기준)
+CAM_K = -0.37        # 렌즈 왜곡. 화면에서 바닥의 직선이 활처럼 휘면 조정 (0 = 보정 안 함)
 LOW_PWM = 80         # 저속(NORMAL_SPEED)일 때 모터값 (0~255). 너무 느리거나 안 움직이면 올림. 과속은 같은 비율로 200
 
 
@@ -72,13 +74,21 @@ def red_mask(bgr):
 
 
 def default_calib(yaw_deg):
-    """calib.npz 없이 쓰는 변환 행렬 (화면 px → 바닥 m). yaw_deg = 카메라가 왼쪽으로 틀어져 달린 각도."""
+    """CAM_ 값으로 만드는 변환 행렬 (화면 px → 바닥 m). yaw_deg = 카메라가 왼쪽으로 틀어져 달린 각도."""
     import numpy as np
     p, a = math.atan((240 - CAM_HORIZON) / CAM_F), math.radians(yaw_deg)
     ray = np.array([[1 / CAM_F, 0, -320 / CAM_F], [0, 1 / CAM_F, -240 / CAM_F], [0, 0, 1]])
     floor = np.array([[CAM_H, 0, 0], [0, -CAM_H * math.sin(p), CAM_H * math.cos(p)], [0, math.cos(p), math.sin(p)]])
     turn = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
     return turn @ floor @ ray
+
+
+def undistort_maps():
+    """렌즈 왜곡을 펴는 표 (cv2.remap용)."""
+    import cv2
+    import numpy as np
+    K = np.array([[CAM_F, 0, 320], [0, CAM_F, 240], [0, 0, 1]], float)
+    return cv2.initUndistortRectifyMap(K, np.array([CAM_K, 0, 0, 0], float), None, K, (640, 480), cv2.CV_16SC2)
 
 
 class Robot:
@@ -103,6 +113,9 @@ class Robot:
             self.detect = lambda f: [(*box, score) for label, score, box in yolo.detect(f) if label == "person"]
         self.coord = coord
         self.lane_y = coord.LANE_WIDTH / 2                # 왼쪽 테이프 y (가운데가 0)
+        print(f"coordinate.py: {coord.__file__} (테이프 폭 {coord.TAPE_WIDTH * 100:.1f}cm, 차선 폭 {coord.LANE_WIDTH * 100:.0f}cm)")
+        if coord.TAPE_WIDTH > 0.015:
+            print("★ 예전 coordinate.py임: 1cm 테이프를 못 찾음 → 테이프 폭 1.0cm인 새 파일로 바꿔야 함")
         coord.tape_mask_hsv = red_mask                    # 이 테스트에서만 차선 색을 빨간색으로
         coord.TAPE_COLOR["near_board"] = WHITE_FLOOR
         coord.BOARD_COLOR.update(s_max=WHITE_S, v_min=WHITE_V)      # 어둡거나 색이 낀 흰 바닥도 인정
@@ -110,11 +123,14 @@ class Robot:
         if not self.window:
             print("연결된 모니터(데스크톱)가 없음 → 카메라 화면 없이 실행")
         self.t0 = time.monotonic()
-        if Path(CALIB_FILE).exists():
+        self.maps = None                                  # calib.npz를 쓸 때는 화면을 펴지 않음
+        if USE_CALIB_NPZ and Path(CALIB_FILE).exists():
+            print("calib.npz 사용 → 이 파일의 CAM_ 값은 안 씀")
             self.proc = CoordinateProcessor()
         else:
-            print("calib.npz 없음 → 기본 보정값 사용 (앞 거리는 대략값)")
+            print("이 파일의 CAM_ 보정값 사용")
             self.proc = CoordinateProcessor(H=default_calib(CAMERA["mount_yaw_deg"]), img_size=(640, 480))
+            self.maps = undistort_maps()
         self.cam = Camera(source, *self.proc.img_size)
         if self.cam.cap is not None:
             self.cam.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 밀린 옛날 프레임을 쓰지 않게
@@ -128,6 +144,8 @@ class Robot:
             return None
         if frame.shape[1::-1] != self.proc.img_size:      # 박스와 화면을 같은 크기로
             frame = cv2.resize(frame, self.proc.img_size)
+        if self.maps is not None:                         # 렌즈 왜곡 펴기 (사람 찾기와 차선 찾기 모두 편 화면을 씀)
+            frame = cv2.remap(frame, *self.maps, cv2.INTER_LINEAR)
         t = time.monotonic() - self.t0
         self.frame, self.boxes = frame, self.detect(frame)
         self.res = res = self.proc.process(frame, self.boxes, t)

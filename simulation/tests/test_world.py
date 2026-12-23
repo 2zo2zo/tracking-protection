@@ -77,10 +77,10 @@ def test_ultrasonic(world):
     assert u["front"] == near(0.10) and u["right"] == near(0.08)
 
 
-@pytest.mark.parametrize("camera, sign, low, high", [("front", 1, 8.35 - 28.05, 8.35 + 28.05), ("rear", -1, -33, 33)])
-def test_fov_edges(world, camera, sign, low, high):
-    """전방은 왼쪽으로 8.35도 틀어져 달려 있어 왼쪽이 더 넓게 보인다."""
-    for deg, seen in ((high - 1, True), (high + 1, False), (low + 1, True), (low - 1, False)):
+@pytest.mark.parametrize("camera, sign, low, high, gap", [("front", 1, 10.35 - 30.55, 10.35 + 30.55, 2), ("rear", -1, -33, 33, 1)])
+def test_fov_edges(world, camera, sign, low, high, gap):
+    """전방은 왼쪽으로 10.35도 틀어져 달려 있어 왼쪽이 더 넓게 보인다."""
+    for deg, seen in ((high - gap, True), (high + gap, False), (low + gap, True), (low - gap, False)):
         a = math.radians(deg)
         p = world.to_track(sign * (0.10437 + 0.5 * math.cos(a)), 0.5 * math.sin(a))
         world.workers = [Worker(*p)]

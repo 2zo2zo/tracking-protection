@@ -4,6 +4,11 @@ import random
 from sim.world import Vehicle
 
 
+def kmh(cfg, speed):
+    """모형의 속도(m/s)를 실제 도로 크기로 환산한 글. 화면에 나오는 차속은 모두 이것을 쓴다."""
+    return f"{speed * cfg['SCALE'] * 3.6:.1f} km/h"
+
+
 class Traffic:
     def __init__(self, world):
         self.world, self.c = world, world.cfg["SIM"]["VEHICLE"]

@@ -57,7 +57,10 @@ def make_line_state(valid, camera, offset, angle, t=None):
 
 def make_worker(id, x, y, vx, vy, dist_to_line, zone, visible, move=None, enter_prob=None,
                 move_probs=None):
-    """workers의 workers 항목. 위치·속도는 로봇 좌표.
+    """workers의 workers 항목. 축은 로봇 좌표와 같다 (앞 +, 왼쪽 +).
+
+    x의 원점은 로봇 중심이 아니라 전방 카메라 렌즈를 바닥에 투영한 점이다 (설계서와 다름).
+    로봇 중심 기준 x = x + FRONT_CAM_X. y의 원점은 로봇 중심선 그대로다.
 
     설계서에 없는 선택 키 (주지 않으면 메시지에 넣지 않는다):
     move = 움직이는 방향(MOVES), enter_prob = 곧 라인의 차단 구간 안에 있을 가능성 0~1,

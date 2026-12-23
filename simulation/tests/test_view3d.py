@@ -12,7 +12,7 @@ from sim.core import Sim
 from sim.teleop import screen_to_robot
 from sim.calib import homography
 from sim.world import Vehicle
-from sim.view3d import GREEN, ORANGE, PHOTOS, VIEWS, View3D, led_name
+from sim.view3d import GREEN, ORANGE, PHOTOS, SIDE, VIEWS, View3D, led_name
 
 
 @pytest.fixture(scope="module")
@@ -150,7 +150,8 @@ def test_robot_camera_view_matches_detections_fov(view, name, sign):
     w = view.sim.world
     cam = view.pips[name].getCamera()
     cam_x, _, half = w.cameras[name]
-    for off, seen in ((-0.02, True), (0.02, False)):
+    gap = 0.04 if name == "front" else 0.02     # 전방은 옆으로도 기울어 높이에 따라 끝이 조금 다르다
+    for off, seen in ((-gap, True), (gap, False)):
         for side in (1, -1):
             a = half + off
             turn = w.home_pan if name == "front" else 0.0       # 틀어져 달린 각도
@@ -234,9 +235,9 @@ def test_worker_height_is_real_height_over_scale(view):
 
 
 def test_front_camera_position(view):
-    """렌즈가 로봇 맨 앞(도면), 바닥에서 약 11 cm(실물), 폭 중앙."""
+    """렌즈가 로봇 맨 앞(도면), 폭 중앙. 높이는 보정값에 맞춘 근사값."""
     cam = view.pips["front"].getCamera()
-    assert tuple(cam.getPos(view.robot)) == pytest.approx((0.20874 / 2, 0, 0.11), abs=1e-4)
+    assert tuple(cam.getPos(view.robot)) == pytest.approx((0.20874 / 2, 0, view.cfg["FRONT_CAM_Z"]), abs=1e-4)
 
 
 def test_boards(view):
@@ -275,14 +276,14 @@ def test_vehicle_button_key_and_drag(view):
     send("wheel_up")
     view.draw()
     assert v.speed == pytest.approx(0.35) and cars[1].speed == other and view.dist == dist      # 잡은 차만 빨라진다
-    assert view.cars[0][1].node().getText().startswith("차속 0.35")
+    assert view.cars[0][1].node().getText().startswith("차속 7.5 km/h")
     v.speed = 0.31
     assert (v.x, v.y) == (pytest.approx(1.1, abs=1e-3), pytest.approx(0.25, abs=1e-3))
     view._release()
     assert not v.held and len(cars) == 2 and view.button["차량 출발"]["text"] == "차량 출발"
     view.draw()
     shown = [label.node().getText() for car, label in view.cars if not car.isHidden()]
-    assert shown == ["0.31 m/s", "0.20 m/s 앞차 따라감"]
+    assert shown == ["6.6 km/h", "4.3 km/h 앞차 따라감"]
     label, mask = view.cars[0][1], view.pips["rear"].getCamera().node().getCameraMask()
     assert (label.node().getDrawControlMask() & mask) == mask and (label.node().getDrawShowMask() & mask).isZero()
     send("b")
@@ -299,6 +300,35 @@ def test_vehicle_button_key_and_drag(view):
     assert all(car.isHidden() for car, _ in view.cars)
 
 
+def test_track_legend_stays_in_main_view(view):
+    """추적 안내 글이 오른쪽 로봇 카메라 화면을 덮지 않는다."""
+    width = view.base.getAspectRatio() * 2
+    assert 0.04 + view.track_info[1].textNode.getWidth() * 0.036 < width * (1 - SIDE)
+
+
+def test_risk_text_shows_real_road_speed(view):
+    """접근 속도를 실제 도로로 환산해 보인다. 없거나 0으로 나눌 때는 뺀다. 글은 창을 넘지 않는다."""
+    sim, saved = view.sim, view.sim.risk
+    sim.traffic.add()
+    car = sim.world.vehicles[-1]
+    car.x, car.now = 0.5, 0.30
+
+    def text(level, ttc, distance):
+        sim.risk = time.monotonic(), messages.make_vehicle_risk(level, ttc, distance, 1)
+        return sim.risk_text()
+    try:
+        assert text(2, 1.6, 0.48).startswith("차량 경고 2단계  TTC 1.6초  6.4 km/h  (실제 ")
+        assert "km/h" not in text(0, None, None) + text(3, 0.0, 0.0) + text(3, 1.0, 0.0)
+        assert "21.4 km/h" in text(3, 0.5, 0.5)
+        view.draw()
+        node = view.info[6]
+        assert "\n(실제 " in node.getText()
+        assert node.getPos()[0] + node.textNode.getWidth() * node.getScale()[0] < view.base.getAspectRatio()
+    finally:
+        sim.risk = saved
+        sim.world.vehicles.remove(car)
+
+
 def test_speed_buttons_and_keys(view):
     traffic, send = view.sim.traffic, view.base.messenger.send
     view.draw()
@@ -306,7 +336,7 @@ def test_speed_buttons_and_keys(view):
     send("]")           # 무작위 범위의 가운데에서 시작한다
     view.button["차속 +"].commandFunc(None)
     view.draw()
-    assert traffic.speed == pytest.approx(0.35) and view.speed_text.getText() == "차속 0.35 m/s"
+    assert traffic.speed == pytest.approx(0.35) and view.speed_text.getText() == "차속 7.5 km/h"
     send("[")
     view.button["차속 -"].commandFunc(None)
     assert traffic.speed == pytest.approx(0.25)
@@ -362,7 +392,7 @@ def test_shows_mode_target_and_goal(view):
         sim._remember("workers", messages.make_workers([messages.make_worker(3, 0.4, -0.2, 0, 0, 0.3, "observe", True)], None))
         view.draw()
         assert view.info[4].getText() == "대상 3번 nearest"
-        for node, p in ((view.goal_mark, (0.1, -0.05)), (view.target_mark, (0.4, -0.2))):
+        for node, p in ((view.goal_mark, (0.1, -0.05)), (view.target_mark, (0.4 + sim.cfg["FRONT_CAM_X"], -0.2))):      # 작업자의 x는 렌즈 아래에서 잰다
             assert not node.isHidden() and (node.getX(), node.getY()) == pytest.approx(sim.world.to_track(*p), abs=1e-5)
         sim.auto = True             # behavior_manager도 켠 경우
         sim._remember("state", messages.make_state("follow_nearest", "forward", 3))
@@ -447,7 +477,7 @@ def test_track_labels(view):
                                       "6번\nx -0.50  y -0.40\n라인 0.52m"]       # 새 키를 안 보내는 추적기
         assert view.track_info[0].getText() == "추적 3명 (예측 1명)  대상 3번"
         (root, spot, edge, _, _), lost, _ = view.track_nodes[:3]
-        assert (root.getX(), root.getY()) == pytest.approx((w.x - 0.1 + 0.4, w.y - 0.2), abs=1e-5)
+        assert (root.getX(), root.getY()) == pytest.approx((w.x - 0.1 + sim.cfg["FRONT_CAM_X"] + 0.4, w.y - 0.2), abs=1e-5)
         assert not edge.isHidden() and lost[2].isHidden()
         assert spot.getColor()[3] > 0.8 and lost[1].getColor()[3] < 0.5
         view.base.messenger.send("t")
@@ -550,14 +580,14 @@ def test_camera_model_follows_lens(view, aim):
 
 def test_turn_camera_with_keys_and_mouse(view, aim):
     w, send = view.sim.world, view.base.messenger.send
-    home = view.cfg["FRONT_CAM_YAW_DEG"], view.cfg["FRONT_CAM_PITCH_DEG"]
+    home, wide = (view.cfg["FRONT_CAM_YAW_DEG"], view.cfg["FRONT_CAM_PITCH_DEG"]), view.cfg["FRONT_FOV_DEG"]
     send("a")
     send("a-repeat")
     send("s")
     w.move_camera(10)
     view.draw()
     assert (math.degrees(w.pan), math.degrees(w.tilt)) == pytest.approx((home[0] + 10, home[1] - 5))
-    assert "좌우 +18°  위아래 -5°" in view.aim_text.getText()
+    assert f"좌우 {round(home[0] + 10):+d}°  위아래 {round(home[1] - 5):+d}°" in view.aim_text.getText()
     send("c")
     w.move_camera(10)
     assert not w.camera_turned
@@ -567,6 +597,6 @@ def test_turn_camera_with_keys_and_mouse(view, aim):
     view.aim = spot
     view.drag_camera((0.75, 0.4))       # 오른쪽 아래로 끌면 오른쪽 아래를 본다
     w.move_camera(10)
-    assert (math.degrees(w.pan), math.degrees(w.tilt)) == pytest.approx((home[0] - 56.1 / 4, home[1] - 56.1 * 0.75 / 10))
+    assert (math.degrees(w.pan), math.degrees(w.tilt)) == pytest.approx((home[0] - wide / 4, home[1] - wide * 0.75 / 10))
     view._release()
     assert view.aim is None

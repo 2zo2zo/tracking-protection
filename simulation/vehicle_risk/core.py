@@ -18,7 +18,7 @@ class VehicleTrack:
     last_seen: float
     last_expected: float    # 마지막으로 탐지됐거나 화각 밖에 있던 시각
     history: deque = field(default_factory=deque)       # 최근 (t, 로봇 뒤 끝까지 거리)
-    behind: bool = False    # 더 가까운 차의 잘린 박스와 함께 본 적이 있는지. 그 차에 가려져 y가 라인 쪽으로 치우친다
+    by_tail: bool = False   # 앞차와 한 박스로 묶여 꼬리로 위치를 재는 차인지
 
 
 class VehicleRiskCore:
@@ -31,6 +31,7 @@ class VehicleRiskCore:
         self.cam_x = cfg["REAR_CAM_X"]
         self.cam_tan = math.tan(math.radians(cfg["REAR_FOV_DEG"] / 2))
         self.last_column = cfg["CAMERA"]["WIDTH"] - 1
+        self.center_column = cfg["CAMERA"]["WIDTH"] / 2
         self.line = None            # 마지막으로 본 라인의 (offset, angle)
         self.rear_t = -math.inf     # 마지막 후방 촬영 시각
         self.tracks = []
@@ -51,7 +52,8 @@ class VehicleRiskCore:
         if self.line is None:
             return
         cars = self._one_per_car([obj for obj in msg["objects"] if self._accept(obj)])
-        self._match([(*obj["ground"], self._cut(obj)) for obj in cars], msg["t"])
+        left = min((obj["bbox"][0] for obj in cars), default=None)
+        self._match([p for obj in cars for p in self._points(obj, obj["bbox"][0] == left, msg["t"])], msg["t"])
 
     # ---------- 출력 ----------
     def update(self, t):
@@ -86,6 +88,36 @@ class VehicleRiskCore:
     def _cut(self, obj):
         """박스가 화면 옆에서 잘렸는지. 차 앞면이 화면 밖이면 박스가 옆면을 가리켜 실제보다 멀게 나온다."""
         return obj["bbox"][0] <= 0 or obj["bbox"][2] >= self.last_column
+
+    def _points(self, obj, last, t):
+        """박스 하나가 가리키는 차들의 [(x, y, 잘렸는지, 꼬리로 쟀는지)]. last = 가장 왼쪽, 곧 줄의 맨 뒤 박스인지.
+
+        YOLO는 이어서 오는 차들을 한 박스로 묶기도 한다. 아랫변은 맨 앞 차를, 왼쪽 끝은 맨 뒤 차의 꼬리를 가리킨다.
+        뒤차를 일부만 담은 박스의 꼬리는 앞차와 겹치는 곳을 가리키므로, 앞차보다 차 길이 이상 뒤일 때만 쓴다.
+        앞차가 지나간 뒤에도 꼬리로 잡은 차는 꼬리로 계속 잰다. 앞면이 화면을 벗어나도 잴 수 있다.
+        """
+        front, x = (*obj["ground"], self._cut(obj), False), self._x_from_tail(obj)
+        if x is None:
+            return [front]
+        rear = x, self._line_y_at(x) + self.lane_width / 2, False, True
+        ahead = [self._x_at(track, t) for track in self.tracks if not track.by_tail]
+        if max([front[0], *ahead]) - x >= self.p["CAR_LENGTH"]:
+            return [front, rear]
+        tails = [self._x_at(track, t) for track in self.tracks if track.by_tail]
+        alone = front[0] - x <= self.p["MATCH_DIST"]        # 박스에 한 대만 있다
+        # 앞면이 화면을 벗어난 맨 뒤 차는 아랫변으로 잴 수 없으므로, 예측이 어긋났어도 꼬리를 믿는다
+        known = (any(abs(a - x) <= self.p["MATCH_DIST"] for a in tails)
+                 or tails and last and alone and self._out_of_view(x, rear[1]))
+        if not known or any(a - x > self.p["MATCH_DIST"] for a in ahead):
+            return [front]
+        return [rear] if alone else [front, rear]
+
+    def _x_from_tail(self, obj):
+        """박스 왼쪽 끝을 1차로 가운데로 오는 차의 꼬리로 보고, 차 길이를 더해 구한 앞면의 x."""
+        slope = (obj["bbox"][0] - self.center_column) / self.center_column * self.cam_tan   # 왼쪽 끝 방향의 y / 거리
+        slope -= math.tan(self.line[1])
+        side = self._line_y_at(self.cam_x) + (self.lane_width - self.p["CAR_WIDTH"]) / 2    # 카메라 옆에서 차 옆면의 y
+        return self.cam_x - side / slope + self.p["CAR_LENGTH"] if slope > 0 else None
 
     @staticmethod
     def _one_per_car(objects):
@@ -131,18 +163,14 @@ class VehicleRiskCore:
 
     # ---------- 추적 목록 ----------
     def _match(self, points, t):
-        """points = [(x, y, 잘렸는지)]. MATCH_DIST 안에서 가까운 순서로 이어 붙이고, 짝이 없으면 새 track_id를 준다.
+        """points = [(x, y, 잘렸는지, 꼬리로 쟀는지)]. MATCH_DIST 안에서 가까운 순서로 이어 붙이고, 짝이 없으면 새 track_id를 준다.
 
         앞면이 화각을 벗어났을 차량의 박스가 예상보다 멀리 나오면 옆면을 본 것이므로, 위치를 쓰지 않고 예측을 이어 간다.
         짝이 없는 잘린 박스도 그런 차량의 옆면이면 새 차량으로 세지 않는다.
-        앞차에 가려진 차량도 예측을 이어 간다. 다만 예측이 틀릴 수 있어, 다시 보이는 박스를 새 차량으로 세는 것은 막지 않는다.
         """
         near = []
         for i, track in enumerate(self.tracks):
-            if self._is_hidden(track, points, t):
-                track.behind, track.last_expected = True, t
-                continue
-            for j, (x, y, cut) in enumerate(points):
+            for j, (x, y, cut, tail) in enumerate(points):
                 d = math.hypot(self._x_at(track, t) - x, 0.0 if cut else track.y - y)
                 if d <= self.p["MATCH_DIST"]:
                     near.append((d, i, j))
@@ -151,17 +179,19 @@ class VehicleRiskCore:
             if i not in used_i and j not in used_j:
                 used_i.add(i)
                 used_j.add(j)
-                x, y, cut = points[j]
-                if self._is_side_of(self.tracks[i], x, t):
+                x, y, cut, tail = points[j]
+                self.tracks[i].by_tail |= tail
+                if not tail and self._is_side_of(self.tracks[i], x, t):
                     self.tracks[i].last_expected = t
                 else:
-                    self.tracks[i].behind |= not cut and any(c and px > x for px, _, c in points)
                     self._see(self.tracks[i], (x, self.tracks[i].y if cut else y), t)
-        for j, (x, y, cut) in enumerate(points):
-            if j not in used_j and not (cut and any(not track.behind and self._is_side_of(track, x, t)
+        for i, track in enumerate(self.tracks):     # 한 박스로 묶인 뒤차를 못 재는 동안은 앞차가 보이면 예측을 이어 간다
+            if track.by_tail and i not in used_i and any(x > self._x_at(track, t) for x, _, _, _ in points):
+                track.last_expected = t
+        for j, (x, y, cut, tail) in enumerate(points):
+            if j not in used_j and not (cut and any(track.by_tail or self._is_side_of(track, x, t)
                                                     for track in self.tracks)):
-                track = VehicleTrack(self.next_id, x, y, t, t, deque(maxlen=self.p["AVG_FRAMES"]),
-                                     behind=cut and any(track.behind for track in self.tracks))
+                track = VehicleTrack(self.next_id, x, y, t, t, deque(maxlen=self.p["AVG_FRAMES"]), by_tail=tail)
                 self._see(track, (x, y), t)
                 self.tracks.append(track)
                 self.next_id += 1
@@ -169,20 +199,7 @@ class VehicleRiskCore:
     def _is_side_of(self, track, x, t):
         """박스의 위치 x가, 앞면 가운데가 화각을 벗어난 차량의 옆면을 가리킨 것인지."""
         front = self._x_at(track, t)
-        return self._speed(track) > 0 and x < front and self._out_of_view(front, self._y_of(track))
-
-    def _is_hidden(self, track, points, t):
-        """앞차에 가려졌는지: 예상 위치에는 박스가 없고, 그보다 가까이에 옆이 잘린 박스가 있다.
-
-        YOLO는 옆을 지나는 앞차와 바로 뒤차를 한 박스로 묶기도 한다. 그 박스의 위치는 앞차의 옆면이다.
-        """
-        front = self._x_at(track, t)
-        return (self._speed(track) > 0 and any(cut and x > front for x, _, cut in points)
-                and all(abs(x - front) > self.p["MATCH_DIST"] for x, _, _ in points))
-
-    def _y_of(self, track):
-        """화각 판단에 쓸 y. 앞차에 가려졌던 차량은 1차로 가운데보다 라인에 가깝게 보지 않는다."""
-        return max(track.y, self._line_y_at(track.x) + self.lane_width / 2) if track.behind else track.y
+        return self._speed(track) > 0 and x < front and self._out_of_view(front, track.y)
 
     def _out_of_view(self, x, y, margin=0.0):
         """로봇 좌표 (x, y)가 후방 화각 밖인지. margin만큼 화각을 좁게 본다."""
@@ -198,7 +215,7 @@ class VehicleRiskCore:
         keep = []
         for track in self.tracks:
             x = self._x_at(track, t)
-            if self._out_of_view(x, self._y_of(track), self.p["MATCH_DIST"]):     # 예측 오차만큼 좁게
+            if self._out_of_view(x, track.y, self.p["MATCH_DIST"]):     # 예측 오차만큼 좁게
                 track.last_expected = max(track.last_expected, t)
             if (x < 0 and t - track.last_seen <= self.p["PREDICT_MAX"]
                     and t - track.last_expected <= self.p["LOST_MAX"]):

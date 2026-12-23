@@ -51,6 +51,7 @@ CAM_H = 0.125        # 카메라 높이 [m]. 두 테이프 바깥 폭이 실측 
 CAM_HORIZON = 254    # 지평선이 보이는 화면 세로 위치 [px] (렌즈 왜곡을 편 화면 기준)
 CAM_K = -0.37        # 렌즈 왜곡. 화면에서 바닥의 직선이 활처럼 휘면 조정 (0 = 보정 안 함)
 LOW_PWM = 80         # 저속(NORMAL_SPEED)일 때 모터값 (0~255). 너무 느리거나 안 움직이면 올림. 과속은 같은 비율로 200
+SIDE_PWM = 100       # 옆으로 갈 때 모터값. 옆걸음은 힘이 더 듦. 너무 빠르면 내리고, 옆으로 안 움직이면 올림
 
 
 def wheel_speeds(tx, dy, speed, psi):
@@ -213,7 +214,9 @@ class Robot:
             return ""
 
     def wheels(self, speeds):
-        pwm = [v / NORMAL_SPEED * LOW_PWM for v in speeds]
+        fl, rl, fr, rr = speeds
+        sideways = abs(-fl + rl + fr - rr) > abs(fl + rl + fr + rr)
+        pwm = [v / NORMAL_SPEED * (SIDE_PWM if sideways else LOW_PWM) for v in speeds]
         k = min(1.0, 255 / max(1.0, *map(abs, pwm)))      # 255를 넘으면 네 바퀴를 같은 비율로 줄임 (방향 유지)
         self.pwm = round(max(map(abs, pwm)) * k)          # 화면 표시용
         for m, v in enumerate(pwm):

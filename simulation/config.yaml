@@ -176,6 +176,10 @@ PI:
 # ---------- 시뮬레이터 ----------
 SIM:
   VIEW: 3d              # 3d | 2d
+  LINE_COLOR: red       # 켤 때의 라인 색: red(설계서) | yellow(팀의 coordinate.py). 화면에서 L 키로 바꾼다
+  LINE_COLORS:          # 0~1의 빨강, 초록, 파랑
+    red: [0.85, 0.08, 0.08]
+    yellow: [0.90, 0.72, 0.08]
   KEYBOARD: true        # 3D 창에서 방향키로 cmd 전송. behavior_manager를 켤 때는 false
   LOOP_HZ: 30           # 로봇 이동 계산과 화면 갱신
   DETECTIONS_HZ: 15     # 카메라당 (설계서 15~30). PI.DETECTOR_FPS를 넘지 못한다
@@ -225,6 +229,10 @@ SIM:
     PORT: 5560            # 로봇 코드와 시뮬레이터를 잇는 내부용 포트. 설계서의 채널과 관계없다
     MOTOR_MAX_SPEED: 0.6  # 가상 모터의 실제 성능. MOTOR와 다르게 하면 보정이 틀린 상황을 시험할 수 있다
     MOTOR_DEAD: 20
+    REAR_VIDEO: [2]       # cv2.VideoCapture에서 후방 카메라로 볼 번호 (test_gain.py --rear --source 2). 나머지는 전방
+    CALIB_FILES:          # 코드가 이 이름의 파일을 읽으면 가상 카메라의 보정값을 준다 (sim/calib.py)
+      calib.npz: front
+      calib_rear.npz: rear
     BUZZER_SOUND: true    # PC 스피커로 부저 소리 내기
   VIEW_3D:              # 화면 모양에만 쓰는 값. 센서 계산에는 영향 없음
     WINDOW_SCALE: 0.8     # 모니터에서 창이 차지하는 비율

@@ -86,9 +86,10 @@ class View:
         scr.fill(WHITE)
         x1, x2 = c["WORK_ZONE_X"]
         strips = line_strips(c)
+        line = [round(v * 255) for v in c["SIM"]["LINE_COLORS"][c["SIM"]["LINE_COLOR"]]]
         pygame.draw.rect(scr, ZONE_COLOR, self._rect(x1, strips[0][1], x2, strips[1][0]))
         for y1, y2 in strips:
-            pygame.draw.rect(scr, RED, self._rect(0, y1, c["TRACK_LENGTH"], y2))
+            pygame.draw.rect(scr, line, self._rect(0, y1, c["TRACK_LENGTH"], y2))
         self._text("1차로", 8, 12, GRAY)
         self._text("2차로 (파란 바탕 = 로봇 작업 구간)", 8, self.h - 34, GRAY)
 

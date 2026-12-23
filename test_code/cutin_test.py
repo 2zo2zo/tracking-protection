@@ -3,7 +3,7 @@
 # 카메라 화면에서 직접: YOLOv8로 사람을 찾아 따라가고, 빨간 테이프를 찾아 거리를 잼
 #
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프 (로봇·작업자는 그 오른쪽)
-# 동작: ① 카메라에서 가장 가까운 작업자를 저속으로 따라다님 (아무도 없으면 제자리에서 정지)
+# 동작: ① 카메라에서 가장 가까운 작업자를 저속으로 따라다님. 테이프가 안 보여도 따라감 (아무도 없으면 정지)
 #       ② 여러 명 중 차선 20cm 이내인 작업자가 있으면 그 사람에게 끼어듦 (여기부터 cutin.py가 주행 명령을 냄)
 #       ③ 막는 동안 그 작업자가 앞으로 가면 따라감
 #       ④ 작업자가 차선에서 멀어지면 제자리로 돌아가고 ①부터 다시
@@ -20,10 +20,13 @@
 #   - 카메라 방향은 camera1~3.png를 찍을 때(pan 0, tilt 21)와 같아야 함
 #   - 키트 설치가 끝난 로봇의 터미널에서 실행 (~/venv가 Raspbot_Lib, hailo_yolo를 찾아 줌)
 #   - 초음파가 로봇 오른쪽을 보고 있어야 함
+# 카메라 화면 (로봇): 분홍 = 빨간색으로 본 곳, 파란 선 = 찾은 테이프, 노란 박스 = 따라가거나 막는 작업자, 초록 = 다른 사람
+#   맨 윗줄에 하는 일이나 멈춘 이유가 나옴. 화면을 누르고 q = 종료
 # 주의: 처음엔 바퀴를 띄우고 확인. Ctrl+C를 누르면 정지.
 import argparse
 import importlib.util
 import math
+import os
 import signal
 import sys
 import time
@@ -51,6 +54,8 @@ LANE_W = 0.58        # 두 테이프 중심 사이 거리 [m] (바깥쪽 끝 사
 VIEW = (-0.60, 0.60, 0.35, 1.80)   # 테이프를 찾는 바닥 범위 [m]: 왼쪽, 오른쪽, 가까운 쪽, 먼 쪽
 PERSON_FAR = 2.5     # 이보다 먼 사람은 무시 [m]
 PERSON_SIDE = 0.25   # 두 테이프 밖으로 이보다 벗어난 사람은 무시 (구경하는 사람) [m]
+PERSON_W = 0.40      # 발이 안 보일 때 박스 폭으로 거리를 어림하는 데 쓰는 사람 폭 [m]
+NEAR_KEEP = 0.5      # 따라가던 사람을 YOLO가 놓쳐도 이 시간까지는 계속 따라감 [s]
 TRACK_DIST = 0.5     # 직전 위치에서 이 거리 이내면 같은 사람 [m]
 TRACK_KEEP = 1.5     # 안 보여도 이 시간까지는 위치를 예상하며 기억 [s]
 LOW_PWM = 80         # 저속(NORMAL_SPEED)일 때 모터값 (0~255). 너무 느리거나 안 움직이면 올림. 과속은 같은 비율로 200
@@ -97,6 +102,7 @@ class Lane:
         self.M = np.array([[1 / self.RES, 0, -left / self.RES], [0, -1 / self.RES, far / self.RES], [0, 0, 1]]) @ H
         self.k, self.c = 0.0, 0.05                        # 처음에 한 줄만 보이면 왼쪽 테이프로 보게 살짝 치우침
         self.tracking = False                             # 직전 프레임에 찾았는지
+        self.why = ""                                     # 못 찾은 이유 (화면 표시용)
 
     def find(self, frame):
         """찾으면 (k, c), 못 찾으면 None."""
@@ -104,12 +110,15 @@ class Lane:
         import numpy as np
         top = cv2.warpPerspective(frame, self.M, self.size)      # 위에서 내려다본 바닥
         mask = red_mask(top)
+        red = cv2.countNonZero(mask)
         if WHITE_FLOOR:                                   # 흰 판에서 4cm 안쪽만
             hsv = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)
             white = cv2.morphologyEx(cv2.inRange(hsv, (0, 0, 150), (179, 55, 255)), cv2.MORPH_OPEN, np.ones((5, 5)))
             mask &= cv2.dilate(white, np.ones((17, 17)))
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3)))
         row, col = np.nonzero(mask)
+        self.why = ("no red color" if red < 100 else "red is not next to white floor" if len(row) < 100
+                    else "red line too short")
         x, y = VIEW[0] + col * self.RES, VIEW[3] - row * self.RES
         # 1) 기울기·위치를 바꿔 가며 두 줄에 빨간 점이 가장 많이 겹치는 곳 (찾던 중이면 직전 위치 근처만)
         best = None
@@ -183,7 +192,12 @@ class Robot:
             self.detect = lambda f: [box for label, score, box in yolo.detect(f) if label == "person"]
         self.H = floor_matrix()
         self.lane, self.people = Lane(self.H), People()
+        self.near, self.near_i, self.near_t = None, None, 0.0      # 가장 가까운 사람 (앞, 왼쪽) [m], 박스 번호, 본 시간
+        self.pwm = 0
         self.t0 = time.monotonic()
+        self.window = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        if not self.window:
+            print("연결된 모니터(데스크톱)가 없음 → 카메라 화면 없이 실행")
         self.cam = cv2.VideoCapture(int(source) if source.isdigit() else source)
         self.cam.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         self.cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
@@ -192,8 +206,18 @@ class Robot:
             raise RuntimeError(f"카메라를 열 수 없음: {source}")
         self.bot = Raspbot()
 
+    def locate(self, box):
+        """박스 → 로봇에서 본 사람 위치 (앞, 왼쪽) [m]. 따라가기용이라 테이프가 필요 없음."""
+        x1, y1, x2, y2 = box[:4]
+        mid = (x1 + x2) / 2
+        if CAM_HORIZON + 5 < y2 < 477:                    # 발이 보임 → 바닥 위치
+            u, v, w = self.H @ (mid, y2, 1.0)
+            return v / w, -u / w
+        ahead = CAM_F * PERSON_W / max(1.0, x2 - x1)      # 발이 안 보임 → 박스 폭으로 어림
+        return ahead, ahead * math.tan(math.radians(CAM_YAW) - math.atan((mid - 320) / CAM_F))
+
     def read(self):
-        """(시간, 로봇 y, 로봇 각도, 사람들 {번호: (x, y)}). 영상이 끊기면 None."""
+        """(시간, 로봇 y, 로봇 각도, 사람들 {번호: (x, y)}). 가장 가까운 사람은 self.near. 영상이 끊기면 None."""
         import cv2
         ok, frame = self.cam.read()
         if not ok:
@@ -201,26 +225,73 @@ class Robot:
         t = time.monotonic() - self.t0
         if frame.shape[:2] != (480, 640):
             frame = cv2.resize(frame, (640, 480))
-        lane = self.lane.find(frame)
-        if lane is None:                                  # 테이프를 못 찾음 → 거리를 잴 수 없음
+        self.frame, self.boxes, self.notes = frame, [tuple(b) for b in self.detect(frame)], []
+        spots = [self.locate(b) for b in self.boxes]
+        self.near_i = min(range(len(spots)), key=lambda i: math.hypot(*spots[i]), default=None)
+        if spots:
+            self.near, self.near_t = spots[self.near_i], t
+        elif t - self.near_t > NEAR_KEEP:
+            self.near = None
+        self.found = lane = self.lane.find(frame)
+        if lane is None:                                  # 테이프를 못 찾음 → 차선까지 거리를 모름 (따라가기만 함)
             return t, None, 0.0, {}
         k, c = lane
         psi = math.atan(k)
         spots = []
-        for x1, y1, x2, y2, *_ in self.detect(frame):
+        for box in self.boxes:
+            x1, y1, x2, y2 = box[:4]
             if y2 >= 477 or y2 <= CAM_HORIZON + 5:        # 발이 화면 아래로 잘렸거나 바닥에 있지 않음
+                self.notes.append("feet not visible")
                 continue
             u, v, w = self.H @ ((x1 + x2) / 2, y2, 1.0)   # 발(박스 아래 가운데) → 바닥 위치
             right, ahead = u / w, v / w
             x = right * math.sin(psi) + ahead * math.cos(psi)
             y = -(right - k * ahead - c) * math.cos(psi)
-            if x <= PERSON_FAR and abs(y) <= LANE_W / 2 + PERSON_SIDE:
+            if x > PERSON_FAR:
+                self.notes.append("too far")
+            elif abs(y) > LANE_W / 2 + PERSON_SIDE:
+                self.notes.append("outside")
+            else:
+                self.notes.append((x, y))
                 spots.append((x, y))
         return t, c * math.cos(psi), psi, self.people.update(spots, t)
+
+    def show(self, text, worker):
+        """카메라 화면 띄우기. worker = 막는 중인 작업자 (x, y), None이면 따라가는 사람을 표시. q를 누르면 False."""
+        if not self.window:
+            return True
+        import cv2
+        import numpy as np
+        img = self.frame.copy()
+        img[red_mask(img) > 0] = (255, 0, 255)
+        if self.found:
+            k, c = self.found
+            for side in (-LANE_W / 2, LANE_W / 2):
+                ends = [np.linalg.inv(self.H) @ (k * y + c + side, y, 1.0) for y in VIEW[2:]]
+                a, b = [(int(e[0] / e[2]), int(e[1] / e[2])) for e in ends]
+                cv2.line(img, a, b, (255, 80, 0), 3)
+        ok = {i: n for i, n in enumerate(self.notes) if not isinstance(n, str)}      # 차선 거리를 잰 사람
+        now = self.near_i if worker is None else min(ok, key=lambda i: math.dist(ok[i], worker), default=None)
+        for i, (x1, y1, x2, y2, *_) in enumerate(self.boxes):
+            color = (0, 255, 255) if i == now else (0, 220, 0)
+            note = f"ahead {self.locate(self.boxes[i])[0] * 100:.0f}cm "
+            note += f"tape {(self.lane_y - ok[i][1]) * 100:.0f}cm" if i in ok else f"({(self.notes + ['no tape'] * 99)[i]})"
+            cv2.rectangle(img, (int(x1), int(y1)), (int(x2), int(y2)), color, 2)
+            cv2.putText(img, note, (max(0, int(x1)), max(60, int(y1) - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+        cv2.rectangle(img, (0, 0), (640, 30), (0, 0, 0), -1)
+        cv2.putText(img, text, (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        try:
+            cv2.imshow("cutin_test", img)
+            return cv2.waitKey(1) & 0xFF != ord("q")
+        except cv2.error:
+            print("화면 창을 띄울 수 없음 → 화면 없이 계속")
+            self.window = False
+            return True
 
     def wheels(self, speeds):
         pwm = [v / NORMAL_SPEED * LOW_PWM for v in speeds]
         k = min(1.0, 255 / max(1.0, *map(abs, pwm)))      # 255를 넘으면 네 바퀴를 같은 비율로 줄임 (방향 유지)
+        self.pwm = round(max(map(abs, pwm)) * k)          # 화면 표시용
         for m, v in enumerate(pwm):
             self.bot.Ctrl_Muto(m, int(v * k))
 
@@ -235,6 +306,7 @@ class Sim:
     """PC 가상 로봇: 작업자 2명. 2번은 더 가깝지만 안전, 1번이 차선으로 다가왔다가(2초~) 다시 멀어짐(9초~)."""
     DT = 1 / 15
     lane_y = 0.29                                         # 왼쪽 테이프 y
+    pwm = 0
 
     def __init__(self, walk, seconds=20):
         self.t, self.end, self.walk, self.seen = 0.0, seconds, walk, 0.0
@@ -253,6 +325,7 @@ class Sim:
             people[1] = dx, self.wy
         if self.other[0] - self.x > 0.35:
             people[2] = self.other[0] - self.x, self.other[1]
+        self.near = min(((x, y - self.y) for x, y in people.values()), key=lambda p: math.hypot(*p), default=None)
         return self.t, self.y, self.psi, people
 
     def side(self):
@@ -271,6 +344,9 @@ class Sim:
         self.wx += self.walk * self.DT
         self.t += self.DT
 
+    def show(self, text, worker):
+        return True
+
     def close(self):
         pass
 
@@ -282,21 +358,22 @@ def choose(people, lane_y, robot_y):
     return min(danger or ahead, key=ahead.get, default=None)
 
 
-def follow(worker, y, home_y, limit, side_d):
-    """따라다니기: 작업자 뒤에 맞춰 섬. 아무도 없으면 제자리(home_y)로. limit = 차선에 이보다 가까이 안 감. → (tx, ty, 속도)"""
-    wx, wy = worker or (0.0, home_y)
-    ty = min(wy, limit)
+def follow(near, y, limit, side_d):
+    """따라다니기: 가장 가까운 사람(앞, 왼쪽) 뒤에 맞춰 섬. limit = 차선 쪽으로 이 y를 안 넘음. → (tx, ty, 속도)"""
+    ahead, left = near
+    ty = min(y + left, limit)
     if ty < y and side_d is not None and side_d <= RETURN_GAP:      # 오른쪽 바로 옆에 사람 → 그쪽으로 안 감
         ty = y
-    tx = LOOKAHEAD if wx > FOLLOW_DIST else 0.0
-    if (worker and wx < TOO_CLOSE) or (tx == 0 and abs(ty - y) <= ARRIVE_TOL):
+    tx = LOOKAHEAD if ahead > FOLLOW_DIST else 0.0
+    if ahead < TOO_CLOSE or (tx == 0 and abs(ty - y) <= ARRIVE_TOL):
         return tx, ty, 0.0
     return tx, ty, NORMAL_SPEED
 
 
 def run(dev):
     """매 프레임: 측정 → cutin 판단 → 주행. 지나간 상태 목록을 돌려줌."""
-    home_y, states, shown, next_log, cut = None, [], None, 0.0, None
+    home_y, going_home, states, shown, next_log, cut = None, False, [], None, 0.0, None
+    limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
     try:
         cut = CutIn(dev.side)
         while (m := dev.read()) is not None:
@@ -308,25 +385,42 @@ def run(dev):
             wx, wy = workers.get(wid, (None, None))
             robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
             worker_d = None if wy is None else dev.lane_y - wy
+            was_active = cut.active
             cmd = cut.update(wx, wy, worker_d, y, t, wid if wx is not None else None)
 
-            if home_y is None:
-                home_y = y                                # 제자리 = 출발한 줄
-            if cmd is None:                               # cutin 꺼짐 → 가장 가까운 작업자 따라다니기
-                limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
-                tx, ty, speed = follow(workers.get(wid), y, home_y, limit, cut.side_d)
-            else:                                         # cutin 켜짐(또는 차선 유실 정지)
-                tx, ty, speed = cmd.target_x, cmd.target_y, cmd.speed
-                tx = LOOKAHEAD if tx is None else tx
+            tape = f"tape {robot_d * 100:.0f}cm" if y is not None else f"NO TAPE: {dev.lane.why}"
+            if cut.active:                                # 끼어들기: cutin 명령대로 (테이프가 안 보이면 정지)
+                tx, ty, speed = LOOKAHEAD if cmd.target_x is None else cmd.target_x, cmd.target_y, cmd.speed
+                doing = cut.state
+            elif dev.near is not None:                    # 가장 가까운 작업자 따라다니기 (테이프가 없어도)
+                going_home = False
+                if y is None:                             # 차선을 모름 → 로봇 기준으로 따라감
+                    tx, ty, speed = follow(dev.near, 0.0, math.inf, cut.side_d)
+                    y, psi = 0.0, 0.0
+                else:
+                    tx, ty, speed = follow(dev.near, y, limit, cut.side_d)
+                    home_y = min(y, limit)                # 제자리 = 끼어들기 직전에 따라가던 줄
+                doing = "FOLLOW"
+            else:                                         # 아무도 안 보임 → 정지 (끼어들기가 막 끝났으면 제자리까지는 감)
+                going_home = going_home or was_active
+                tx, ty, speed = 0.0, home_y, 0.0
+                if going_home and None not in (y, home_y) and abs(home_y - y) > ARRIVE_TOL and \
+                        not (home_y < y and cut.side_d is not None and cut.side_d <= RETURN_GAP):
+                    speed = NORMAL_SPEED
+                doing = "GO HOME" if speed else "NO PERSON"
             stop = speed == 0 or ty is None or y is None
             dev.wheels([0.0] * 4 if stop else wheel_speeds(tx, ty - y, speed, psi))
+            text = f"{doing} {'stop' if stop else f'motor {dev.pwm}'} | {tape}"
+            if not dev.show(text, (wx, wy) if cut.active and wx is not None else None):
+                break
 
             if not states or states[-1] != cut.state:
                 states.append(cut.state)
             if shown != cut.state or t >= next_log:       # 상태가 바뀔 때 + 0.5초마다
                 cm = lambda v: "  -- " if v is None else f"{v * 100:5.1f}"
-                print(f"{t:8.2f}s {cut.state:6} 작업자 {wid if wx is not None else "-":>2} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
-                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} cm | {'정지' if stop else f'{speed:.1f} m/s'}", flush=True)
+                who, near = "-" if wx is None else wid, dev.near and dev.near[0]
+                print(f"{t:8.2f}s {doing:9} 작업자 {who:>2} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} 작업자 앞 {cm(wx)} "
+                      f"가까운 사람 앞 {cm(near)} 초음파 {cm(cut.side_d)} cm | {'정지' if stop else f'{speed:.1f} m/s'}", flush=True)
                 shown, next_log = cut.state, t + 0.5
     finally:
         dev.close()                                       # 오류·Ctrl+C에도 반드시 정지

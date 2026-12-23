@@ -1,0 +1,158 @@
+"""시뮬레이터와 만들어진 로봇 프로그램을 한 번에 켜고, 시뮬레이터 창을 닫으면 모두 끈다.
+
+"시뮬레이터 실행.bat"   python tools/launch.py              LAUNCH.PROGRAMS 중 만들어진 것 + monitor
+"Pi 성능으로 실행.bat"  python tools/launch.py --pi         PI.PROGRAMS를 pi_run으로 Pi 5 성능에 맞춰 실행
+"내 코드 실행.bat"      python tools/launch.py --code 파일  그 파일을 가상 부품과 함께 실행
+
+아직 없는 프로그램이 할 일은 시뮬레이터가 대신한다.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from bus import Publisher  # noqa: E402
+from config import load_config  # noqa: E402
+from sim.board import ask, parts_env  # noqa: E402
+from sim.core import PROGRAMS  # noqa: E402
+from tools.pi_run import find_programs, mode_programs  # noqa: E402
+
+
+def busy_ports(cfg, programs):
+    """필요한 포트 중 이미 쓰는 것."""
+    busy = []
+    for program in programs:
+        try:
+            Publisher(cfg, program).close()
+        except RuntimeError:
+            busy.append(f"{program}({cfg['PORTS'][program]})")
+    return busy
+
+
+def start(args, pos=None, log=None):
+    env = parts_env(dict(os.environ, PYTHONIOENCODING="utf-8"))
+    if pos:
+        env["SDL_VIDEO_WINDOW_POS"] = f"{pos[0]},{pos[1]}"
+    if log is None:
+        return subprocess.Popen([sys.executable, *args], cwd=ROOT, env=env)
+    with open(log, "wb") as out:
+        return subprocess.Popen([sys.executable, "-u", *args], cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT)
+
+
+def role_of(path, cfg):
+    """실행할 파일이 맡는 역할: 설계서의 프로그램 이름, "parts"(부품을 직접 다룸), 또는 None(그 밖)."""
+    name = path.parent.name if path.name == "__main__.py" else path.stem
+    if name in cfg["PORTS"] or name == "alarm":
+        return name
+    source = path.read_text(encoding="utf-8", errors="replace")
+    return "parts" if "Raspbot_Lib" in source or "McLumk_Wheel_Sports" in source else None
+
+
+def opens_camera(path):
+    source = path.read_text(encoding="utf-8", errors="replace")
+    return "VideoCapture" in source or "picamera2" in source
+
+
+def wait_for_sim(sim, seconds=20):
+    end = time.monotonic() + seconds
+    while sim.poll() is None and time.monotonic() < end:
+        try:
+            return ask("hello")
+        except OSError:
+            pass
+    return False
+
+
+def main():
+    ap = argparse.ArgumentParser(description="한 번에 실행")
+    ap.add_argument("--pi", action="store_true", help="로봇 프로그램들을 Pi 5 성능으로 실행")
+    ap.add_argument("--code", type=Path, help="가상 부품과 함께 실행할 파이썬 파일")
+    args = ap.parse_args()
+    cfg = load_config()
+    outside = find_programs(cfg["PI"]["OUTSIDE"])[0] if args.pi else {}     # Pi 성능 제한 없이 켤 것
+    ready, _ = mode_programs(cfg, cfg["PI" if args.pi else "LAUNCH"]["PROGRAMS"])
+    programs, role = {**outside, **ready}, None
+    seeing = {"camera", "detector"}
+    if cfg["SIM"]["VIEW"] != "3d":      # 카메라 영상은 3D 화면에서만 나온다
+        programs = {n: a for n, a in programs.items() if n not in seeing}
+        outside = {}
+    if args.code:
+        args.code = args.code.resolve()
+        if not args.code.is_file() or args.code.suffix != ".py":
+            sys.exit(f"파이썬 파일이 아닙니다: {args.code}")
+        role = role_of(args.code, cfg)
+        if role == "parts":         # 부품을 직접 다루는 코드와 motor, alarm이 다투지 않게
+            programs = {}
+        elif role not in seeing and opens_camera(args.code):    # 카메라는 한 프로그램만 열 수 있다
+            programs = {n: a for n, a in programs.items() if n not in seeing}
+        programs.pop(role, None)
+    real = [*programs, *([role] if role and role != "parts" else [])]
+
+    # behavior_manager가 cmd를 보내면 키보드 조작은 끈다 (같은 포트)
+    auto = "behavior_manager" in real
+    flat = cfg["SIM"]["VIEW"] == "2d" and not auto
+    needed = {*PROGRAMS, *(p for p in real if p in cfg["PORTS"])}
+    if "alarm" in real:
+        needed.add("vehicle_risk")
+    if flat:
+        needed.add("behavior_manager")
+    busy = busy_ports(cfg, sorted(needed, key=cfg["PORTS"].get))
+    if busy:
+        sys.exit("이미 실행 중인 프로그램이 있습니다: " + ", ".join(busy)
+                 + "\n열려 있는 시뮬레이터나 키보드 창을 닫고 다시 실행하세요.")
+    time.sleep(0.3)     # 확인하느라 잠깐 연 포트가 완전히 닫힐 시간
+    logs, pos = ROOT / cfg["LOGGER"]["DIR"], cfg["LAUNCH"]
+    logs.mkdir(exist_ok=True)
+    windows, others, running, code = [], [], {}, None
+    problems = []
+    try:
+        sim_args = ["-m", "sim", "--real", ",".join(real)] if real else ["-m", "sim"]
+        if role == "parts":
+            sim_args.append("--parts-drive")
+        windows.append(start([*sim_args, *(["--no-keyboard"] if auto else [])], pos["SIM_POS"]))
+        if (real or role == "parts") and not wait_for_sim(windows[0]):
+            sys.exit("시뮬레이터가 켜지지 않았습니다. 위의 메시지를 확인하세요.")
+        if flat:
+            time.sleep(1.5)     # 키보드 창이 나중에 떠서 바로 입력을 받게
+            windows.append(start(["tools/keyboard_cmd.py"], pos["KEYBOARD_POS"]))
+        if args.pi:
+            others.append(start(["tools/pi_run.py"]))
+        for name, a in (outside if args.pi else programs).items():
+            running[name] = start(a, log=logs / f"run_{name}.txt")
+        if args.code:
+            what = {"parts": "부품을 직접 다루는 코드", None: "일반 코드"}.get(role, f"{role} 프로그램")
+            print(f"실행: {args.code.name} ({what})\n" + "-" * 50, flush=True)
+            code = start(["-u", "-m", "sim.run_code", str(args.code)])
+        elif not args.pi:
+            others.append(start(["tools/monitor.py"]))
+        while all(p.poll() is None for p in windows):
+            time.sleep(0.2)
+            for name in [n for n, p in running.items() if p.poll() is not None]:
+                running.pop(name)
+                problems.append(f"{name}이(가) 도중에 꺼졌습니다. 자세히: {logs.name}/run_{name}.txt")
+                if args.code:
+                    print(problems[-1], flush=True)
+            if code and code.poll() is not None:
+                print("-" * 50 + f"\n코드가 {'끝났습니다' if code.returncode == 0 else '오류로 끝났습니다'}. "
+                      "시뮬레이터 창을 닫으면 모두 종료됩니다.", flush=True)
+                code = None
+    except KeyboardInterrupt:
+        pass
+    finally:
+        failed = any(p.poll() not in (None, 0) for p in windows)
+        for p in [*([code] if code else []), *running.values(), *others, *windows]:
+            if p.poll() is None:
+                p.terminate()
+            p.wait()
+    if failed:
+        problems.append("시뮬레이터가 오류로 끝났습니다. 위의 메시지를 확인하세요.")
+    if problems:
+        sys.exit("\n".join(problems))
+
+
+if __name__ == "__main__":
+    main()

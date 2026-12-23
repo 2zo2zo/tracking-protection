@@ -1,0 +1,75 @@
+"""detector: 두 카메라 영상에서 YOLO로 사람과 차량을 찾아 detections를 보낸다.
+
+실행: python -m detector
+"""
+import signal
+import sys
+import time
+from collections import deque
+
+import cv2
+import numpy as np
+
+import messages
+from bus import Publisher, Subscriber
+from config import load_config
+from detector import yolo
+from detector.ground import Ground
+
+
+def to_message(camera, found, ground, t):
+    objects = []
+    for cls, conf, box in found:
+        spot = ground.locate((box[0] + box[2]) / 2, box[3])
+        if spot:                # 바닥에 닿는 곳을 알 수 없는 박스는 보내지 않는다
+            objects.append(messages.make_object(cls, conf, [round(v) for v in box], spot))
+    return messages.make_detections(camera, objects, t)
+
+
+def run(cfg, going=lambda: True):
+    net, on_pc = yolo.load(cfg["DETECTOR"])
+    pub, sub = Publisher(cfg, "detector"), Subscriber(cfg, ("frame_front", "frame_rear"))
+    # PC는 칩보다 빠르거나 늦지 않게, 정해 둔 Pi의 처리량과 지연에 맞춘다
+    period = 1 / cfg["PI"]["DETECTOR_FPS"] if on_pc else 0.0
+    delay = cfg["PI"]["DETECT_LATENCY"] if on_pc else 0.0
+    frames, grounds, waiting = {}, {}, deque()
+    camera, due, warned = "rear", time.monotonic(), time.monotonic()
+    print("[detector] 영상을 기다립니다", flush=True)
+    try:
+        while going():
+            for r in sub.poll_raw(0.003):
+                if r.jpeg and isinstance(r.data, dict) and isinstance(r.data.get("t"), (int, float)):
+                    frames[r.channel[6:]] = r.data["t"], r.jpeg       # 카메라마다 가장 새 것만
+            while waiting and time.time() >= waiting[0]["t"] + delay:
+                pub.send("detections", waiting.popleft())
+            now = time.monotonic()
+            if now < due or not frames:
+                if now - warned > 5:
+                    print("[detector] 영상이 오지 않습니다. camera가 켜져 있는지 확인하세요.", flush=True)
+                    warned = now
+                continue
+            other = "front" if camera == "rear" else "rear"           # 번갈아 처리한다
+            camera = other if other in frames else camera
+            t, jpeg = frames.pop(camera)
+            if time.time() - t > cfg["MSG_MAX_AGE"]:
+                continue
+            due, warned = max(due + period, now - 0.1), now
+            image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                continue
+            h, w = image.shape[:2]
+            ground = grounds.setdefault((camera, w, h), Ground(cfg, camera, w, h))
+            waiting.append(to_message(camera, net(image), ground, t))
+    finally:
+        pub.close()
+        sub.close()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    try:
+        run(load_config())
+    except KeyboardInterrupt:
+        pass
+    except RuntimeError as e:
+        sys.exit(str(e))

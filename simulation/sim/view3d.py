@@ -20,6 +20,7 @@ from panda3d.core import (AmbientLight, AntialiasAttrib, BitMask32, Camera, Card
 from sim import car_model, robot_model, shapes  # noqa: E402
 from sim.sound import Buzzer  # noqa: E402
 from sim.teleop import drive, screen_to_robot  # noqa: E402
+from sim.traffic import kmh  # noqa: E402
 from sim.world import Vehicle, line_strips, ray_box  # noqa: E402
 
 FONTS = ("C:/Windows/Fonts/malgun.ttf", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
@@ -353,7 +354,7 @@ class View3D:
             self.aimed = w.pan, w.tilt
             x, y, z, pan, tilt = w.camera_pose("front")
             pan, tilt = math.degrees(pan), math.degrees(tilt)
-            self.pips["front"].getCamera().setPosHpr(x, y, z, pan - 90, tilt, 0)
+            self.pips["front"].getCamera().setPosHpr(x, y, z, pan - 90, tilt, -self.cfg.get("FRONT_CAM_ROLL_DEG", 0))
             self.robot.getPythonTag("camera-head").setHpr(pan - math.degrees(w.home_pan), 0, math.degrees(w.home_tilt) - tilt)
             if self.front_fan:
                 self.front_fan.removeNode()
@@ -434,7 +435,8 @@ class View3D:
             cam.setCameraMask(ROBOT_CAM)
             path = self.robot.attachNewNode(cam)
             path.setPos(cam_x, 0, self.cfg[name.upper() + "_CAM_Z"])
-            path.setHpr(-90 if sign > 0 else 90, self.cfg[name.upper() + "_CAM_PITCH_DEG"], 0)   # Panda 카메라는 +y를 본다
+            path.setHpr(-90 if sign > 0 else 90, self.cfg[name.upper() + "_CAM_PITCH_DEG"],
+                        -self.cfg.get(name.upper() + "_CAM_ROLL_DEG", 0))   # Panda 카메라는 +y를 본다
             region = self.base.win.makeDisplayRegion()
             region.setSort(5)
             region.setClearDepthActive(True)
@@ -540,8 +542,8 @@ class View3D:
         self.button = {n[0]: b for n, b in zip(names + cars, self.buttons)}
         self.track_button = self.button["추적 표시"]
         self.track_info = [self._text(b.a2dTopLeft, 0.04, -0.075, 0.05), self._text(b.a2dTopLeft, 0.04, -0.13, 0.036)]
-        self.track_info[1].setText("마름모·이름표 = 추적 결과 (번호, 로봇에서 본 앞 x·왼쪽 y, 라인까지 거리, 움직임별 가능성, 1초 뒤 라인 근처 진입)   파랑 관찰 · 노랑 접근 · 빨강 차단\n"
-                                   "흐림 = 예측   발밑 고리 = 정답   초록 보임 · 주황 가려짐 · 회색 화각 밖")
+        self.track_info[1].setText("마름모·이름표 = 추적 결과 (번호, 카메라 렌즈 아래에서 앞 x·왼쪽 y, 라인까지 거리, 움직임별 가능성, 1초 뒤 라인 근처 진입)\n"
+                                   "파랑 관찰 · 노랑 접근 · 빨강 차단 · 흐림 예측   |   발밑 고리 = 정답   초록 보임 · 주황 가려짐 · 회색 화각 밖")
         self._show_crowd()
         self._text(b.a2dBottomLeft, 0.04, 0.035, 0.038).setText(
             ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 작업자 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · L: 라인 색 · T: 추적 · 왼쪽 드래그: 옮기기 · 오른쪽 드래그: 시점 · 휠: 확대"
@@ -620,14 +622,14 @@ class View3D:
             car.setPos(v.x, v.y, 0)
             car.show()
             # 멈춘 차, 앞차 때문에 늦춘 차는 따로 알린다
-            text = f"차속 {v.speed:.2f} (휠로 변경)" if v.held else "멈춤" if v.now < 0.005 else f"{v.now:.2f} m/s" + (" 앞차 따라감" if v.now < v.speed - 0.01 else "")
+            text = f"차속 {kmh(self.cfg, v.speed)} (휠로 변경)" if v.held else "멈춤" if v.now < 0.005 else kmh(self.cfg, v.now) + (" 앞차 따라감" if v.now < v.speed - 0.01 else "")
             if label.node().getText() != text:
                 label.node().setText(text)
         go, more = self.button["차량 출발"], self.button["차량 연속"]
         text = f"차량 대기 {traffic.waiting}" if traffic.waiting else "차량 출발"
         if go["text"] != text:
             go["text"] = text
-        text = "차속 " + ("무작위" if traffic.speed is None else f"{traffic.speed:.2f} m/s")
+        text = "차속 " + ("무작위" if traffic.speed is None else kmh(self.cfg, traffic.speed))
         if self.speed_text.getText() != text:
             self.speed_text.setText(text)
         for button, on in ((go, not traffic.full), (more, traffic.auto), (self.button["차량 멈춤"], not traffic.moving),
@@ -990,7 +992,7 @@ class View3D:
                 f"위치  x {w.x:.3f}  y {w.y:+.3f}  yaw {w.yaw:+.3f}",
                 f"라인 offset  {num(line['offset'])}  ({'전방' if line['camera'] == 'front' else '후방'} 카메라)",
                 f"초음파  앞 {num(us['front'])}  우측 {num(us['right'])}",
-                sim.mode_text() or "고리  초록 보임 · 주황 가려짐 · 회색 밖", parts, sim.risk_text())
+                sim.mode_text() or "고리  초록 보임 · 주황 가려짐 · 회색 밖", parts, sim.risk_text("\n"))
         for text, row in zip(self.info, rows):
             text.setText(row)
         self.info[0].setFg((0.1, 0.1, 0.12, 1) if alive or sim.direct else RED)

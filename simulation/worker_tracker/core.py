@@ -1,5 +1,8 @@
 """작업자 추적: 번호, 위치, 라인까지 거리, 다음 움직임 (설계서 "③ 작업자 추적·차단"의 1~5번).
 
+보내는 작업자 x의 원점은 전방 카메라 렌즈를 바닥에 투영한 점이다 (실제 로봇의 coordinate.py와 같다).
+축은 로봇 정면 방향이고, 안에서 계산할 때는 로봇 중심을 원점으로 쓴다.
+
 막을 대상(가장 위험한 작업자)은 고르지 않는다. 모든 작업자를 똑같이 보내고 target_id는 항상 None이다.
 
 ZeroMQ와 시계를 쓰지 않는다. 메시지 dict와 현재 시각 t를 받는다.
@@ -149,9 +152,10 @@ class WorkerTrackerCore:
         c, s = math.cos(pose[2]), math.sin(pose[2])
         for track in self.tracks:
             x, y, vx, vy = self._state_at(track, t)
+            ahead, left = self._to_robot((x, y), pose)
             probs = self._move_probs(track)
             workers.append(messages.make_worker(
-                track.id, *self._to_robot((x, y), pose), c * vx + s * vy, -s * vx + c * vy,
+                track.id, ahead - self.cameras["front"].x, left, c * vx + s * vy, -s * vx + c * vy,
                 abs(y), track.zone, self._visible(track, t),
                 move=max(probs, key=probs.get), enter_prob=self._enter_prob(track, y, vy, t), move_probs=probs))
         return messages.make_workers(workers, None, t=t)

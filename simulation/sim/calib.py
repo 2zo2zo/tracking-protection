@@ -24,6 +24,9 @@ def homography(cfg, name):
     H = np.array([[height, 0, -height * cx],
                   [0, height * s, height * (f * c - cy * s)],
                   [0, c, -f * s - cy * c]])
+    roll = math.radians(cfg.get(key + "_CAM_ROLL_DEG", 0))      # 영상의 오른쪽이 위로 가면 +
+    c, s = math.cos(roll), math.sin(roll)
+    H = H @ np.array([[c, s, cx - c * cx - s * cy], [-s, c, cy + s * cx - c * cy], [0, 0, 1]])      # 영상 가운데를 중심으로 돌린다
     yaw = math.radians(cfg.get(key + "_CAM_YAW_DEG", 0))     # 왼쪽으로 틀어져 달린 각도
     c, s = math.cos(yaw), math.sin(yaw)
     H = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ H

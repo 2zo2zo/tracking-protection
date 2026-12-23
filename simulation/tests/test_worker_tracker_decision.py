@@ -9,6 +9,7 @@ from fake import events, line, tracker_config, walk_then_stop
 from worker_tracker.core import WorkerTrackerCore
 
 ROBOT = (0.9, -0.123)
+LENS = tracker_config()["FRONT_CAM_X"]      # 메시지의 x = 로봇 중심에서 잰 x - LENS
 
 
 @pytest.fixture(scope="module")
@@ -168,8 +169,8 @@ def late_walker(t):
 
 
 def worker_at(m, x):
-    """로봇 좌표 x에 가장 가까운 작업자."""
-    return min(m["workers"], key=lambda w: abs(w["x"] - x))
+    """로봇 중심에서 앞으로 x인 곳에 가장 가까운 작업자."""
+    return min(m["workers"], key=lambda w: abs(w["x"] + LENS - x))
 
 
 def test_never_picks_a_target(cfg):
@@ -207,7 +208,7 @@ def test_ultrasonic_corrects_only_the_nearest(cfg):
               right=lambda t: 0.10 if t > 2 else None)
     beside, other = (worker_at(out[-1][1], x) for x in (0, 0.8))
     assert beside["y"] == pytest.approx(cfg["RIGHT_US_Y"] - 0.10, abs=0.03)
-    assert (other["x"], other["y"]) == pytest.approx((0.8, -0.377), abs=0.03) and other["visible"]
+    assert (other["x"], other["y"]) == pytest.approx((0.8 - LENS, -0.377), abs=0.03) and other["visible"]
 
 
 # ---------- 출력 ----------
@@ -216,6 +217,18 @@ def test_all_workers_are_sent_in_either_mode(cfg):
     for mode in ("guard_line", "follow_worker"):
         out = run({**cfg, "mode": mode}, paths, 1)
         assert len(out[-1][1]["workers"]) == 3
+
+
+@pytest.mark.parametrize("yaw", [0.0, 0.3])
+def test_x_starts_under_the_front_lens(cfg, yaw):
+    """렌즈 바로 아래 바닥이 x = 0이다. 축은 카메라가 틀어진 방향이 아니라 로봇 정면이다."""
+    core, person = WorkerTrackerCore({**cfg, "FRONT_CAM_YAW_DEG": 8.35}), [0.7, -0.2]     # 렌즈 아래에서 잰 위치
+    detected = messages.make_object("person", 0.8, [0, 0, 0, 0], [person[0] + LENS, person[1]])
+    core.on_odom(messages.make_odom(0.4, -0.123, yaw, t=0), 0)
+    core.on_detections(messages.make_detections("front", [detected], t=0), 0)
+    core.on_detections(messages.make_detections("rear", [], t=0), 0)
+    worker, = core.update(0)["workers"]
+    assert [worker["x"], worker["y"]] == pytest.approx(person, abs=1e-6)
 
 
 def test_output_uses_robot_coordinates(cfg):
@@ -231,7 +244,7 @@ def test_output_uses_robot_coordinates(cfg):
         core.on_detections(messages.make_detections("front", [person], t=t), t)
         core.on_detections(messages.make_detections("rear", [], t=t), t)
     worker = core.update(t)["workers"][0]
-    assert [worker["x"], worker["y"]] == pytest.approx(ground, abs=0.005)
+    assert [worker["x"] + LENS, worker["y"]] == pytest.approx(ground, abs=0.005)
     assert [worker["vx"], worker["vy"]] == pytest.approx([0, 0], abs=0.01)
     assert worker["dist_to_line"] == pytest.approx(0.4, abs=0.005)
 
@@ -268,7 +281,7 @@ def test_hidden_worker_blocks_when_seen_again(cfg):
     """사각지대에서 라인 쪽으로 가다가 후방 카메라에 다시 보이면 바로 block이 된다."""
     out = run(cfg, [line((1.5, -0.42), (-0.3, 0.09))], 4)
     seen_again = next(t for t, m in out if t > 2 and m["workers"] and m["workers"][0]["visible"]
-                      and m["workers"][0]["x"] < 0)
+                      and m["workers"][0]["x"] + LENS < 0)
     assert "block" not in [w["zone"] for t, m in out if t < seen_again for w in m["workers"]]
     assert at(out, seen_again + 0.2)["workers"][0]["zone"] == "block"
 
@@ -280,4 +293,4 @@ def test_held_position_follows_ultrasonic(cfg):
               robot=lambda t: (0.9 - 0.03 * max(0.0, t - 4), -0.123))
     for t, right in ((3.8, 0.12), (8.5, 0.10)):
         w = at(out, t)["workers"][0]
-        assert (w["x"], w["y"]) == pytest.approx((cfg["RIGHT_US_X"], cfg["RIGHT_US_Y"] - right), abs=0.03)
+        assert (w["x"], w["y"]) == pytest.approx((cfg["RIGHT_US_X"] - LENS, cfg["RIGHT_US_Y"] - right), abs=0.03)

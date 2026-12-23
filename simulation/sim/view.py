@@ -4,6 +4,7 @@ import math
 import pygame
 
 from sim.sound import Buzzer
+from sim.traffic import kmh
 from sim.world import Vehicle, line_strips
 
 PANEL_H = 120
@@ -132,7 +133,7 @@ class View:
             x1, x2, y1, y2 = v.box
             pygame.draw.rect(scr, (70, 90, 140), self._rect(x1, y1, x2, y2), border_radius=12)
             pygame.draw.rect(scr, (170, 200, 230), self._rect(x2 - (x2 - x1) * .4, y1 + .03, x2 - (x2 - x1) * .25, y2 - .03))
-            self._text(f"차속 {v.speed:.2f}" if v.held else f"{v.now:.2f} m/s", *self.px(x1 + .03, v.y + .02), WHITE)
+            self._text("차속 " + kmh(c, v.speed) if v.held else kmh(c, v.now), *self.px(x1 + .03, v.y + .02), WHITE)
 
         # 로봇 (노란 삼각형 = 앞)
         hl, hw = c["ROBOT_LENGTH"] / 2, c["ROBOT_WIDTH"] / 2
@@ -165,9 +166,9 @@ class View:
                    f"초음파 앞 {num(us['front'])}  우측 {num(us['right'])}", 12, top + 60)
         if sim.board:
             self._text(f"부저 {'켜짐' if sim.board.beep else '꺼짐'}"
-                       + (" (0~3 키)" if sim.risk_test else ""), 520, top + 8)
-            self._text(sim.risk_text(), 520, top + 34)
-        speed = "무작위" if sim.traffic.speed is None else f"{sim.traffic.speed:.2f}"
+                       + (" (0~3 키)" if sim.risk_test else ""), 480, top + 8)
+            self._text(sim.risk_text(), 480, top + 34)
+        speed = "무작위" if sim.traffic.speed is None else kmh(self.cfg, sim.traffic.speed)
         self._text(f"스페이스: 작업자 움직임 {'끄기' if sim.crowd.moving else '켜기'} / +/-: 인원 / V/N/B: 차량 추가/연속/멈춤 / [ ]: 차속, M: 무작위 (지금 {speed})", 12, top + 88, GRAY)
 
     def close(self):

@@ -1,195 +1,184 @@
-# 신승훈 : 측면 추돌방지(예측 : 외부)
-"""Offline prediction and guard-target prototype. No motor control.
-All positions are in a common fixed road frame (metres), timestamps in seconds.
-Python 3.10+, NumPy.
+"""Risk selection and guard requests using upstream observations only.
+
+No ID tracking, coordinate transformation, distance calculation or forecast.
 """
 from dataclasses import dataclass
-import numpy as np
+import math
+from numbers import Integral
 
-if __package__:
-    from .target_position import calculate_target
-else:
-    from target_position import calculate_target
+CUTIN_DISTANCE = 0.20
 
 
-class VelocityEstimator:
-    def __init__(self, sigma_pos=0.03, sigma_accel=0.7):
-        self.R = np.eye(2) * sigma_pos**2
-        self.sigma_accel = sigma_accel
-        self.H = np.eye(2, 4)
-        self.reset()
+def _field(obj, key):
+    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
-    def reset(self):
-        self.x = None
-        self.P = None
-        self.last_position = None
 
-    def start(self, position):
-        self.x = np.r_[position, 0., 0.]
-        self.P = np.diag([*np.diag(self.R), 1., 1.])
-        self.last_position = position.copy()
+@dataclass(frozen=True)
+class SelectedWorker:
+    t: float
+    id: int
+    x: float
+    y: float
+    distance: float
+    will_enter_20cm: bool
+    risk_level: str
+    priority: int
+    predicted_distance: float | None = None
+    prediction_horizon: float | None = None
 
-    def update(self, position, dt):
-        A = np.eye(4)
-        A[:2, 2:] = dt * np.eye(2)
-        G = np.vstack((0.5 * dt**2 * np.eye(2), dt * np.eye(2)))
-        Q = self.sigma_accel**2 * (G @ G.T)
-        xp = A @ self.x
-        pp = A @ self.P @ A.T + Q
-        e = position - self.H @ xp
-        S = self.H @ pp @ self.H.T + self.R
-        if float(e @ np.linalg.solve(S, e)) > 13.82:
-            self.start(position)
-            return None
-        K = np.linalg.solve(S, self.H @ pp).T
-        self.x = xp + K @ e
-        J = np.eye(4) - K @ self.H
-        self.P = J @ pp @ J.T + K @ self.R @ K.T
-        raw = (position - self.last_position) / dt
-        self.last_position = position.copy()
-        return self.x[:2].copy(), self.x[2:].copy(), raw
+    def to_dict(self):
+        """Data transmitted to the next guard/control module, metres."""
+        return dict(t=self.t, id=self.id, x=self.x, y=self.y,
+                    distance=self.distance, risk_level=self.risk_level,
+                    will_enter_20cm=self.will_enter_20cm)
 
-def predict_position(position, velocity, horizon):
-    return np.asarray(position) + np.asarray(velocity) * horizon
 
-def assess(position, velocity, line_point, inward_normal,
-           warning_tlc=3.0, danger_tlc=1.0, warning_distance=0.35,
-           min_closing=0.05):
-    # Unit normal points INTO safe region (away from traffic).
-    n = np.asarray(inward_normal, dtype=float)
-    n = n / np.linalg.norm(n)
-    d = float(n @ (np.asarray(position) - np.asarray(line_point)))
-    closing = float(-n @ np.asarray(velocity))
-    if d <= 0:
-        return "DANGER", d, closing, 0.0
-    tlc = d / closing if closing > min_closing else float("inf")
-    if tlc <= danger_tlc:
-        level = "DANGER"
-    elif tlc <= warning_tlc or d <= warning_distance:
-        level = "WARNING"
-    else:
-        level = "NORMAL"
-    return level, d, closing, tlc
+def select_most_dangerous(observations, *, now_ts, max_age=.25,
+                          snapshot_t=None):
+    """Return selected worker plus validated batch; no risk input is inferred.
+
+    Rank: crossed line > within 20 cm > externally forecast entry > normal.
+    Within a tier, smaller signed supplied distance wins; exact ties use ID.
+    An invalid/missing/stale observation invalidates the entire batch because
+    it could belong to the most at-risk worker. Empty batch is not proof of
+    a clear scene. Coordinates and all distances come from upstream.
+    """
+    now = float(now_ts)
+    if not math.isfinite(now) or not math.isfinite(max_age) or max_age <= 0:
+        raise ValueError("invalid_selection_time")
+    if snapshot_t is not None and not math.isfinite(float(snapshot_t)):
+        raise ValueError("invalid_selection_time")
+    if observations is None or isinstance(observations, (dict, str, bytes)):
+        raise ValueError("worker_batch_required")
+    candidates, ids = [], set()
+    for obs in observations:
+        wid = _field(obs, "id")
+        if not isinstance(wid, Integral) or isinstance(wid, bool) or wid in ids:
+            raise ValueError("invalid_or_duplicate_worker_id")
+        if _field(obs, "valid") is not True or _field(obs, "src") != "meas":
+            raise ValueError("no_fresh_worker_measurement")
+        if type(_field(obs, "will_enter_20cm")) is not bool:
+            raise ValueError("missing_external_forecast")
+        t, x, y, d = map(float, (_field(obs, k) for k in ("t", "x", "y", "distance")))
+        if not all(map(math.isfinite, (t,x,y,d))):
+            raise ValueError("invalid_worker_observation")
+        if snapshot_t is None:
+            snapshot_t = t
+        if not 0 <= now-t <= max_age + 1e-9 or abs(t-float(snapshot_t)) > 1e-9:
+            raise ValueError("stale_or_unsynchronized_snapshot")
+        forecast = _field(obs,"will_enter_20cm")
+        pd, ph = _field(obs,"predicted_distance"), _field(obs,"prediction_horizon")
+        pd = None if pd is None else float(pd)
+        ph = None if ph is None else float(ph)
+        if ((pd is not None and not math.isfinite(pd))
+                or (ph is not None and (not math.isfinite(ph) or ph <= 0))):
+            raise ValueError("invalid_external_forecast")
+        if d <= 0:
+            rank, level = 0, "LINE_CROSSED"
+        elif d <= CUTIN_DISTANCE + 1e-9:
+            rank, level = 1, "DANGER"
+        elif forecast:
+            rank, level = 2, "WARNING"
+        else:
+            rank, level = 3, "NORMAL"
+        candidates.append(SelectedWorker(t, int(wid), x, y, d, forecast,
+                                         level, rank, pd, ph))
+        ids.add(wid)
+    if not candidates:
+        raise ValueError("empty_worker_batch")
+    selected = min(candidates, key=lambda w: (w.priority, w.distance, w.id))
+    return selected, tuple(candidates)
 
 
 @dataclass(frozen=True)
 class PredictionResult:
-    valid: bool
-    reason: str
-    risk_level: str
+    distance: float | None
     cutin_request: bool
     clear_confirmed: bool
     stop_request: bool
-    distance: float | None = None
-    closing_speed: float | None = None
-    tlc: float | None = None
+    reason: str
     worker_position: tuple | None = None
-    worker_velocity: tuple | None = None
-    predicted_pos: tuple | None = None
-    raw_velocity: tuple | None = None
-    target_position: tuple | None = None
-
-    @property
-    def mode_request(self) -> str:
-        """Intent only: the downstream cut-in controller decides actual mode."""
-        if self.stop_request:
-            return "STOP"
-        if self.cutin_request:
-            return "CUT_IN"
-        if self.clear_confirmed:
-            return "RELEASE_ALLOWED"
-        return "NO_REQUEST"
+    worker_id: int | None = None
+    predicted_distance: float | None = None
+    prediction_horizon: float | None = None
 
 
 class PredictionSide:
-    def __init__(self, line_point=(0., 2.), inward_normal=(0., -1.),
-                 horizon=2., max_gap=.5, max_age=.25, min_samples=4,
-                 clear_distance=.6, clear_hold=.5, guard_offset=.65):
-        self.line = np.asarray(line_point, dtype=float)
-        n = np.asarray(inward_normal, dtype=float)
-        if (self.line.shape != (2,) or n.shape != (2,) or
-                not np.isfinite(np.r_[self.line,n]).all() or np.linalg.norm(n)<1e-9):
-            raise ValueError("Invalid warning boundary")
-        self.normal = n / np.linalg.norm(n)
-        self.horizon, self.max_gap, self.max_age = horizon, max_gap, max_age
-        self.min_samples, self.clear_distance, self.clear_hold = min_samples, clear_distance, clear_hold
-        if not np.isfinite(guard_offset) or guard_offset <= 0:
-            raise ValueError("guard_offset must be positive")
-        self.guard_offset = float(guard_offset)
-        self.filter = VelocityEstimator()
+    """Guard activation and release, using upstream data without prediction."""
+    def __init__(self, line_y, road_side, clear_distance=.25,
+                 clear_hold=.5, max_age=.25):
+        if (road_side not in (-1, 1)
+                or not all(map(math.isfinite, (line_y, clear_distance,
+                                               clear_hold, max_age)))
+                or clear_distance <= CUTIN_DISTANCE
+                or clear_hold < 0 or max_age <= 0):
+            raise ValueError("invalid geometry or timing")
+        self.line_y, self.side = line_y, road_side
+        self.clear_distance, self.clear_hold, self.max_age = (
+            clear_distance, clear_hold, max_age
+        )
         self.reset()
 
     def reset(self):
-        self.filter.reset()
         self.last_t = None
         self.worker_id = None
-        self.count = 0
-        self.clear_start = None
+        self.clear_since = None
 
-    def invalid(self, reason, distance=None):
-        self.clear_start = None
-        # A detected boundary crossing during warmup is still flagged.
-        level = "DANGER" if distance is not None and distance <= 0 else "UNKNOWN"
-        return PredictionResult(False, reason, level, False, False, True, distance=distance)
+    def update(self, worker_pos, timestamp, worker_id, now_ts, *,
+               distance=None, will_enter_20cm=None, detected=True,
+               predicted_distance=None, prediction_horizon=None):
+        def invalid(reason):
+            self.clear_since = None
+            return PredictionResult(None, False, False, True, reason)
 
-    def guard_target(self, measured, predicted):
-        """Candidate point on the traffic-facing guard line, not a safe path.
-
-        At the default Y=2 boundary, target is
-        (measured_x + .15*(predicted_x-measured_x), 2.65).
-        """
-        return calculate_target(measured, predicted, self.line,
-                                self.normal, self.guard_offset)
-
-    def update(self, worker_pos, timestamp, worker_id, now_ts, *, detected=True):
-        """Process one frame. Pass detected=False or None for missing detection."""
-        if not detected:
-            self.reset()
-            return self.invalid("detection_lost")
         try:
-            p = np.asarray(worker_pos, dtype=float)
-            t, now = float(timestamp), float(now_ts)
-            if (p.shape != (2,) or not np.isfinite(np.r_[p,t,now]).all()
-                    or worker_id is None or t > now or now-t > self.max_age):
-                raise ValueError
+            if (detected is not True or not isinstance(worker_id, Integral)
+                    or isinstance(worker_id, bool)):
+                return invalid("invalid_detection")
+            x, y = map(float, worker_pos)
+            t, now, d = map(float, (timestamp, now_ts, distance))
+            if not all(map(math.isfinite, (x, y, t, now, d))):
+                return invalid("invalid_external_input")
+            if not 0 <= now - t <= self.max_age:
+                return invalid("stale_detection")
+            if self.last_t is not None and t <= self.last_t:
+                return invalid("non_increasing_timestamp")
+            if type(will_enter_20cm) is not bool:
+                return invalid("missing_external_forecast")
+            pd = None if predicted_distance is None else float(predicted_distance)
+            ph = None if prediction_horizon is None else float(prediction_horizon)
+            if ((pd is not None and not math.isfinite(pd))
+                    or (ph is not None and (not math.isfinite(ph) or ph <= 0))):
+                return invalid("invalid_external_forecast")
         except (ValueError, TypeError, OverflowError):
-            self.reset()
-            return self.invalid("missing_invalid_or_stale")
-        d_raw = float(self.normal @ (p-self.line))
-        if self.last_t is not None and t <= self.last_t:
-            self.reset()
-            return self.invalid("non_increasing_timestamp", d_raw)
-        if (self.last_t is None or worker_id != self.worker_id or
-                t-self.last_t > self.max_gap):
-            self.reset()
-            self.filter.start(p)
-            self.worker_id, self.last_t, self.count = worker_id, t, 1
-            return self.invalid("warmup", d_raw)
-        result = self.filter.update(p, t-self.last_t)
-        self.last_t = t
-        if result is None:
-            self.count = 1
-            return self.invalid("outlier_reset", d_raw)
-        self.count += 1
-        if self.count < self.min_samples:
-            return self.invalid("warmup", d_raw)
-        pos, vel, raw = result
-        # Use the more conservative of measured/estimated signed distance.
-        level, d, closing, tlc = assess(pos, vel, self.line, self.normal)
-        if d_raw < d:
-            level, d, closing, tlc = assess(p, vel, self.line, self.normal)
-        pred = predict_position(pos, vel, self.horizon)
-        request = level != "NORMAL"
-        if level == "NORMAL" and d >= self.clear_distance and closing <= .05:
-            if self.clear_start is None:
-                self.clear_start = t
+            return invalid("invalid_external_input")
+
+        # A changed target is a handoff, not an ID tracking/association task.
+        changed = self.worker_id is not None and worker_id != self.worker_id
+        gap = self.last_t is not None and t - self.last_t > self.max_age
+        self.worker_id, self.last_t = int(worker_id), t
+        if changed or gap:
+            return invalid("id_change_or_gap")
+
+        def result(request, clear, stop, reason):
+            return PredictionResult(d, request, clear, stop, reason,
+                                    (x, y), int(worker_id), pd, ph)
+
+        if d <= 0:
+            self.clear_since = None
+            return result(True, False, True, "line_crossed")
+
+        # Use upstream distance and upstream boolean, without computing
+        # distance from coordinates or extrapolating worker motion.
+        inside = d <= CUTIN_DISTANCE + 1e-9
+        request = inside or will_enter_20cm
+        if not request and d >= self.clear_distance - 1e-9:
+            if self.clear_since is None:
+                self.clear_since = t
         else:
-            self.clear_start = None
-        clear = self.clear_start is not None and t-self.clear_start >= self.clear_hold-1e-9
-        target = tuple(self.guard_target(p, pred)) if request else None
-        return PredictionResult(True, "ok", level, request, clear, False, d,
-                                closing, tlc, tuple(pos), tuple(vel), tuple(pred),
-                                tuple(raw), target)
-
-
-# 12.17 최초 생성
+            self.clear_since = None
+        clear = (self.clear_since is not None
+                 and t - self.clear_since >= self.clear_hold - 1e-9)
+        reason = ("within_20cm" if inside else
+                  "predicted_20cm_entry" if will_enter_20cm else "outside_20cm")
+        return result(request, clear, False, reason)

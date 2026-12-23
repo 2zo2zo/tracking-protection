@@ -18,7 +18,9 @@
 #   - 키트 설치가 끝난 로봇의 터미널에서 실행 (~/venv가 Raspbot_Lib, hailo_yolo를 찾아 줌)
 #   - 초음파가 로봇 오른쪽을 보고 있어야 함
 # 카메라 화면 (로봇): 진한 분홍 칠 = 빨간색으로 본 곳, 선 = 찾은 테이프와 가운데 선, 노란 박스 = 지금 보는 작업자, 초록 = 다른 사람
-#   맨 윗줄에 하는 일과 차선까지 거리가 나옴. 화면을 누르고 q = 종료
+#   하늘색 선과 큰 숫자 = 작업자와 왼쪽 테이프 사이 거리 (20cm 이하면 빨간색)
+#   맨 윗줄 = 하는 일, 둘째 줄 = 움직이거나 안 움직이는 이유 (터미널에는 한글로 나옴)
+#   화면을 누르고 q = 종료, m = 모터 확인 (가만히 서 있을 때만, 저속으로 0.5초 전진)
 # 주의: 처음엔 바퀴를 띄우고 확인. Ctrl+C를 누르면 정지.
 import argparse
 import importlib.util
@@ -131,34 +133,64 @@ class Robot:
         return (t, res.robot["y"] if ok else None, math.radians(res.robot["psi_deg"]) if ok else 0.0,
                 {w.id: (w.x, w.y) for w in res.workers if w.in_lane and w.x <= PERSON_FAR} if ok else {})
 
-    def show(self, text, wid):
-        """카메라 화면 띄우기. wid = 지금 보는 작업자 번호. q를 누르면 False."""
-        if not self.window:
-            return True
+    def why_none(self):
+        """차선-작업자 거리를 못 재는 이유 (화면용 영어, 터미널용 한글)."""
         import cv2
-        img = self.frame.copy()
+        lane = self.res.lane
+        if not lane.ok:
+            if cv2.countNonZero(red_mask(lane.bev)) < 100:
+                return "NO TAPE: no red on floor", "테이프 못 찾음: 바닥에 빨간색이 안 보임 (RED_S, RED_V를 낮춰 보기)"
+            if cv2.countNonZero(lane.mask) < 100:
+                return "NO TAPE: red not beside white floor", "테이프 못 찾음: 빨간색 옆이 흰 바닥이 아님 (WHITE_FLOOR = False로)"
+            return "NO TAPE: red line too short", "테이프 못 찾음: 빨간 줄이 짧게 보임 (카메라 방향 확인)"
+        if not self.boxes:
+            return "NO PERSON: YOLO sees nobody", "사람 못 찾음: YOLO가 사람을 못 봄"
+        if all(self.feet_cut(b) for b in self.boxes):
+            return "FEET CUT OFF: step back", "발이 화면 아래로 잘림: 뒤로 물러나야 거리를 잴 수 있음"
+        return "PERSON TOO FAR OR OUTSIDE LANES", "사람이 너무 멀거나 두 차선 밖에 있음"
+
+    def feet_cut(self, box):
+        return box[3] >= self.frame.shape[0] - 1 - self.coord.INPUT["edge_margin"]      # coordinate.py와 같은 기준
+
+    def show(self, text, why, wid, worker_d):
+        """카메라 화면 띄우기. wid = 지금 보는 작업자 번호, worker_d = 그 작업자와 차선 거리. 누른 키를 돌려줌."""
+        if not self.window:
+            return ""
+        import cv2
+        font, img = cv2.FONT_HERSHEY_SIMPLEX, self.frame.copy()
         img[red_mask(img) > 0] = (255, 0, 255)
-        self.coord.draw_on_image(img, self.res.lane, self.proc.H)
+        lane, H = self.res.lane, self.proc.H
+        self.coord.draw_on_image(img, lane, H)
         feet = {((b[0] + b[2]) / 2, b[3]): b for b in self.boxes}      # 발 위치로 박스와 작업자를 짝지음
         for b in self.boxes:
             cv2.rectangle(img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 220, 0), 2)
+            if self.feet_cut(b):
+                cv2.putText(img, "feet cut off", (max(0, int(b[0])), int(b[3]) - 10), font, 0.6, (0, 140, 255), 2)
         for w in self.res.workers:
-            b = feet.get((w.u, w.v))
-            if b is None:                                 # 이번 프레임에 안 보임 (coordinate.py가 예상한 위치)
+            b, d = feet.get((w.u, w.v)), self.lane_y - w.y
+            if b is None or not lane.ok:                  # 이번 프레임에 안 보임 (coordinate.py가 예상한 위치)
                 continue
             color = (0, 255, 255) if w.id == wid else (0, 220, 0)
             cv2.rectangle(img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), color, 2)
-            cv2.putText(img, f"#{w.id} ahead {w.x * 100:.0f} tape {(self.lane_y - w.y) * 100:.0f}cm",
-                        (max(0, min(int(b[0]), 385)), max(50, int(b[1]) - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
-        cv2.rectangle(img, (0, 0), (img.shape[1], 30), (0, 0, 0), -1)
-        cv2.putText(img, f"{text} | people {len(self.boxes)}", (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            tape = self.coord.vehicle_to_img(H, *self.coord.lane_to_vehicle(-self.lane_y, w.x, lane))      # 작업자 옆 테이프 위치
+            foot, tape = (int(w.u), int(w.v)), tuple(int(max(-2000, min(2000, v))) for v in tape)
+            cv2.line(img, foot, tape, (255, 255, 0), 2)
+            cv2.putText(img, f"{d * 100:.0f}cm", (max(0, min(foot[0] - 30, 540)), min(foot[1] + 28, 470)), font, 0.9,
+                        (0, 0, 255) if d <= LANE_MARGIN else (200, 120, 0), 3)
+        cv2.rectangle(img, (0, 0), (img.shape[1], 90), (0, 0, 0), -1)
+        cv2.putText(img, f"{text} | people {len(self.boxes)}", (8, 20), font, 0.55, (255, 255, 255), 1)
+        cv2.putText(img, why, (8, 44), font, 0.6, (0, 200, 255), 2)
+        dist = "--" if worker_d is None else f"{worker_d * 100:.0f} cm"
+        danger = worker_d is not None and worker_d <= LANE_MARGIN
+        cv2.putText(img, f"LANE-WORKER {dist}", (8, 80), font, 1.0, (0, 0, 255) if danger else (0, 255, 0), 2)
         try:
             cv2.imshow("cutin_test", img)
-            return cv2.waitKey(1) & 0xFF != ord("q")
+            key = cv2.waitKey(1) & 0xFF
+            return chr(key) if key < 128 else ""
         except cv2.error:
             print("화면 창을 띄울 수 없음 → 화면 없이 계속")
             self.window = False
-            return True
+            return ""
 
     def wheels(self, speeds):
         pwm = [v / NORMAL_SPEED * LOW_PWM for v in speeds]
@@ -215,8 +247,11 @@ class Sim:
         self.wx += self.walk * self.DT
         self.t += self.DT
 
-    def show(self, text, wid):
-        return True
+    def why_none(self):
+        return "", "작업자가 카메라에 안 보임"
+
+    def show(self, text, why, wid, worker_d):
+        return ""
 
     def close(self):
         pass
@@ -263,15 +298,32 @@ def run(dev):
             dev.wheels([0.0] * 4 if stop else wheel_speeds(tx, ty - y, speed, psi))
 
             tape = "NO TAPE" if y is None else f"tape {robot_d * 100:.0f}cm"
-            if not dev.show(f"{doing} {'stop' if stop else f'motor {dev.pwm}'} | {tape}", wid):
+            if y is None or (wx is None and not cut.active):
+                why, why_ko = dev.why_none()
+            elif cut.lane_stop:
+                why, why_ko = "TAPE JUST FOUND: checking", "테이프를 막 찾음: 3프레임 확인 중"
+            elif cut.active:
+                why, why_ko = ("BLOCKING" if stop else "MOVING: motor power on"), ("멈춰서 막거나 기다리는 중" if stop else "주행 명령 보냄 (안 움직이면 모터 문제)")
+            elif worker_d > LANE_MARGIN:
+                why = f"SAFE: moves at {LANE_MARGIN * 100:.0f}cm or less"
+                why_ko = f"안전: 차선까지 {LANE_MARGIN * 100:.0f}cm 이하가 되면 움직임"
+            else:
+                why, why_ko = "", ""
+            key = dev.show(f"{doing} {'stop' if stop else f'motor {dev.pwm}'} | robot {tape}", why, wid, worker_d)
+            if key == "q":
                 break
+            if key == "m" and not cut.active and stop:    # 모터 확인
+                print(f"모터 확인: 모터값 {LOW_PWM}으로 0.5초 전진 (바퀴가 안 돌면 LOW_PWM을 올리거나 모터 전원 확인)", flush=True)
+                dev.wheels([NORMAL_SPEED] * 4)
+                time.sleep(0.5)
+                dev.wheels([0.0] * 4)
             if not states or states[-1] != cut.state:
                 states.append(cut.state)
             if shown != doing or t >= next_log:           # 하는 일이 바뀔 때 + 0.5초마다
                 cm = lambda v: "  -- " if v is None else f"{v * 100:5.1f}"
                 who = "-" if wx is None else wid
                 print(f"{t:8.2f}s {doing:7} 작업자 {who:>4} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
-                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} cm | {'정지' if stop else f'{speed:.1f} m/s'}", flush=True)
+                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} cm | {'정지' if stop else f'모터 {dev.pwm}'} | {why_ko}", flush=True)
                 shown, next_log = doing, t + 0.5
     finally:
         dev.close()                                       # 오류·Ctrl+C에도 반드시 정지

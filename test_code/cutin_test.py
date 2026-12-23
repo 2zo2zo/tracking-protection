@@ -43,6 +43,7 @@ PSI_MAX = 0.10       # 회전에 쓰는 바퀴 속도 한계 [m/s]
 RED_H = 8            # 색상 0~8, 171~179를 빨간색으로 봄. 피부가 차선으로 잡히면 줄임
 RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 안 봄. 테이프를 못 찾으면 낮춤
 WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 봄. 바닥이 흰색이 아니면 False
+WHITE_S, WHITE_V = 100, 80   # 흰 바닥으로 보는 범위: 색 진하기 100 이하, 밝기 80 이상 (0~255). 그래도 못 찾으면 WHITE_S를 올리고 WHITE_V를 낮춤
 # 카메라 기본 보정값: camera1~3.png의 노란 테이프로 추정 (640x480). 옆 거리는 잘 맞고, 앞 거리는 대략값
 CAM_F = 600          # 초점 거리 [px]. 앞 거리가 실제보다 멀게 나오면 줄이고, 가깝게 나오면 키움
 CAM_H = 0.11         # 카메라 높이 [m]
@@ -104,6 +105,7 @@ class Robot:
         self.lane_y = coord.LANE_WIDTH / 2                # 왼쪽 테이프 y (가운데가 0)
         coord.tape_mask_hsv = red_mask                    # 이 테스트에서만 차선 색을 빨간색으로
         coord.TAPE_COLOR["near_board"] = WHITE_FLOOR
+        coord.BOARD_COLOR.update(s_max=WHITE_S, v_min=WHITE_V)      # 어둡거나 색이 낀 흰 바닥도 인정
         self.window = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
         if not self.window:
             print("연결된 모니터(데스크톱)가 없음 → 카메라 화면 없이 실행")
@@ -141,7 +143,7 @@ class Robot:
             if cv2.countNonZero(red_mask(lane.bev)) < 100:
                 return "NO TAPE: no red on floor", "테이프 못 찾음: 바닥에 빨간색이 안 보임 (RED_S, RED_V를 낮춰 보기)"
             if cv2.countNonZero(lane.mask) < 100:
-                return "NO TAPE: red not beside white floor", "테이프 못 찾음: 빨간색 옆이 흰 바닥이 아님 (WHITE_FLOOR = False로)"
+                return "NO TAPE: red not beside white floor", "테이프 못 찾음: 빨간색 옆이 흰 바닥으로 안 보이거나 테이프가 너무 가늘게 보임 (WHITE_V를 낮추거나 WHITE_FLOOR = False로)"
             return "NO TAPE: red line too short", "테이프 못 찾음: 빨간 줄이 짧게 보임 (카메라 방향 확인)"
         if not self.boxes:
             return "NO PERSON: YOLO sees nobody", "사람 못 찾음: YOLO가 사람을 못 봄"

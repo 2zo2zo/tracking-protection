@@ -1,0 +1,212 @@
+"""가상 카메라 -> camera -> detector: 화면에 그린 사진 작업자를 YOLO가 찾아 바닥 위치까지 맞히는지."""
+import math
+import sys
+import threading
+import time
+
+import numpy as np
+import onnxruntime  # noqa: F401  (한 프로세스에서 함께 쓰려면 panda3d보다 먼저 불러야 한다)
+import pytest
+from panda3d.core import Point2, Point3
+
+import messages
+import sim.board
+from bus import Subscriber
+from config import load_config
+from sim.core import Sim
+from sim.view3d import View3D
+
+if str(sim.board.PARTS) not in sys.path:
+    sys.path.insert(0, str(sim.board.PARTS))        # 로봇 코드처럼 가상 부품을 먼저 찾는다
+import cv2  # noqa: E402
+
+from camera.__main__ import run as run_camera  # noqa: E402
+from detector.__main__ import run as run_detector  # noqa: E402
+from detector.__main__ import to_message  # noqa: E402
+from detector.ground import Ground  # noqa: E402
+from detector.yolo import HailoYolo, OnnxYolo  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def view():
+    cfg = load_config()
+    cfg["PORTS"] = {k: v + 7000 for k, v in cfg["PORTS"].items()}
+    cfg["SIM"]["PARTS"].update(PORT=12560, BUZZER_SOUND=False)
+    cfg["SIM"]["CROWD"]["MOVE"] = False
+    sim.board.connect_to(cfg)
+    vars(sim.board._local).clear()
+    s = Sim(cfg, ("camera", "detector"))
+    v = View3D(s, offscreen=True)
+    yield v
+    v.close()
+    s.close()
+
+
+@pytest.fixture(autouse=True)
+def reset(view):
+    w = view.sim.world
+    w.x, w.y, w.yaw = view.cfg["START_X"], -0.123, 0.0
+    for o, (x, y) in zip(w.workers, view.cfg["SIM"]["WORKERS"]):
+        o.x, o.y = x, y
+
+
+def spin(view, seconds, each=lambda: None):
+    end = last = time.perf_counter()
+    end += seconds
+    while last < end:
+        time.sleep(1 / 60)
+        now = time.perf_counter()
+        view.sim.step(now - last)
+        view.draw()
+        each()
+        last = now
+
+
+def while_drawing(view, work, seconds=8):
+    """화면을 계속 그리는 동안 다른 스레드에서 work를 한다."""
+    out = []
+
+    def body():
+        try:
+            out.append((work(), None))
+        except Exception as e:
+            out.append((None, e))
+    t = threading.Thread(target=body)
+    t.start()
+    end = time.monotonic() + seconds
+    while t.is_alive() and time.monotonic() < end:
+        spin(view, 0.05)
+    t.join(1)
+    assert out, "시간 안에 끝나지 않음"
+    if out[0][1]:
+        raise out[0][1]
+    return out[0][0]
+
+
+@pytest.mark.parametrize("camera", ["front", "rear"])
+@pytest.mark.parametrize("spot", [(0.3, 0.05), (0.6, -0.2), (1.0, 0.15)])
+def test_ground_matches_drawn_camera(view, camera, spot):
+    """바닥의 한 점이 영상에 찍히는 픽셀을 다시 바닥 좌표로 바꾸면 원래 자리다."""
+    view.draw()
+    cam_x, side, _ = view.sim.world.cameras[camera]
+    x, y = cam_x + side * spot[0], spot[1]
+    cam = view.pips[camera].getCamera()
+    p = Point2()
+    assert cam.node().getLens().project(cam.getRelativePoint(view.robot, Point3(x, y, 0)), p)
+    u, v = (p.x + 1) * 320, (1 - p.y) * 240
+    assert Ground(view.cfg, camera, 640, 480).locate(u, v) == pytest.approx((x, y), abs=0.002)
+
+
+def test_above_horizon_has_no_ground(view):
+    g = Ground(view.cfg, "front", 640, 480)
+    assert g.locate(320, 200) is None
+    m = to_message("front", [("person", 0.9, [300, 10, 340, 200]), ("person", 0.9, [300, 10, 340, 400])], g, 1.0)
+    assert len(m["objects"]) == 1 and messages.validate("detections", m) == []
+
+
+def test_virtual_cv2_and_picamera2(view):
+    """로봇 코드가 쓰는 방식 그대로 열고, 전방과 후방에 다른 영상이 나온다."""
+    def work():
+        from picamera2 import Picamera2
+        cap = cv2.VideoCapture(0)
+        assert cap.isOpened()
+        ok, front = cap.read()
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
+        small = cap.read()[1]
+        cap.release()
+        cam = Picamera2()
+        cam.configure(cam.create_preview_configuration(main={"size": (640, 480), "format": "RGB888"}))
+        cam.start()
+        bgr = cam.capture_array()
+        cam.configure(cam.create_preview_configuration(main={"size": (640, 480), "format": "BGR888"}))
+        rgb = cam.capture_array()
+        cam.close()
+        return ok, front, small, bgr, rgb
+    ok, front, small, bgr, rgb = while_drawing(view, work)
+    assert ok and front.shape == bgr.shape == (480, 640, 3) and small.shape == (240, 320, 3)
+    assert np.abs(front.astype(int) - bgr).mean() > 3
+    assert np.abs(bgr[:, :, ::-1].astype(int) - rgb).mean() < 1
+    b, g, r = front[5, 5]
+    assert b > r                    # 하늘은 파란색: 색 순서가 B, G, R
+    assert (front[300:, :, 2].astype(int) - front[300:, :, 0] > 100).any()      # 빨간 라인
+    assert not (front[:120, :300, 2].astype(int) - front[:120, :300, 0] > 100).any()     # 위아래가 뒤집히지 않았다
+
+
+def test_video_file_still_opens(tmp_path):
+    path = str(tmp_path / "a.avi")
+    out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    for _ in range(3):
+        out.write(np.zeros((48, 64, 3), np.uint8))
+    out.release()
+    cap = cv2.VideoCapture(path)
+    assert cap.isOpened() and cap.read()[1].shape == (48, 64, 3)
+    cap.release()
+
+
+def test_camera_is_not_drawn_when_unused(view):
+    spin(view, 1.3)
+    assert not any(buf.isActive() for buf, _ in view.shots.values())
+
+
+def test_photos_to_detections(view):
+    """세 프로그램을 이어 돌린다: 주기, 지연, 위치, 화면의 박스."""
+    cfg, going = view.cfg, threading.Event()
+    going.set()
+    errors = []
+
+    def start(run):
+        def body():
+            try:
+                run(cfg, going.is_set)
+            except Exception as e:
+                errors.append(e)
+        t = threading.Thread(target=body)
+        t.start()
+        return t
+    sub = Subscriber(cfg, ("detections", "frame_front", "frame_rear"))
+    threads = [start(run_camera), start(run_detector)]
+    got, sizes = [], []
+
+    def each():
+        for r in sub.poll_raw():
+            if r.jpeg:
+                sizes.append((r.channel, len(r.jpeg)))
+            else:
+                got.append((r.recv_t - r.data["t"], r.data))
+    try:
+        spin(view, 2.5, each)
+        got.clear()
+        sizes.clear()
+        spin(view, 2.0, each)
+        assert view.box_nodes["front"] and "YOLO" in view.pip_text["front"].getText()
+    finally:
+        going.clear()
+        for t in threads:
+            t.join(5)
+        sub.close()
+    assert not errors
+    for camera in ("front", "rear"):
+        assert 40 <= sum(c == "frame_" + camera for c, _ in sizes) <= 66        # 30 Hz x 2초
+        assert 22 <= sum(m["camera"] == camera for _, m in got) <= 33           # 15 Hz x 2초
+    assert 0.09 < np.median([d for d, _ in got]) < 0.16
+    w, near = view.sim.world, []
+    people = [w.to_robot(o.x, o.y) for o in w.workers]
+    for _, m in got:
+        assert messages.validate("detections", m) == []
+        near += [min(math.dist(o["ground"], p) for p in people) for o in m["objects"] if o["cls"] == "person"]
+    assert len(near) >= 2 * len(got) / 2 and np.median(near) < 0.06
+
+
+def test_empty_picture_finds_nothing():
+    d = load_config()["DETECTOR"]
+    assert OnnxYolo(d)(np.full((480, 640, 3), 200, np.uint8)) == []
+
+
+def test_hailo_result_parsing():
+    """칩의 출력 형식(0~1, y가 먼저, 640x640에 여백)을 원래 영상의 픽셀로 되돌린다. 칩 자체는 시험하지 못한다."""
+    y = HailoYolo.__new__(HailoYolo)
+    y.conf = 0.35
+    result = [np.zeros((0, 5)) for _ in range(80)]
+    result[0] = np.array([[0.25, 0.1, 0.75, 0.2, 0.9], [0.2, 0.2, 0.3, 0.3, 0.1]])
+    assert y.parse(result, (640, 640, 0, 80, 1.0), 640, 480) == [("person", 0.9, pytest.approx([64, 80, 128, 400]))]

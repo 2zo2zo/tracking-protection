@@ -140,3 +140,55 @@ class CoordinateResultBridge:
                                    other_workers=others)
         return CoordinateDecision(q.distance is not None, q.reason, selected.id,
                                   p, r, q, c, selected)
+
+
+def adapt_coordinate_result(result, *, line_y, road_side,
+                            camera_origin_offset=(0., 0.),
+                            approach_distance=cfg.APPROACH_DISTANCE,
+                            min_closing=cfg.APPROACH_MIN_SPEED):
+    """Adapt the supplied coordinate.py output (front camera) to our contract.
+
+    CoordinateProcessor already outputs x along lane (origin at camera),
+    y relative to lane centre, and vx/vy in that lane frame. Do NOT apply a
+    second BEV, y sign flip, or add robot.y to worker.y. The optional offset
+    is the camera origin relative to chassis centre in *lane* axes, metres.
+    For preview only, unknown offset may be passed as zero and labelled.
+    Real motion needs verified offset and frame; this method supplies neither
+    absolute longitudinal pose nor a calibrated enter_prob.
+    """
+    if road_side not in (-1,1) or not finite(line_y, approach_distance, min_closing):
+        raise ValueError('invalid_approach_config')
+    if not math.isclose(float(line_y),road_side*cfg.BOARD_WIDTH/2,abs_tol=1e-9):
+        raise ValueError('road_line_not_matching_outer_edge')
+    if approach_distance<=.20 or min_closing<0:
+        raise ValueError('invalid_approach_thresholds')
+    t=float(field(result,'t'))
+    dx,dy=map(float,camera_origin_offset)
+    if not finite(t,dx,dy): raise ValueError('invalid_snapshot_or_offset')
+    raw_robot=field(result,'robot')
+    robot={k:field(raw_robot,k) for k in ('ok','y','psi_deg','lane_width','lane_mode')}
+    if robot['ok'] is not True or robot['lane_mode']!='both':
+        raise ValueError('both_lane_edges_required')
+    if not finite(robot['y'],robot['psi_deg'],robot['lane_width']):
+        raise ValueError('invalid_robot_pose')
+    robot['y']=float(robot['y'])-dy
+    robot['t']=t
+    workers=field(result,'workers')
+    if workers is None: raise ValueError('missing_workers')
+    rows=[]
+    for w in workers:  # primary deliberately NOT used
+        wid=field(w,'id'); src=field(w,'src')
+        x,y,vx,vy=map(float,(field(w,'x'),field(w,'y'),field(w,'vx'),field(w,'vy')))
+        if not finite(x,y,vx,vy): raise ValueError('invalid_worker_pose')
+        distance=road_side*(line_y-y)
+        closing=road_side*vy
+        move=('to_line' if closing>min_closing else 'away' if closing<-min_closing
+              else 'along' if abs(vx)>min_closing else 'still')
+        zone=('block' if distance<=.20 else 'approach' if distance<=approach_distance and move=='to_line' else 'observe')
+        # This coordinate provider supplies velocity but no enter_prob. Use a
+        # simple approach trigger; do not fabricate a probability or trajectory.
+        rows.append(dict(t=t,id=wid,x=x+dx,y=y,distance=distance,vx=vx,vy=vy,
+                         zone=zone,move=move,enter_prob=None,src=src,
+                         visible=src=='meas',valid=src=='meas',
+                         will_enter_20cm=zone=='approach'))
+    return rows,robot

@@ -33,14 +33,15 @@ WHEEL_RADIUS = (
 # 원점: 기준 차선 중심의 지정된 고정점
 AREA_WIDTH_MIN = 0.60
 AREA_WIDTH_MAX = 0.60
-AREA_WIDTH = 0.60
+AREA_WIDTH = AREA_WIDTH_MIN
 STRAIGHT_TEST_LENGTH = 1.80
 
 LKAS_REFERENCE = 0.0
 # coordinate.py conventions: tape-center width differs from outer-edge width.
 BOARD_WIDTH = 0.60
-TAPE_WIDTH = 0.02
-LANE_WIDTH = 0.58
+TAPE_WIDTH = 0.010  # red tape, user-confirmed 1 cm each
+LANE_INNER_WIDTH = BOARD_WIDTH - 2*TAPE_WIDTH  # 0.58 m, between inner edges
+LANE_WIDTH = BOARD_WIDTH - TAPE_WIDTH  # 0.59 m, tape centres (coordinate.py convention)
 REFERENCE_LANE_WIDTH = BOARD_WIDTH
 LEFT_TAPE_OUTER_Y = BOARD_WIDTH / 2
 RIGHT_TAPE_OUTER_Y = -BOARD_WIDTH / 2
@@ -119,6 +120,15 @@ STOP_DELAY = None
 STOP_DISTANCE = None
 
 # 4. External coordinate interface (no calibration/vision here).
+# Both supplied NPZ files are FRONT-camera alternatives, not a stereo pair.
+FRONT_CALIBRATION = "calib.npz"
+FRONT_BOARD_CALIBRATION = "calib_board.npz"
+REAR_CALIBRATION = None
+COORDINATE_IMAGE_SIZE = (640, 480)
+# Camera origin relative to chassis centre in lane axes, measured in metres.
+# Keep None until verified. No guessed robot-centre offset in physical drive.
+FRONT_ORIGIN_OFFSET_LANE = None
+COORDINATE_ORIGIN_VERIFIED = False
 COORDINATE_FRAME_VERIFIED = False
 COORDINATE_MAX_ALIGNMENT_DEG = None
 COORDINATE_LANE_WIDTH_TOL = 0.12
@@ -136,6 +146,8 @@ ULTRASONIC_TIMEOUT = None
 # CUTIN_DISTANCE = 0.20은 prediction_side.py에서만 정의한다.
 # 아래 값은 오프라인 초기 설정이며 실물 검증 필요.
 DT = 0.1
+APPROACH_DISTANCE = 0.45
+APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera
 CLEAR_DISTANCE = 0.25
 CLEAR_HOLD = 0.5
 MAX_AGE = 0.25

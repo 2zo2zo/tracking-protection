@@ -7,7 +7,7 @@ import config as cfg
 from prediction_side import PredictionSide, CUTIN_DISTANCE, select_most_dangerous
 from target_position import calculate_target
 from cutin_side import CutinSide
-from coordinate_transform import CoordinateResultBridge
+from coordinate_transform import CoordinateResultBridge, adapt_coordinate_result
 
 
 # Synthetic geometry, matched to the offline simulator.
@@ -411,6 +411,47 @@ class TestCoordinateBridge(unittest.TestCase):
     def test_outer_edge(self):
         self.assertAlmostEqual(cfg.LEFT_TAPE_OUTER_Y,.30)
         self.assertAlmostEqual(cfg.RIGHT_TAPE_OUTER_Y,-.30)
+
+class TestSuppliedCoordinateAdapter(unittest.TestCase):
+    def snapshot(self):
+        return {"t":1., "robot":{"ok":True,"y":.05,"psi_deg":0.,"lane_width":cfg.LANE_WIDTH,"lane_mode":"both"},
+                "primary":{"id":999}, "workers":[
+                    {"id":1,"x":.4,"y":-.10,"vx":.1,"vy":.05,"src":"meas"},
+                    {"id":2,"x":.8,"y":-.20,"vx":.1,"vy":0.,"src":"meas"}]}
+
+    def test_tape_geometry(self):
+        self.assertAlmostEqual(cfg.LANE_INNER_WIDTH,.58)
+        self.assertAlmostEqual(cfg.LANE_WIDTH,.59)
+        self.assertAlmostEqual(cfg.BOARD_WIDTH,.60)
+
+    def test_all_workers_not_primary_and_no_double_transform(self):
+        workers,robot=adapt_coordinate_result(self.snapshot(),line_y=.30,road_side=1,camera_origin_offset=(.02,.01))
+        self.assertEqual([w['id'] for w in workers],[1,2])
+        self.assertAlmostEqual(workers[0]['x'],.42)
+        self.assertAlmostEqual(workers[0]['y'],-.10)
+        self.assertAlmostEqual(robot['y'],.04)
+        self.assertAlmostEqual(workers[0]['distance'],.40)
+        self.assertEqual(workers[0]['zone'],'approach')
+        self.assertIsNone(workers[0]['enter_prob'])
+        chosen,_=select_most_dangerous(workers,now_ts=1.)
+        self.assertEqual(chosen.id,1)
+
+    def test_right_side_closing_direction(self):
+        snap=self.snapshot();snap['workers'][0].update(y=.10,vy=-.05)
+        workers,_=adapt_coordinate_result(snap,line_y=-.30,road_side=-1)
+        self.assertAlmostEqual(workers[0]['distance'],.40)
+        self.assertTrue(workers[0]['will_enter_20cm'])
+
+    def test_prediction_only_not_valid_measurement(self):
+        snap=self.snapshot();snap['workers'][0]['src']='pred'
+        workers,_=adapt_coordinate_result(snap,line_y=.30,road_side=1)
+        self.assertFalse(workers[0]['visible'])
+        with self.assertRaises(ValueError):select_most_dangerous(workers,now_ts=1.)
+
+    def test_lane_loss_rejected(self):
+        snap=self.snapshot();snap['robot']['lane_mode']='left_only'
+        with self.assertRaises(ValueError):adapt_coordinate_result(snap,line_y=.30,road_side=1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

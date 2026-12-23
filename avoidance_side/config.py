@@ -31,16 +31,16 @@ WHEEL_RADIUS = (
 # 2. 실험 구역 / 고정 도로 좌표계
 # X: 도로 진행 방향, Y: 왼쪽 방향 (+)
 # 원점: 기준 차선 중심의 지정된 고정점
-AREA_WIDTH_MIN = 1.20
-AREA_WIDTH_MAX = 1.22
-AREA_WIDTH = AREA_WIDTH_MIN
+AREA_WIDTH_MIN = 0.60
+AREA_WIDTH_MAX = 0.60
+AREA_WIDTH = 0.60
 STRAIGHT_TEST_LENGTH = 1.80
 
 LKAS_REFERENCE = 0.0
 # coordinate.py conventions: tape-center width differs from outer-edge width.
 BOARD_WIDTH = 0.60
-TAPE_WIDTH = 0.020  # upstream estimate; verify with ruler
-LANE_WIDTH = BOARD_WIDTH - TAPE_WIDTH
+TAPE_WIDTH = 0.02
+LANE_WIDTH = 0.58
 REFERENCE_LANE_WIDTH = BOARD_WIDTH
 LEFT_TAPE_OUTER_Y = BOARD_WIDTH / 2
 RIGHT_TAPE_OUTER_Y = -BOARD_WIDTH / 2

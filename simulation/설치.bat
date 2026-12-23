@@ -3,19 +3,21 @@ chcp 65001 >nul
 title road-safety-robot setup
 cd /d "%~dp0"
 
-if exist ".venv\Scripts\python.exe" goto install
+set "CHECK=import sys; sys.exit(sys.version_info[:2] != (3, 13))"
+".venv\Scripts\python.exe" -c "%CHECK%" >nul 2>nul
+if not errorlevel 1 goto install
 
 set "PY="
-py -3.11 -c "" >nul 2>nul
-if not errorlevel 1 set "PY=py -3.11"
+py -3.13 -c "" >nul 2>nul
+if not errorlevel 1 set "PY=py -3.13"
 if defined PY goto create
-python -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))" >nul 2>nul
+python -c "%CHECK%" >nul 2>nul
 if not errorlevel 1 set "PY=python"
 if defined PY goto create
 
 echo.
-echo 파이썬 3.11이 없습니다.
-echo https://www.python.org/downloads/release/python-3119/ 에서
+echo 파이썬 3.13이 없습니다.
+echo https://www.python.org/downloads/release/python-31317/ 에서
 echo "Windows installer (64-bit)"를 받아 설치한 뒤 이 파일을 다시 실행하세요.
 echo.
 pause
@@ -23,7 +25,8 @@ exit /b 1
 
 :create
 echo [1/2] 파이썬 환경을 만듭니다...
-%PY% -m venv .venv
+if exist ".venv" echo 다른 버전으로 만든 .venv 폴더를 비우고 다시 만듭니다.
+%PY% -m venv --clear .venv
 if errorlevel 1 goto failed
 
 :install

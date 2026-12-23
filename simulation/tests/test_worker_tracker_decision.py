@@ -1,6 +1,7 @@
-"""worker_tracker/core.py의 판단 (설계서 ③의 4~7번)."""
+"""worker_tracker/core.py의 판단 (설계서 ③의 4~5번, 다음 움직임)."""
 import math
 
+import numpy as np
 import pytest
 
 import messages
@@ -50,7 +51,7 @@ def test_zone_order_when_walking_to_line(cfg, noise, miss):
 
 @pytest.mark.parametrize("border, start, zones", [
     (0.45, 0.55, ["observe", "approach"]),
-    (0.25, 0.40, ["observe", "approach", "block"]),
+    (0.20, 0.40, ["observe", "approach", "block"]),
 ])
 def test_zone_does_not_flicker_at_border(cfg, border, start, zones):
     """경계까지 걸어온 뒤 경계 앞뒤 1.5cm를 계속 오간다."""
@@ -68,7 +69,6 @@ def test_returns_to_observe_when_leaving(cfg):
     path = walk_then_stop((1.4, -0.3), (1.4, -0.55), 0.12)
     out = run(cfg, [lambda t: (1.4, -0.5 + 0.12 * t) if t < 5 / 3 else path(t - 5 / 3)], 5)
     assert changes([m["workers"][0]["zone"] for _, m in out]) == ["observe", "approach", "observe"]
-    assert changes([m["target_id"] for _, m in out]) == [None, 1, None]
 
 
 def test_standing_or_leaving_worker_is_not_approaching(cfg):
@@ -100,34 +100,71 @@ def test_blind_spot_is_removed_after_predict_max(cfg):
     assert at(out, lost + 5.5)["workers"] == []
 
 
-# ---------- 대상 ----------
-def test_target_is_the_one_reaching_line_first(cfg):
-    """라인에 더 가까운 사람이 아니라 먼저 도달할 사람을 고른다."""
+# ---------- 다음 움직임 ----------
+@pytest.mark.parametrize("velocity, move", [
+    ((0, 0.12), "to_line"), ((0, -0.12), "away"), ((0.15, 0), "along"), ((-0.15, 0), "along"), ((0, 0), "still"),
+    ((0.15, 0.1), "to_line")])       # 비스듬히 걸어도 라인 쪽이 먼저
+def test_move_direction(cfg, velocity, move):
+    out = run(cfg, [line((1.4, -0.45), velocity)], 2)
+    moves = [m["workers"][0]["move"] for t, m in out if t > 1.4]
+    assert moves.count(move) >= 0.8 * len(moves)        # 느린 걸음은 잠깐 멈춤으로 보일 수 있다
+
+
+def test_move_probs_cover_every_case(cfg):
+    """네 가지를 모두 보내고 합은 1이다. move는 그중 가장 큰 것이다."""
+    out = run(cfg, [walk_then_stop((1.2, -0.55), (1.2, -0.3), 0.12), line((1.5, -0.5), (0.1, 0.0))], 5)
+    workers = [w for _, m in out for w in m["workers"]]
+    assert workers
+    for w in workers:
+        probs = w["move_probs"]
+        assert set(probs) == set(messages.MOVES) and sum(probs.values()) == pytest.approx(1)
+        assert min(probs.values()) >= 0 and probs[w["move"]] == max(probs.values())
+
+
+def test_move_probs_survive_rounding(cfg):
+    """한쪽으로 확실해도 계산 오차로 1을 넘지 않는다. 넘으면 메시지를 만들 때 오류가 난다."""
     core = WorkerTrackerCore(cfg)
-    paths = [line((1.3, -0.38), (0, 0.08)), line((1.7, -0.55), (0, 0.2))]
-    for t, channel, msg in events(paths, 1, cfg, robot=lambda t: ROBOT):
-        getattr(core, "on_" + channel)(msg, t)
-    m = core.update(1.0)        # 두 사람이 같은 순간에 처음으로 접근 구간이 된다
-    slow, fast = sorted(m["workers"], key=lambda w: w["x"])
-    assert slow["zone"] == fast["zone"] == "approach"
-    assert slow["dist_to_line"] < fast["dist_to_line"]
-    assert m["target_id"] == fast["id"]
+    core._add(1.0, -0.3, np.eye(2) * 0.001, 0)
+    track = core.tracks[0]
+    track.quick.P[2, 2] = track.quick.P[3, 3] = 0.02 ** 2
+    for i in range(400):
+        track.quick.x[2:] = math.cos(i) * i / 400, math.sin(i) * i / 400
+        assert max(core._move_probs(track).values()) <= 1
 
 
-def test_target_stays_until_observe(cfg):
-    """대상이 정해진 뒤 더 빨리 도달할 사람이 나타나도, 둘 다 approach면 바꾸지 않는다."""
-    slow = line((1.3, -0.46), (0, 0.08))
-    out = run(cfg, [slow, lambda t: (1.7, -0.55 + 0.2 * max(0, t - 1))], 2.3)
-    assert changes([m["target_id"] for _, m in out]) == [None, at(out, 2)["target_id"]]
-    target = next(w for w in out[-1][1]["workers"] if w["id"] == out[-1][1]["target_id"])
-    assert target["x"] == pytest.approx(0.4, abs=0.05)
-    assert all(w["zone"] != "observe" for w in out[-1][1]["workers"])
+def test_move_probs_follow_the_walk(cfg):
+    """걸어올 때는 라인 쪽이, 멈춘 뒤에는 멈춤이 커진다."""
+    out = run(cfg, [walk_then_stop((1.4, -0.55), (1.4, -0.3), 0.12)], 5)       # 약 2.1초에 멈춘다
+    walking, stopped = (at(out, t)["workers"][0]["move_probs"] for t in (1.9, 4.5))
+    assert walking["to_line"] > 0.5 > walking["still"] and walking["to_line"] > 4 * walking["away"]
+    assert stopped["still"] > 0.5 and stopped["to_line"] < 0.3
+
+
+def test_move_probs_fade_while_hidden(cfg):
+    """안 보이는 동안에는 점점 덜 확신한다."""
+    out = run(cfg, [walk_then_stop((1.5, -0.54), BESIDE, 0.3)], 6)
+    hidden = [max(m["workers"][0]["move_probs"].values()) for _, m in out if m["workers"] and not m["workers"][0]["visible"]]
+    assert len(hidden) > 20 and hidden[-1] < hidden[0]
+
+
+def test_enter_prob_orders_workers(cfg):
+    """곧 들어올 사람 > 가까이 서 있는 사람 > 멀리 서 있거나 멀어지는 사람. 차단 구간 안이면 1이다."""
+    paths = [line((1.2, -0.57), (0, 0.155)), line((1.4, -0.28), (0, 0)), line((1.6, -0.5), (0, 0)),
+             line((1.75, -0.3), (0, -0.1)), line((1.95, -0.1), (0, 0))]
+    m = at(run(cfg, paths, 2.2), 2)
+    walking, near, far, leaving, inside = (worker_at(m, x)["enter_prob"] for x in (0.3, 0.5, 0.7, 0.65, 1.05))
+    assert inside == 1.0 and walking > 0.7 and walking > near > far and leaving < 0.3 and far < 0.05
+
+
+def test_new_worker_is_uncertain(cfg):
+    """막 발견한 사람은 속도를 모르므로 어느 가능성도 크다고 하지 않는다."""
+    worker = run(cfg, [line((1.4, -0.35), (0, 0))], 0.2)[0][1]["workers"][0]
+    assert max(worker["move_probs"].values()) < 0.4 and 0.1 < worker["enter_prob"] < 0.9
 
 
 def late_walker(t):
-    """4초부터 라인 앞 0.2m까지 갔다가, 7초부터 0.33m로 물러난다."""
-    y = -0.55 + 0.2 * min(max(0, t - 4), 1.75)
-    return 1.7, y - 0.1 * min(max(0, t - 7), 1.3)
+    """4초부터 라인 앞 0.15m까지 걸어간다."""
+    return 1.7, -0.55 + 0.2 * min(max(0, t - 4), 2)
 
 
 def worker_at(m, x):
@@ -135,64 +172,42 @@ def worker_at(m, x):
     return min(m["workers"], key=lambda w: abs(w["x"] - x))
 
 
-def test_target_changes_to_worker_in_block(cfg):
-    """A가 접근 구간에 멈춰 있는 동안 B가 차단 구간에 들어가면 대상이 B로 바뀐다."""
-    out = run(cfg, [walk_then_stop((1.3, -0.5), (1.3, -0.35), 0.12), late_walker], 10)
-    a, b = worker_at(at(out, 3), 0.4)["id"], worker_at(at(out, 3), 0.8)["id"]
-    assert changes([m["target_id"] for _, m in out]) == [None, a, b]        # 한 번만 바뀐다
-    first = next(m for _, m in out if m["target_id"] == b)
-    assert worker_at(first, 0.4)["zone"] == "approach" and worker_at(first, 0.8)["zone"] == "block"
-    assert worker_at(out[-1][1], 0.8)["zone"] == "approach"                 # B가 물러나도 A로 되돌아가지 않는다
-
-
-def test_target_prefers_block_over_faster_approach(cfg):
-    """처음 고를 때도 이미 차단 구간에 서 있는 사람이 먼저다."""
-    core = WorkerTrackerCore(cfg)
-    paths = [line((1.3, -0.22), (0, 0)), line((1.7, -0.55), (0, 0.25))]
-    for t, channel, msg in events(paths, 0.9, cfg, robot=lambda t: ROBOT):
-        getattr(core, "on_" + channel)(msg, t)
-    m = core.update(0.9)
-    assert (worker_at(m, 0.4)["zone"], worker_at(m, 0.8)["zone"]) == ("block", "approach")
-    assert m["target_id"] == worker_at(m, 0.4)["id"]
+def test_never_picks_a_target(cfg):
+    """가장 위험한 작업자는 다른 프로그램이 고른다. 구간은 사람마다 따로 정한다."""
+    out = run(cfg, [line((1.3, -0.15), (0, 0)), late_walker], 7, right=lambda t: 0.10)
+    assert {m["target_id"] for _, m in out} == {None}
+    assert (worker_at(at(out, 3), 0.4)["zone"], worker_at(at(out, 3), 0.8)["zone"]) == ("block", "observe")
+    assert [w["zone"] for w in out[-1][1]["workers"]] == ["block", "block"]
 
 
 # ---------- 우측 초음파 ----------
 BESIDE = (0.9, -0.32)       # 로봇 옆. 라인까지 0.32m라 거리만으로는 block이 아니다
 
 
-def test_target_held_by_robot_is_not_abandoned(cfg):
-    """초음파로 확인하며 막고 있는 사람은 다른 사람이 차단 구간에 와도 놓지 않는다."""
-    path = walk_then_stop((1.5, -0.54), BESIDE, 0.3)
-    out = run(cfg, [path, late_walker], 7, right=lambda t: 0.10 if t > 2 else None)
-    held = at(out, 3)["target_id"]
-    assert worker_at(at(out, 6.5), 0.8)["zone"] == "block"
-    assert {m["target_id"] for t, m in out if t > 3} == {held}
-    assert worker_at(at(out, 6.5), 0)["id"] == held
-
-
-def test_ultrasonic_blocks_and_holds_target(cfg):
-    """로봇 옆까지 다가와 막혀 선 사람은 PREDICT_MAX가 지나도 대상으로 남는다."""
+def test_ultrasonic_keeps_worker_beside_robot(cfg):
+    """로봇 옆까지 다가와 선 사람은 초음파가 재는 동안 PREDICT_MAX가 지나도 남는다. 구간은 거리로만 정한다."""
     path = walk_then_stop((1.5, -0.54), BESIDE, 0.3)        # 약 2.1초에 도착
     out = run(cfg, [path], 18, right=lambda t: 0.10 if 2 < t < 11 else None)
-    assert at(out, 1.6)["workers"][0]["zone"] == "approach"
     for t in (2.4, 6, 10.5):
-        m = at(out, t)
-        assert m["target_id"] == 1
-        assert (m["workers"][0]["zone"], m["workers"][0]["visible"]) == ("block", False)
+        worker, = at(out, t)["workers"]
+        assert worker["id"] == 1 and not worker["visible"] and worker["zone"] != "block"
+    assert at(out, 10.5)["workers"][0]["move"] == "still"
     assert at(out, 17)["workers"] == []         # 초음파에서 사라지고 5초 뒤
 
 
 @pytest.mark.parametrize("right", [0.20, None])
-def test_ultrasonic_far_or_missing_does_not_block(cfg, right):
-    out = run(cfg, [walk_then_stop((1.5, -0.54), BESIDE, 0.3)], 2.3, right=lambda t: right)
-    assert out[-1][1]["target_id"] == 1
-    assert "block" not in [w["zone"] for _, m in out for w in m["workers"]]
+def test_ultrasonic_far_or_missing_does_not_keep(cfg, right):
+    out = run(cfg, [walk_then_stop((1.5, -0.54), BESIDE, 0.3)], 9, right=lambda t: right)
+    assert out[-1][1]["workers"] == []
 
 
-def test_ultrasonic_ignores_target_away_from_robot(cfg):
-    out = run(cfg, [walk_then_stop((1.4, -0.52), (1.4, -0.35), 0.12)], 3, right=lambda t: 0.10)
-    assert out[-1][1]["target_id"] == 1
-    assert out[-1][1]["workers"][0]["zone"] == "approach"
+def test_ultrasonic_corrects_only_the_nearest(cfg):
+    """초음파는 한 명만 잰다. 로봇 옆에 없는 사람의 위치는 건드리지 않는다."""
+    out = run(cfg, [walk_then_stop((1.5, -0.54), BESIDE, 0.3), line((1.7, -0.5), (0, 0))], 8,
+              right=lambda t: 0.10 if t > 2 else None)
+    beside, other = (worker_at(out[-1][1], x) for x in (0, 0.8))
+    assert beside["y"] == pytest.approx(cfg["RIGHT_US_Y"] - 0.10, abs=0.03)
+    assert (other["x"], other["y"]) == pytest.approx((0.8, -0.377), abs=0.03) and other["visible"]
 
 
 # ---------- 출력 ----------
@@ -201,7 +216,6 @@ def test_all_workers_are_sent_in_either_mode(cfg):
     for mode in ("guard_line", "follow_worker"):
         out = run({**cfg, "mode": mode}, paths, 1)
         assert len(out[-1][1]["workers"]) == 3
-        assert out[-1][1]["target_id"] is None
 
 
 def test_output_uses_robot_coordinates(cfg):
@@ -239,20 +253,20 @@ def test_prediction_alone_does_not_block(cfg):
     out = run(cfg, [walk_then_stop((1.35, -0.52), (1.05, -0.34), 0.15)], 6)
     assert "block" not in [w["zone"] for _, m in out for w in m["workers"]]
     last = at(out, 5)["workers"][0]
-    assert last["zone"] == "approach" and not last["visible"] and at(out, 5)["target_id"] == last["id"]
+    assert last["zone"] == "approach" and not last["visible"] and last["enter_prob"] < 1
     assert last["dist_to_line"] >= cfg["ZONE_BLOCK"]
 
 
 def test_block_seen_by_camera_stays_block_when_hidden(cfg):
     """카메라로 차단 구간을 확인한 사람은 사각지대에 들어가도 block이다."""
-    out = run(cfg, [walk_then_stop((1.4, -0.22), (0.95, -0.22), 0.2)], 4)
+    out = run(cfg, [walk_then_stop((1.4, -0.17), (0.95, -0.17), 0.2)], 4)
     hidden = [w for _, m in out for w in m["workers"] if not w["visible"]]
     assert hidden and {w["zone"] for w in hidden} == {"block"}
 
 
 def test_hidden_worker_blocks_when_seen_again(cfg):
     """사각지대에서 라인 쪽으로 가다가 후방 카메라에 다시 보이면 바로 block이 된다."""
-    out = run(cfg, [line((1.5, -0.42), (-0.3, 0.06))], 4)
+    out = run(cfg, [line((1.5, -0.42), (-0.3, 0.09))], 4)
     seen_again = next(t for t, m in out if t > 2 and m["workers"] and m["workers"][0]["visible"]
                       and m["workers"][0]["x"] < 0)
     assert "block" not in [w["zone"] for t, m in out if t < seen_again for w in m["workers"]]
@@ -266,5 +280,4 @@ def test_held_position_follows_ultrasonic(cfg):
               robot=lambda t: (0.9 - 0.03 * max(0.0, t - 4), -0.123))
     for t, right in ((3.8, 0.12), (8.5, 0.10)):
         w = at(out, t)["workers"][0]
-        assert w["zone"] == "block"
         assert (w["x"], w["y"]) == pytest.approx((cfg["RIGHT_US_X"], cfg["RIGHT_US_Y"] - right), abs=0.03)

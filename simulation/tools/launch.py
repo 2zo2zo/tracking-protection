@@ -3,6 +3,7 @@
 "시뮬레이터 실행.bat"   python tools/launch.py              LAUNCH.PROGRAMS 중 만들어진 것 + monitor
 "Pi 성능으로 실행.bat"  python tools/launch.py --pi         PI.PROGRAMS를 pi_run으로 Pi 5 성능에 맞춰 실행
 "내 코드 실행.bat"      python tools/launch.py --code 파일 [옵션]  그 파일을 가상 부품과 함께 실행
+우분투에서는 같은 이름의 .sh를 쓴다. --pi는 윈도우에서만 된다.
 
 아직 없는 프로그램이 할 일은 시뮬레이터가 대신한다.
 """
@@ -96,6 +97,8 @@ def main():
     args = ap.parse_args()
     if args.code == []:
         ap.error("--code 뒤에 파이썬 파일을 적으세요")
+    if args.pi and sys.platform != "win32":
+        sys.exit("Pi 5 성능으로 실행하기는 윈도우에서만 됩니다.")
     options = args.code[1:] if args.code else []
     args.code = Path(args.code[0]) if args.code else None
     cfg = load_config()

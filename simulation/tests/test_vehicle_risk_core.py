@@ -5,7 +5,9 @@ import random
 import pytest
 
 import messages
-from fake import car_detection, events, line, vehicle_config
+from detector.ground import Ground
+from fake import (IMAGE_H, IMAGE_W, VEHICLE_LENGTH, VEHICLE_WIDTH, car_detection, events, line,
+                  vehicle_config)
 from vehicle_risk.core import VehicleRiskCore
 
 ROBOT = (1.6, -0.123)
@@ -187,14 +189,19 @@ def test_no_output_when_input_stops(cfg):
 
 # ---------- 화면에 잘린 박스 ----------
 def drive(cfg, speed, distance=1.4, noise=0.0, seed=0, extra=lambda obj: [], stop=None, duration=None,
-          core=None):
-    """실물처럼 박스에서 위치를 구한 탐지로 본 접근. [(실제 거리, vehicle_risk)]. stop = 멈추는 거리."""
+          core=None, fps=15, miss=0.0):
+    """실물처럼 박스에서 위치를 구한 탐지로 본 접근. [(실제 거리, vehicle_risk)].
+
+    stop = 멈추는 거리, fps = 초당 탐지 횟수, miss = 탐지 누락 확률.
+    """
     core, rng, out = core or VehicleRiskCore(cfg), random.Random(seed), []
-    for i in range(round((duration or (distance + 0.8) / speed) * 15)):
-        t = i / 15
+    for i in range(round((duration or (distance + 0.8) / speed) * fps)):
+        t = i / fps
         gap = distance - speed * t if stop is None else max(stop, distance - speed * t)
         obj = car_detection((-gap - core.half_length, LANE1 - ROBOT[1]), cfg)
         core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=t), t)
+        if miss and rng.random() < miss:
+            obj = None
         if obj:
             obj["ground"] = [v + rng.gauss(0, noise) for v in obj["ground"]]
         core.on_detections(messages.make_detections("rear", [obj, *extra(obj)] if obj else [], t=t), t)
@@ -257,3 +264,102 @@ def test_car_stopping_near_robot_is_cleared(cfg):
     stopped = (1.4 - 0.35) / 0.3
     limit = stopped + cfg["VEHICLE_RISK"]["PREDICT_MAX"] + cfg["VEHICLE_RISK"]["HOLD"] + 0.2
     assert all(m["level"] == 0 for i, (_, m) in enumerate(out) if i / 15 > limit)
+
+
+# ---------- 느린 탐지 ----------
+@pytest.mark.parametrize("fps", [5, 7.5, 10, 30])
+@pytest.mark.parametrize("speed", [0.3, 0.5])
+def test_danger_is_reached_at_any_detection_rate(cfg, fps, speed):
+    """탐지가 느려 AVG_FRAMES를 다 못 모아도, 빨라서 MIN_TIME 전에 다 모아도 3단계가 제때 켜진다."""
+    first = first_ttc(drive(cfg, speed, distance=1.2, fps=fps), speed)
+    assert first.get(3, 0) == pytest.approx(1.0, abs=0.35)
+
+
+def test_danger_is_reached_with_slow_and_missed_detections(cfg):
+    """초당 5번에 20%를 놓치면 차가 보이는 동안 네 번을 못 볼 때도 있어, 열에 아홉 번 이상인지 본다."""
+    outs = [drive(cfg, 0.3, distance=1.2, noise=0.015, seed=seed, fps=5, miss=0.2) for seed in range(50)]
+    assert sum(first_ttc(out, 0.3).get(3, 0) > 0.5 for out in outs) >= 45
+
+
+@pytest.mark.parametrize("fps, frames", [(5, 4), (7.5, 6), (15, 10), (30, 10)])
+def test_frames_needed_for_speed(cfg, fps, frames):
+    """AVG_FRAMES가 모이거나, MIN_FRAMES 이상이 MIN_TIME 넘게 모이면 속도를 구한다."""
+    core = VehicleRiskCore(cfg)
+    core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=0.0), 0.0)
+    speeds = []
+    for i in range(12):
+        t = i / fps
+        vehicle = messages.make_object("car", 0.8, [300, 100, 500, 300], [-1.2 + 0.3 * t, 0.413])
+        core.on_detections(messages.make_detections("rear", [vehicle], t=t), t)
+        speeds.append(core._speed(core.tracks[0]))
+    assert speeds[:frames - 1] == [0.0] * (frames - 1)
+    assert speeds[frames - 1:] == pytest.approx([0.3] * (13 - frames))
+
+
+@pytest.mark.parametrize("fps", [5, 7.5, 15])
+def test_standing_car_with_noise_is_ignored(cfg, fps):
+    """막 나타난 서 있는 차의 위치가 떨려도 경고하지 않는다."""
+    for seed in range(30):
+        out = drive(cfg, 0.3, distance=0.8, stop=0.8, noise=0.015, seed=seed, fps=fps, duration=4)
+        assert all(m["level"] == 0 for _, m in out), seed
+
+
+# ---------- 이어서 오는 차량 ----------
+def follow(cfg, speeds, gap, merge=False, noise=0.015, seed=0):
+    """앞차와 gap만큼 뒤의 차가 함께 온다. [(뒤차의 실제 TTC, 단계)].
+
+    뒤차는 앞차에 가려지지 않은 띠만 보인다. merge면 앞차가 가까울 때 YOLO처럼 두 차를 한 박스로 묶는다.
+    """
+    core, rng, out = VehicleRiskCore(cfg), random.Random(seed), []
+    ground = Ground(cfg, "rear", IMAGE_W, IMAGE_H)
+    focal = IMAGE_W / 2 / math.tan(math.radians(cfg["REAR_FOV_DEG"] / 2))
+    y, second = LANE1 - ROBOT[1], 1.2 + VEHICLE_LENGTH + gap
+    for i in range(round(second / speeds[1] * 15)):
+        t = i / 15
+        d1, d2 = 1.2 - speeds[0] * t, second - speeds[1] * t
+        front = car_detection((-d1 - core.half_length, y), cfg) if d1 > -0.9 else None
+        boxes = [front["bbox"]] if front else []
+        back = car_detection((-d2 - core.half_length, y), cfg)
+        if back:
+            x1, y1, x2, y2 = back["bbox"]
+            if d1 + VEHICLE_LENGTH > 0:         # 앞차 뒤쪽 모서리부터 오른쪽은 가려진다
+                x2 = min(x2, IMAGE_W / 2 + focal * (y - VEHICLE_WIDTH / 2) / (d1 + VEHICLE_LENGTH))
+            if merge and front and d1 < 0.35:
+                boxes = [[min(x1, front["bbox"][0]), min(y1, front["bbox"][1]), IMAGE_W, max(y2, front["bbox"][3])]]
+            elif x2 - x1 >= 12:
+                boxes.append([x1, y1, x2, y2])
+        objects = [messages.make_object("car", 0.8, b, [v + rng.gauss(0, noise) for v in
+                   ground.locate((b[0] + b[2]) / 2, b[3])]) for b in boxes]
+        core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=t), t)
+        core.on_detections(messages.make_detections("rear", objects, t=t), t)
+        out.append((d2 / speeds[1], core.update(t)["level"]))
+    return out
+
+
+def danger_share(out):
+    """뒤차가 0.8초 안에 닿을 동안 3단계였던 비율"""
+    levels = [level for ttc, level in out if 0 < ttc < 0.8]
+    return levels.count(3) / len(levels)
+
+
+@pytest.mark.parametrize("speeds, gap", [((0.3, 0.3), 0.1), ((0.3, 0.35), 0.1), ((0.2, 0.5), 0.3), ((0.5, 0.5), 0.3)])
+def test_following_car_partly_hidden(cfg, speeds, gap):
+    """앞차에 일부가 가려진 뒤차는 y가 라인 쪽으로 치우쳐 나오지만, 옆면을 앞면으로 착각해 경고를 끄지 않는다."""
+    shares = [danger_share(follow(cfg, speeds, gap, seed=seed)) for seed in range(15)]
+    assert min(shares) > 0.8
+
+
+@pytest.mark.parametrize("speeds, gap", [((0.5, 0.5), 0.1), ((0.5, 0.5), 0.3), ((0.3, 0.35), 0.3), ((0.3, 0.35), 0.6)])
+def test_following_car_merged_with_front_car(cfg, speeds, gap):
+    """두 차가 한 박스로 묶여도 대부분 3단계를 유지한다. 가려진 동안은 예측이라 매번은 아니다."""
+    shares = [danger_share(follow(cfg, speeds, gap, merge=True, seed=seed)) for seed in range(15)]
+    assert sum(shares) / len(shares) > 0.7
+
+
+def test_single_car_is_never_marked_behind(cfg):
+    """앞차 뒤의 차에만 쓰는 규칙이 한 대뿐인 차의 판단을 바꾸지 않는다."""
+    for seed in range(10):
+        for stop in (None, 0.5):
+            core = VehicleRiskCore(cfg)
+            drive(cfg, 0.3, noise=0.03, seed=seed, stop=stop, duration=4, core=core)
+            assert core.tracks and not any(track.behind for track in core.tracks)

@@ -99,7 +99,8 @@ def test_detector_speed_limit(cfg):
 
 
 def test_state_direction_switches_line_camera(sim, boss):
-    run(sim, 0.2, lambda: boss.send("state", m.make_state("patrol", "backward")))
+    run(sim, 0.2, lambda: boss.send("state", m.make_state("patrol", "backward", 4)))
+    assert sim.block_target() == 4
     assert sim.direction == "backward"
 
 

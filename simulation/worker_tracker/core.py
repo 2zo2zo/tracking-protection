@@ -1,4 +1,6 @@
-"""작업자 추적과 차단 대상 판단 (설계서 "③ 작업자 추적·차단").
+"""작업자 추적: 번호, 위치, 라인까지 거리, 다음 움직임 (설계서 "③ 작업자 추적·차단"의 1~5번).
+
+막을 대상(가장 위험한 작업자)은 고르지 않는다. 모든 작업자를 똑같이 보내고 target_id는 항상 None이다.
 
 ZeroMQ와 시계를 쓰지 않는다. 메시지 dict와 현재 시각 t를 받는다.
 추적은 모두 트랙 좌표에서 하므로 전방·후방 카메라가 같은 추적 목록을 쓴다.
@@ -7,14 +9,32 @@ import math
 from collections import deque
 from dataclasses import dataclass
 
+import numpy as np
+
 import messages
 from worker_tracker.kalman import ConstantVelocityKalman
+
+DIRECTIONS = 24         # 걷는 방향을 나누는 수
+
+
+@dataclass
+class Camera:
+    x: float            # 로봇 좌표 x
+    yaw: float          # 보는 방향 rad (전방 0, 후방 pi, 왼쪽으로 틀어지면 +)
+    tan: float          # 화각 절반의 tan
+    near: float         # 화면 맨 아래에 보이는 바닥까지의 거리. 이보다 가까우면 발이 안 보인다
+
+    def view(self, x, y):
+        """로봇 좌표 (x, y)를 카메라가 보는 방향의 거리와 왼쪽 거리로 바꾼다."""
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        return c * (x - self.x) + s * y, -s * (x - self.x) + c * y
 
 
 @dataclass
 class Track:
     id: int
     kf: ConstantVelocityKalman
+    quick: ConstantVelocityKalman   # 걸음의 변화를 빨리 따라가는 필터. 다음 움직임에만 쓴다
     last_seen: float                # 마지막으로 탐지된 시각
     last_expected: float            # 마지막으로 탐지됐거나 사각지대에 있던 시각
     last_held: float = -math.inf    # 마지막으로 우측 초음파가 옆에 있다고 확인한 시각
@@ -31,19 +51,33 @@ class WorkerTrackerCore:
         self.zone_approach, self.zone_block = cfg["ZONE_APPROACH"], cfg["ZONE_BLOCK"]
         self.half_length = cfg["ROBOT_LENGTH"] / 2
         self.sensor_x, self.sensor_y = cfg["RIGHT_US_X"], cfg["RIGHT_US_Y"]
-        # 카메라별 (x 위치, 보는 방향, 화각 절반의 tan)
-        self.cameras = {
-            "front": (cfg["FRONT_CAM_X"], 1, math.tan(math.radians(cfg["FRONT_FOV_DEG"] / 2))),
-            "rear": (cfg["REAR_CAM_X"], -1, math.tan(math.radians(cfg["REAR_FOV_DEG"] / 2))),
-        }
+        self.feet_row = cfg["CAMERA"]["HEIGHT"] - 1 - self.p["FEET_EDGE"]
+        self.cameras = {"front": self._camera(cfg, "FRONT", 0.0), "rear": self._camera(cfg, "REAR", math.pi)}
+        self.walks = self._walks()
         self.tracks = []
         self.next_id = 1
-        self.target_id = None
         self.half_width = cfg["ROBOT_WIDTH"] / 2
         self.odom = deque()     # (t, x, y, yaw), 최근 max_age초
         self.line_fix = (0.0, 0.0)      # 라인으로 구한 odom의 (y, yaw) 보정량
         self.ultrasonic = None
         self.camera_t = {camera: -math.inf for camera in self.cameras}      # 카메라별 마지막 촬영 시각
+
+    @staticmethod
+    def _camera(cfg, name, direction):
+        tan = math.tan(math.radians(cfg[name + "_FOV_DEG"] / 2))
+        down = math.atan(tan * cfg["CAMERA"]["HEIGHT"] / cfg["CAMERA"]["WIDTH"]) - math.radians(cfg[name + "_CAM_PITCH_DEG"])
+        return Camera(cfg[name + "_CAM_X"], direction + math.radians(cfg.get(name + "_CAM_YAW_DEG", 0)), tan,
+                      cfg[name + "_CAM_Z"] / math.tan(down) if down > 0 else math.inf)
+
+    def _walks(self):
+        """가정하는 걸음 [(vx, vy, 움직임)]. 모든 방향을 고르게 본다."""
+        out, slow = [], self.p["APPROACH_SPEED_MIN"]
+        for speed in self.p["MOVE_SPEEDS"]:
+            for i in range(DIRECTIONS):
+                angle = math.tau * i / DIRECTIONS
+                vx, vy = speed * math.cos(angle), speed * math.sin(angle)
+                out.append((vx, vy, "to_line" if vy > slow else "away" if vy < -slow else "along"))
+        return out
 
     # ---------- 입력 ----------
     def on_odom(self, msg, t):
@@ -70,24 +104,29 @@ class WorkerTrackerCore:
         if self._stale(msg, t) or pose is None:
             return
         self.camera_t[msg["camera"]] = max(self.camera_t[msg["camera"]], msg["t"])
-        points = []
+        camera, points = self.cameras[msg["camera"]], []        # points = [(x, y, 오차 공분산)], 트랙 좌표
         for obj in msg["objects"]:
-            if obj["cls"] != "person" or self._too_tall(obj, msg["camera"]):
+            if obj["cls"] != "person" or self._too_tall(obj, camera):
                 continue
-            x, y = self._to_track(obj["ground"], pose)
+            ground, noise = self._measure(obj, camera, pose[2])
+            x, y = self._to_track(ground, pose)
             if y >= -self.lane_width:       # 라인을 넘은 쪽(y > 0)은 아래에서 기존 추적에만 쓴다
-                points.append((x, y))
+                points.append((x, y, noise))
         for track in self.tracks:
             track.kf.predict(msg["t"])
+            track.quick.predict(msg["t"])
             _, track.kf.x[1], _, track.kf.x[3] = self._state_at(track, msg["t"])
+            if not self._visible(track, msg["t"]):
+                track.quick.x = track.kf.x.copy()       # 안 보이는 동안 따로 멀어지지 않게 한다
         pairs, rest = self._match(points)
         for track, point in pairs:
             track.kf.update(*point)
+            track.quick.update(*point)
             track.last_seen = track.last_expected = max(track.last_seen, msg["t"])
             self._confirm(track)
-        for x, y in rest:
+        for x, y, noise in rest:
             if y <= 0:
-                self._add(x, y, msg["t"])
+                self._add(x, y, noise, msg["t"])
         self._prune(t)
 
     # ---------- 출력 ----------
@@ -100,28 +139,22 @@ class WorkerTrackerCore:
         if pose is None or t - min(self.camera_t.values()) > self.max_age:
             return None
         self._prune(t)
+        self._hold_beside(pose, t)
         for track in self.tracks:
             _, y, _, vy = self._state_at(track, t)
             # 안 보이는 동안에는 예측으로 block이 되지 않는다. 확인된 block만 이어 간다
             before = track.zone if self._visible(track, t) or track.zone != "block" else track.seen_zone
             track.zone = self._zone(before, y, vy, track.kf.vy_std())
-        target = self._select_target(t)
-        self.target_id = target.id if target else None
-        if target and self._beside_robot(target, pose, t):
-            target.zone = "block"
-            target.last_held = t
-            if not self._visible(target, t):
-                # 막혀 서 있는 사람의 위치를 초음파로 계속 고친다
-                target.kf.hold(t, self._to_track((self.sensor_x, self.sensor_y - self.ultrasonic["right"]), pose))
-                self._confirm(target)
         workers = []
         c, s = math.cos(pose[2]), math.sin(pose[2])
         for track in self.tracks:
             x, y, vx, vy = self._state_at(track, t)
+            probs = self._move_probs(track)
             workers.append(messages.make_worker(
                 track.id, *self._to_robot((x, y), pose), c * vx + s * vy, -s * vx + c * vy,
-                abs(y), track.zone, self._visible(track, t)))
-        return messages.make_workers(workers, self.target_id, t=t)
+                abs(y), track.zone, self._visible(track, t),
+                move=max(probs, key=probs.get), enter_prob=self._enter_prob(track, y, vy, t), move_probs=probs))
+        return messages.make_workers(workers, None, t=t)
 
     def tracks_at(self, t):
         """시각 t의 추적 목록. 위치·속도는 트랙 좌표 (속도는 바닥 기준)."""
@@ -173,15 +206,37 @@ class WorkerTrackerCore:
 
         화면에 잘린 박스는 키가 작게 나오므로 아주 가까운 실제 사람은 거르지 못할 수 있다.
         """
-        cam_x, side, tan = self.cameras[camera]
-        focal = self.p["IMAGE_WIDTH"] / 2 / tan
-        depth = (obj["ground"][0] - cam_x) * side
+        focal = self.p["IMAGE_WIDTH"] / 2 / camera.tan
+        depth, _ = camera.view(*obj["ground"])
         return (obj["bbox"][3] - obj["bbox"][1]) * depth / focal > self.p["PERSON_MAX_HEIGHT"]
 
     def _in_blind_spot(self, x, y):
-        """로봇 좌표 (x, y)가 두 카메라에 안 보일 수 있는 곳인지. 예측 오차만큼 넓게 본다."""
-        return not any(abs(y) <= ((x - cam_x) * side - self.p["MATCH_DIST"]) * tan
-                       for cam_x, side, tan in self.cameras.values())
+        """로봇 좌표 (x, y)에 선 사람의 발이 두 카메라에 안 보일 수 있는지. 예측 오차만큼 넓게 본다."""
+        for camera in self.cameras.values():
+            depth, side = camera.view(x, y)
+            depth -= self.p["MATCH_DIST"]
+            if depth >= camera.near and abs(side) <= depth * camera.tan:
+                return False
+        return True
+
+    # ---------- 측정 오차 ----------
+    def _measure(self, obj, camera, robot_yaw):
+        """탐지 하나의 (로봇 좌표 위치, 트랙 좌표 오차 공분산). 카메라에서 멀수록 오차가 크다.
+
+        박스 아래가 화면 끝에 닿으면 발이 잘린 것이다. 그때 ground는 실제보다 멀리 나온다.
+        사람은 카메라와 ground 사이 어딘가에 있으므로, 그 가운데에 있고 오차가 그 절반만큼 크다고 본다.
+        """
+        x, y = obj["ground"]
+        (a, b), (c, d) = self.p["POS_NOISE_FORWARD"], self.p["POS_NOISE_SIDE"]
+        depth, side = camera.view(x, y)
+        extra = 0.0, 0.0
+        if obj["bbox"][3] >= self.feet_row:
+            x, y, depth, side = (x + camera.x) / 2, y / 2, depth / 2, side / 2
+            extra = depth, side
+        forward, sideways = math.hypot(a + b * depth ** 2, extra[0]), math.hypot(c + d * depth, extra[1])
+        turn = robot_yaw + camera.yaw
+        R = np.array([[math.cos(turn), -math.sin(turn)], [math.sin(turn), math.cos(turn)]])
+        return (x, y), R @ np.diag([forward ** 2, sideways ** 2]) @ R.T
 
     # ---------- 판단 ----------
     def _confirm(self, track):
@@ -217,29 +272,54 @@ class WorkerTrackerCore:
         closing = vy >= max(self.p["APPROACH_SPEED_MIN"], self.p["APPROACH_SPEED_SIGMA"] * vy_std)
         return "approach" if dist < self.zone_approach and closing else "observe"
 
-    def _select_target(self, t):
-        """막아야 할 작업자. 한 번 정하면 observe로 돌아가거나 사라질 때까지 바꾸지 않는다.
+    def _move_probs(self, track):
+        """다음 1초의 움직임별 가능성 {움직임: 0~1}, 합은 1.
 
-        예외: 대상이 아직 approach인데 다른 사람이 block이면 그 사람으로 바꾼다.
+        서 있을 때와 여러 방향으로 걸을 때의 속도 중 무엇이 추정 속도에 가까운지 비교한다.
         """
-        near = [k for k in self.tracks if k.zone != "observe"]
-        # 초음파로 확인하며 막고 있는 사람은 거리와 상관없이 block으로 친다
-        blocking = [k for k in near if k.zone == "block" or t - k.last_held <= self.max_age]
-        candidates = blocking or near
-        for track in candidates:
-            if track.id == self.target_id:
-                return track
-        return min(candidates, key=lambda k: self._time_to_line(*self._state_at(k, t)[1::2]), default=None)
+        _, _, vx, vy = map(float, track.quick.x)
+        var_x, var_y = float(track.quick.P[2, 2]), float(track.quick.P[3, 3])
+        still = self.p["MOVE_STILL"]
+        share = (1 - still) / len(self.walks)
+        cases = [(0.0, 0.0, "still", still)] + [(*walk, share) for walk in self.walks]
+        errors = [((vx - a) ** 2 / var_x + (vy - b) ** 2 / var_y) / 2 for a, b, _, _ in cases]
+        best = min(errors)          # 아주 빠른 사람도 0으로 나누지 않게 가장 가까운 것을 기준으로 한다
+        fits = [prior * math.exp(best - e) for (_, _, _, prior), e in zip(cases, errors)]
+        total, out = sum(fits), dict.fromkeys(messages.MOVES, 0.0)
+        for (_, _, move, _), fit in zip(cases, fits):
+            out[move] += fit / total
+        return {move: min(1.0, p) for move, p in out.items()}      # 계산 오차로 1을 넘지 않게
 
-    def _time_to_line(self, y, vy):
-        return max(0.0, -y) / max(vy, self.p["APPROACH_SPEED_MIN"])
+    def _enter_prob(self, track, y, vy, t):
+        """지금처럼 걸을 때 FORECAST_TIME 뒤에 차단 구간 안에 있을 가능성 (0~1).
+
+        순서를 비교하는 값이다. 멈추거나 돌아서는 사람을 모르므로 실제 비율보다 크게 나온다.
+        """
+        if track.zone == "block":
+            return 1.0
+        later = self.p["FORECAST_TIME"]
+        z = (y + vy * later + self.zone_block) / track.kf.y_std_at(t + later)
+        return 0.5 * (1 + math.erf(z / math.sqrt(2)))
+
+    def _hold_beside(self, pose, t):
+        """우측 초음파가 잰 사람의 위치를 고친다. 예상 위치가 센서에 가장 가까운 한 명으로 본다."""
+        beside = [k for k in self.tracks if self._beside_robot(k, pose, t)]
+        if not beside:
+            return
+        spot = self._to_track((self.sensor_x, self.sensor_y - self.ultrasonic["right"]), pose)
+        track = min(beside, key=lambda k: math.dist(self._state_at(k, t)[:2], spot))
+        track.last_held = t
+        if not self._visible(track, t):
+            track.kf.hold(t, spot)
+            track.quick.hold(t, spot)
+            self._confirm(track)
 
     def _beside_robot(self, track, pose, t):
-        """우측 초음파가 물체를 재고, 대상의 예상 위치도 로봇 오른쪽 옆인지."""
+        """우측 초음파가 물체를 재고, 작업자의 예상 위치도 로봇 오른쪽 옆인지."""
         us, limit = self.ultrasonic, self.p["ULTRASONIC_BLOCK"]
         if us is None or us["right"] is None or self._stale(us, t):
             return False
-        if t - track.last_held <= self.max_age:     # 이미 확인한 대상은 조금 멀어져도 유지
+        if t - track.last_held <= self.max_age:     # 이미 확인한 사람은 조금 멀어져도 유지
             limit += self.p["ZONE_HYSTERESIS"]
         x, y = self._to_robot(self._state_at(track, t)[:2], pose)
         return (us["right"] <= limit and abs(x) <= self.half_length
@@ -247,24 +327,32 @@ class WorkerTrackerCore:
 
     # ---------- 추적 목록 ----------
     def _match(self, points):
-        """MATCH_DIST 안에서 가까운 순서로 짝짓는다. [(track, 위치)], 짝이 없는 위치 목록."""
+        """가까운 순서로 짝짓는다. [(track, 측정)], 짝이 없는 측정 목록.
+
+        MATCH_DIST보다 멀어도, 예측과 측정의 오차로 설명되는 거리면 MATCH_MAX까지 같은 사람으로 본다.
+        오래 안 보인 추적은 넓게 잡히므로, 지금 보이는 추적이 먼저 고른다.
+        """
         near = []
         for i, track in enumerate(self.tracks):
-            for j, (x, y) in enumerate(points):
+            hidden = not self._visible(track, track.kf.t)
+            for j, (x, y, noise) in enumerate(points):
                 d = math.hypot(track.kf.x[0] - x, track.kf.x[1] - y)
-                if d <= self.p["MATCH_DIST"]:
-                    near.append((d, i, j))
+                if d <= self.p["MATCH_DIST"] or (
+                        d <= self.p["MATCH_MAX"] and track.kf.gate(x, y, noise) <= self.p["GATE_CHI2"]):
+                    near.append((hidden, d, i, j))
         pairs, used_i, used_j = [], set(), set()
-        for _, i, j in sorted(near):
+        for _, _, i, j in sorted(near):
             if i not in used_i and j not in used_j:
                 used_i.add(i)
                 used_j.add(j)
                 pairs.append((self.tracks[i], points[j]))
         return pairs, [p for j, p in enumerate(points) if j not in used_j]
 
-    def _add(self, x, y, t):
-        kf = ConstantVelocityKalman(x, y, t, self.p["POS_NOISE"], self.p["ACCEL_NOISE"], self.p["INIT_SPEED_STD"])
-        self.tracks.append(Track(self.next_id, kf, t, t))
+    def _add(self, x, y, noise, t):
+        kf = ConstantVelocityKalman(x, y, t, self.p["POS_NOISE"], self.p["ACCEL_NOISE"], self.p["INIT_SPEED_STD"], noise)
+        quick = ConstantVelocityKalman(x, y, t, self.p["POS_NOISE"], self.p["MOVE_ACCEL_NOISE"],
+                                       self.p["INIT_SPEED_STD"], noise)
+        self.tracks.append(Track(self.next_id, kf, quick, t, t))
         self.next_id += 1
 
     def _prune(self, t):

@@ -12,6 +12,7 @@ CAMERAS = ("front", "rear")
 CLASSES = ("person", "car", "truck", "bus", "motorcycle")
 VEHICLE_CLASSES = CLASSES[1:]
 ZONES = ("observe", "approach", "block")
+MOVES = ("to_line", "away", "along", "still")     # 라인 쪽, 멀어짐, 라인을 따라, 멈춤 (설계서에 없음)
 DIRECTIONS = ("forward", "backward")
 MODES = ("idle", "patrol", "intercept", "block", "stop",      # 1모드
          "follow_target", "follow_nearest", "wait")           # 2모드
@@ -54,11 +55,29 @@ def make_line_state(valid, camera, offset, angle, t=None):
             "offset": _num(offset), "angle": _num(angle)}
 
 
-def make_worker(id, x, y, vx, vy, dist_to_line, zone, visible):
-    """workers의 workers 항목. 위치·속도는 로봇 좌표."""
-    return {"id": int(id), "x": float(x), "y": float(y), "vx": float(vx), "vy": float(vy),
+def make_worker(id, x, y, vx, vy, dist_to_line, zone, visible, move=None, enter_prob=None,
+                move_probs=None):
+    """workers의 workers 항목. 위치·속도는 로봇 좌표.
+
+    설계서에 없는 선택 키 (주지 않으면 메시지에 넣지 않는다):
+    move = 움직이는 방향(MOVES), enter_prob = 곧 라인의 차단 구간 안에 있을 가능성 0~1,
+    move_probs = 네 움직임의 가능성 {MOVES의 키: 0~1}, 합은 1.
+    """
+    out = {"id": int(id), "x": float(x), "y": float(y), "vx": float(vx), "vy": float(vy),
             "dist_to_line": float(dist_to_line), "zone": _one_of(zone, ZONES, "zone"),
             "visible": bool(visible)}
+    if move is not None:
+        out["move"] = _one_of(move, MOVES, "move")
+    if enter_prob is not None:
+        if not 0 <= enter_prob <= 1:
+            raise ValueError(f"enter_prob={enter_prob!r}: 0~1이어야 합니다")
+        out["enter_prob"] = float(enter_prob)
+    if move_probs is not None:
+        probs = {k: float(v) for k, v in move_probs.items()}
+        if not _is_probs(probs):
+            raise ValueError(f"move_probs={move_probs!r}: {_PROBS}이어야 합니다")
+        out["move_probs"] = probs
+    return out
 
 
 def make_workers(workers, target_id, t=None):
@@ -118,6 +137,13 @@ def _vec(n):
     return lambda v: isinstance(v, list) and len(v) == n and all(map(_is_num, v))
 
 
+def _is_probs(v):
+    """MOVES의 네 키가 모두 있고 각각 0~1, 합이 1(오차 0.01)인가."""
+    return (isinstance(v, dict) and set(v) == set(MOVES) and all(_is_num(p) and 0 <= p <= 1 for p in v.values())
+            and abs(sum(v.values()) - 1) <= 0.01 + 1e-9)
+
+
+_PROBS = f"{list(MOVES)}의 값이 0~1이고 합이 1"
 NUM = (_is_num, "숫자")
 NUM_NULL = (_nullable(_is_num), "숫자 또는 null")
 INT = (_is_int, "정수")
@@ -132,12 +158,14 @@ def _enum(*allowed):
 _OBJECT = {"cls": _enum(*CLASSES), "conf": NUM, "bbox": (_vec(4), "숫자 4개"), "ground": (_vec(2), "숫자 2개")}
 _WORKER = {"id": INT, "x": NUM, "y": NUM, "vx": NUM, "vy": NUM, "dist_to_line": NUM,
            "zone": _enum(*ZONES), "visible": BOOL}
+_WORKER_EXTRA = {"move": _enum(*MOVES), "enter_prob": (lambda v: _is_num(v) and 0 <= v <= 1, "0~1 숫자"),
+                 "move_probs": (_is_probs, _PROBS)}     # 없어도 된다
 
 # 채널 -> {키: (검사 함수, 설명) 또는 목록 항목의 스키마}
 SCHEMAS = {
     "detections": {"t": NUM, "camera": _enum(*CAMERAS), "objects": _OBJECT},
     "line_state": {"t": NUM, "valid": BOOL, "camera": _enum(*CAMERAS), "offset": NUM_NULL, "angle": NUM_NULL},
-    "workers": {"t": NUM, "workers": _WORKER, "target_id": INT_NULL},
+    "workers": {"t": NUM, "workers": {**_WORKER, **_WORKER_EXTRA}, "target_id": INT_NULL},
     "vehicle_risk": {"t": NUM, "level": _enum(0, 1, 2, 3), "ttc": NUM_NULL, "distance": NUM_NULL,
                      "track_id": INT_NULL},
     "ultrasonic": {"t": NUM, "front": NUM_NULL, "right": NUM_NULL},
@@ -153,7 +181,7 @@ FRAME_HEADER = {"t": NUM}    # 영상 헤더는 설계서에 t만 정해져 있�
 def _check(schema, msg, where="", extra_ok=False):
     if not isinstance(msg, dict):
         return [f"{where or '메시지'}: 객체가 아님"]
-    errors = [f"{where}{k}: 키 없음" for k in schema if k not in msg]
+    errors = [f"{where}{k}: 키 없음" for k in schema if k not in msg and k not in _WORKER_EXTRA]
     if not extra_ok:
         errors += [f"{where}{k}: 설계서에 없는 키" for k in msg if k not in schema]
     for k, rule in schema.items():

@@ -19,7 +19,12 @@ CAMERA_HZ, ODOM_HZ, ULTRASONIC_HZ, STATE_HZ = 15, 30, 20, 10
 WORKER_TRACKER = {"HZ": 15, "MATCH_DIST": 0.15, "PREDICT_MAX": 5.0, "LOST_MAX": 0.5, "VISIBLE_AGE": 0.3,
                   "PERSON_MAX_HEIGHT": 0.45, "POS_NOISE": 0.02, "ACCEL_NOISE": 0.2, "INIT_SPEED_STD": 0.3,
                   "IMAGE_WIDTH": 640, "ZONE_HYSTERESIS": 0.03, "APPROACH_SPEED_MIN": 0.05,
-                  "APPROACH_SPEED_SIGMA": 2.5, "ULTRASONIC_BLOCK": 0.15}
+                  "APPROACH_SPEED_SIGMA": 2.0, "ULTRASONIC_BLOCK": 0.15,
+                  "POS_NOISE_FORWARD": [0.05, 0.06], "POS_NOISE_SIDE": [0.03, 0.02], "GATE_CHI2": 13.8,
+                  "MATCH_MAX": 0.45, "FEET_EDGE": 2, "FORECAST_TIME": 1.0,
+    "MOVE_ACCEL_NOISE": 0.5, "MOVE_SPEEDS": [0.08, 0.14, 0.20], "MOVE_STILL": 0.2}
+# 판단만 보는 시험은 카메라 값이 바뀌어도 장면이 그대로 보이게, 넓고 똑바른 전방 카메라를 쓴다
+WIDE_CAMERA = {"FRONT_FOV_DEG": 120, "FRONT_CAM_Z": 0.1025, "FRONT_CAM_PITCH_DEG": 0, "FRONT_CAM_YAW_DEG": 0}
 
 
 VEHICLE_RISK = {"HZ": 15, "AVG_FRAMES": 10, "HOLD": 0.5, "MATCH_DIST": 0.20, "LOST_MAX": 0.5, "PREDICT_MAX": 3.0,
@@ -33,9 +38,11 @@ def vehicle_config(**changes):
     return cfg
 
 
-def tracker_config(**changes):
-    """config.yaml에 WORKER_TRACKER가 추가되면 그 값이 위 값보다 우선한다."""
+def tracker_config(real_camera=False, **changes):
+    """config.yaml에 WORKER_TRACKER가 추가되면 그 값이 위 값보다 우선한다. real_camera면 카메라도 config.yaml대로."""
     cfg = load_config()
+    if not real_camera:
+        cfg.update(WIDE_CAMERA)
     cfg["WORKER_TRACKER"] = {**WORKER_TRACKER, **cfg.get("WORKER_TRACKER", {}), **changes}
     return cfg
 
@@ -61,8 +68,8 @@ def _at(x):
 
 # 이름: (설명, events에 넘길 값)
 SCENARIOS = {
-    "approach": ("한 명이 라인으로 걸어와 0.2m 앞에 멈춘다", dict(
-        paths=[walk_then_stop((1.4, -0.55), (1.4, -0.2), 0.08)], duration=7, robot=_at(0.9))),
+    "approach": ("한 명이 라인으로 걸어와 0.15m 앞에 멈춘다", dict(
+        paths=[walk_then_stop((1.4, -0.55), (1.4, -0.15), 0.08)], duration=7, robot=_at(0.9))),
     "crossing": ("두 명이 0.2m 간격으로 엇갈려 지나간다", dict(
         paths=[line((0.7, -0.2), (0.2, 0)), line((1.7, -0.4), (-0.2, 0))], duration=5, robot=_at(0.3))),
     "blind_zone": ("한 명이 로봇 옆 사각지대를 전방에서 후방으로 지나간다", dict(
@@ -77,16 +84,20 @@ SCENARIOS = {
 
 
 def detection(camera, ground, height, cfg, conf=0.8, cls="person"):
-    """로봇 좌표 ground에 있는 높이 height의 사람이나 차량. 화각 밖이면 None. 화면 밖으로 나간 박스는 잘린다."""
-    cam_x, side, fov = ((cfg["FRONT_CAM_X"], 1, cfg["FRONT_FOV_DEG"]) if camera == "front"
-                        else (cfg["REAR_CAM_X"], -1, cfg["REAR_FOV_DEG"]))
-    depth, tan = (ground[0] - cam_x) * side, math.tan(math.radians(fov / 2))
-    if depth <= 0 or abs(ground[1]) > depth * tan:
+    """로봇 좌표 ground에 있는 높이 height의 사람이나 차량. 화각 밖이면 None. 화면 밖으로 나간 부분은 잘린다."""
+    name, side = camera.upper(), 1 if camera == "front" else -1
+    tan, yaw = math.tan(math.radians(cfg[name + "_FOV_DEG"] / 2)), math.radians(cfg.get(name + "_CAM_YAW_DEG", 0))
+    dx, dy = (ground[0] - cfg[name + "_CAM_X"]) * side, ground[1] * side
+    depth, left = dx * math.cos(yaw) + dy * math.sin(yaw), dy * math.cos(yaw) - dx * math.sin(yaw)
+    if depth <= 0 or abs(left) > depth * tan:
         return None
-    focal = IMAGE_W / 2 / tan
-    u = IMAGE_W / 2 - ground[1] * side * focal / depth
-    h = min(height * focal / depth, IMAGE_H)
-    return messages.make_object(cls, conf, [u - h / 6, IMAGE_H - h, u + h / 6, IMAGE_H], ground)
+    focal, pitch = IMAGE_W / 2 / tan, math.radians(cfg[name + "_CAM_PITCH_DEG"])
+    u = IMAGE_W / 2 - left * focal / depth
+    feet = IMAGE_H / 2 + focal * math.tan(math.atan(cfg[name + "_CAM_Z"] / depth) + pitch)
+    h = height * focal / depth
+    if feet >= IMAGE_H:         # 발이 화면 아래로 잘리면 detector는 화면 끝의 바닥을 가리킨다
+        ground = Ground(cfg, camera, IMAGE_W, IMAGE_H).locate(u, IMAGE_H)
+    return messages.make_object(cls, conf, [u - h / 6, max(0, feet - h), u + h / 6, min(feet, IMAGE_H)], ground)
 
 
 def _grid(low, high, n):
@@ -139,7 +150,8 @@ def events(paths, duration, cfg, robot=lambda t: (0.3, -0.123), heights=None,
     vehicles = [(종류, 차량 앞면 중앙의 경로), ...].
     right = 시각을 받아 우측 초음파 값을 돌려주는 함수. 없으면 ultrasonic을 만들지 않는다.
     odom_error = 시각을 받아 odom에 더할 (x, y, yaw) 오차를 돌려주는 함수. line_state는 항상 참값이다.
-    noise = ground 잡음 표준편차 m, miss = 탐지 누락 확률, latency = 촬영부터 받기까지 초.
+    noise = ground 잡음 표준편차 m. "distance"면 실물처럼 멀수록 커진다 (POS_NOISE_FORWARD, POS_NOISE_SIDE).
+    miss = 탐지 누락 확률, latency = 촬영부터 받기까지 초.
     두 카메라는 반 프레임씩 엇갈려 찍는다.
     """
     rng = random.Random(seed)
@@ -166,7 +178,12 @@ def events(paths, duration, cfg, robot=lambda t: (0.3, -0.123), heights=None,
                 x, y = path(t)
                 obj = detection(camera, (x - rx, y - ry), height, cfg, cls=cls)
                 if obj and rng.random() >= miss:
-                    obj["ground"] = [v + rng.gauss(0, noise) for v in obj["ground"]]
+                    std = noise, noise
+                    if noise == "distance":
+                        (a, b), (c, d) = (cfg["WORKER_TRACKER"]["POS_NOISE_" + k] for k in ("FORWARD", "SIDE"))
+                        depth = abs(obj["ground"][0] - cfg[camera.upper() + "_CAM_X"])
+                        std = a + b * depth ** 2, c + d * depth
+                    obj["ground"] = [v + rng.gauss(0, s) for v, s in zip(obj["ground"], std)]
                     objects.append(obj)
             out.append((t + latency, "detections", messages.make_detections(camera, objects, t=t)))
     first = {"odom": 0, "line_state": 1}        # 같은 시각이면 위치를 먼저 보낸다

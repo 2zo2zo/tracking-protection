@@ -18,6 +18,7 @@ class VehicleTrack:
     last_seen: float
     last_expected: float    # 마지막으로 탐지됐거나 화각 밖에 있던 시각
     history: deque = field(default_factory=deque)       # 최근 (t, 로봇 뒤 끝까지 거리)
+    behind: bool = False    # 더 가까운 차의 잘린 박스와 함께 본 적이 있는지. 그 차에 가려져 y가 라인 쪽으로 치우친다
 
 
 class VehicleRiskCore:
@@ -97,10 +98,14 @@ class VehicleRiskCore:
         return out
 
     def _speed(self, track):
-        """최근 AVG_FRAMES 프레임의 평균 접근 속도. 프레임이 모자라거나 다가오지 않으면 0."""
-        if len(track.history) < self.p["AVG_FRAMES"]:
-            return 0.0
+        """최근 AVG_FRAMES 프레임의 평균 접근 속도. 프레임이 모자라거나 다가오지 않으면 0.
+
+        탐지가 느리면 AVG_FRAMES를 모으는 사이에 차가 다 오므로, MIN_FRAMES 이상이 MIN_TIME 넘게 모이면 구한다.
+        """
         (t0, d0), (t1, d1) = track.history[0], track.history[-1]
+        n = len(track.history)
+        if n < self.p["AVG_FRAMES"] and (n < self.p["MIN_FRAMES"] or t1 - t0 < self.p["MIN_TIME"]):
+            return 0.0
         speed = (d0 - d1) / (t1 - t0)
         return speed if speed >= self.p["CLOSING_SPEED_MIN"] else 0.0
 
@@ -130,9 +135,13 @@ class VehicleRiskCore:
 
         앞면이 화각을 벗어났을 차량의 박스가 예상보다 멀리 나오면 옆면을 본 것이므로, 위치를 쓰지 않고 예측을 이어 간다.
         짝이 없는 잘린 박스도 그런 차량의 옆면이면 새 차량으로 세지 않는다.
+        앞차에 가려진 차량도 예측을 이어 간다. 다만 예측이 틀릴 수 있어, 다시 보이는 박스를 새 차량으로 세는 것은 막지 않는다.
         """
         near = []
         for i, track in enumerate(self.tracks):
+            if self._is_hidden(track, points, t):
+                track.behind, track.last_expected = True, t
+                continue
             for j, (x, y, cut) in enumerate(points):
                 d = math.hypot(self._x_at(track, t) - x, 0.0 if cut else track.y - y)
                 if d <= self.p["MATCH_DIST"]:
@@ -146,10 +155,13 @@ class VehicleRiskCore:
                 if self._is_side_of(self.tracks[i], x, t):
                     self.tracks[i].last_expected = t
                 else:
+                    self.tracks[i].behind |= not cut and any(c and px > x for px, _, c in points)
                     self._see(self.tracks[i], (x, self.tracks[i].y if cut else y), t)
         for j, (x, y, cut) in enumerate(points):
-            if j not in used_j and not (cut and any(self._is_side_of(track, x, t) for track in self.tracks)):
-                track = VehicleTrack(self.next_id, x, y, t, t, deque(maxlen=self.p["AVG_FRAMES"]))
+            if j not in used_j and not (cut and any(not track.behind and self._is_side_of(track, x, t)
+                                                    for track in self.tracks)):
+                track = VehicleTrack(self.next_id, x, y, t, t, deque(maxlen=self.p["AVG_FRAMES"]),
+                                     behind=cut and any(track.behind for track in self.tracks))
                 self._see(track, (x, y), t)
                 self.tracks.append(track)
                 self.next_id += 1
@@ -157,7 +169,20 @@ class VehicleRiskCore:
     def _is_side_of(self, track, x, t):
         """박스의 위치 x가, 앞면 가운데가 화각을 벗어난 차량의 옆면을 가리킨 것인지."""
         front = self._x_at(track, t)
-        return self._speed(track) > 0 and x < front and self._out_of_view(front, track.y)
+        return self._speed(track) > 0 and x < front and self._out_of_view(front, self._y_of(track))
+
+    def _is_hidden(self, track, points, t):
+        """앞차에 가려졌는지: 예상 위치에는 박스가 없고, 그보다 가까이에 옆이 잘린 박스가 있다.
+
+        YOLO는 옆을 지나는 앞차와 바로 뒤차를 한 박스로 묶기도 한다. 그 박스의 위치는 앞차의 옆면이다.
+        """
+        front = self._x_at(track, t)
+        return (self._speed(track) > 0 and any(cut and x > front for x, _, cut in points)
+                and all(abs(x - front) > self.p["MATCH_DIST"] for x, _, _ in points))
+
+    def _y_of(self, track):
+        """화각 판단에 쓸 y. 앞차에 가려졌던 차량은 1차로 가운데보다 라인에 가깝게 보지 않는다."""
+        return max(track.y, self._line_y_at(track.x) + self.lane_width / 2) if track.behind else track.y
 
     def _out_of_view(self, x, y, margin=0.0):
         """로봇 좌표 (x, y)가 후방 화각 밖인지. margin만큼 화각을 좁게 본다."""
@@ -173,7 +198,7 @@ class VehicleRiskCore:
         keep = []
         for track in self.tracks:
             x = self._x_at(track, t)
-            if self._out_of_view(x, track.y, self.p["MATCH_DIST"]):     # 예측 오차만큼 좁게
+            if self._out_of_view(x, self._y_of(track), self.p["MATCH_DIST"]):     # 예측 오차만큼 좁게
                 track.last_expected = max(track.last_expected, t)
             if (x < 0 and t - track.last_seen <= self.p["PREDICT_MAX"]
                     and t - track.last_expected <= self.p["LOST_MAX"]):

@@ -1,5 +1,6 @@
 # 끼어들기(cutin.py) 테스트 — main·PPC 없이 cutin.py만 연결해서 실행
 #
+# 차선 = 위험한 쪽인 왼쪽 빨간 테이프 (로봇·작업자는 그 오른쪽)
 # 동작: 저속 직진 → 작업자가 차선 20cm 이내면 cutin.py가 주행 명령을 냄 → 해제되면 다시 저속 직진
 #
 # 실행: 이 파일을 열고 F5 (또는 python3 test_code/cutin_test.py)
@@ -24,12 +25,16 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
-from manual.cutin.config import GUARD_SIDE_D, NORMAL_SPEED, SIDE_OFFSET
+from manual.cutin.config import NORMAL_SPEED, SIDE_BODY
 from manual.cutin.cutin import CutIn
 
 LOOKAHEAD = 0.30     # 목표 x가 없을 때 앞쪽 목표 거리 [m]
 PSI_GAIN = 0.30      # 차선과 나란하게 맞추는 회전 세기 [바퀴 m/s per rad]
 PSI_MAX = 0.10       # 회전에 쓰는 바퀴 속도 한계 [m/s]
+# 차선 색: 빨간 테이프 (coordinate.py의 노란색 조건 대신 씀). OpenCV HSV, 빨간색은 색상 0 근처와 179 근처 두 곳
+RED_H = 8            # 색상 0~8, 171~179를 빨간색으로 봄. 피부가 차선으로 잡히면 줄임
+RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 안 봄. 테이프를 못 찾으면 낮춤
+WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 봄. 바닥이 흰색이 아니면 False
 # 카메라 기본 보정값: camera1~3.png의 노란 테이프로 추정 (640x480). 옆 거리는 잘 맞고, 앞 거리는 대략값
 CAM_F = 600          # 초점 거리 [px]. 앞 거리가 실제보다 멀게 나오면 줄이고, 가깝게 나오면 키움
 CAM_H = 0.11         # 카메라 높이 [m]
@@ -49,6 +54,14 @@ def wheel_speeds(tx, dy, speed, psi):
     return [vx - vy - w, vx + vy - w, vx + vy + w, vx - vy + w]
 
 
+def red_mask(bgr):
+    """빨간 테이프인 픽셀만 255."""
+    import cv2
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    return cv2.inRange(hsv, (0, RED_S, RED_V), (RED_H, 255, 255)) | \
+        cv2.inRange(hsv, (179 - RED_H, RED_S, RED_V), (179, 255, 255))
+
+
 def default_calib(yaw_deg):
     """calib.npz 없이 쓰는 변환 행렬 (화면 px → 바닥 m). yaw_deg = 카메라가 왼쪽으로 틀어져 달린 각도."""
     import numpy as np
@@ -60,9 +73,12 @@ def default_calib(yaw_deg):
 
 
 class Robot:
-    """실제 로봇: 카메라 + coordinate.py + 오른쪽 초음파 + 모터."""
+    """실제 로봇: 카메라 + coordinate.py + 모터 (초음파는 cutin이 직접 읽음)."""
+    side = None
+
     def __init__(self, source, tracing):
         import cv2
+        import coordinate.coordinate as coord
         from coordinate.coordinate import CALIB_FILE, CAMERA, Camera, CoordinateProcessor
         from Raspbot_Lib import Raspbot
         self.yolo = None
@@ -73,6 +89,9 @@ class Robot:
             from hailo_yolo import HailoYolo
             yolo = self.yolo = HailoYolo(score_th=0.5)     # 사람을 학습한 YOLOv8 (키트 기본 모델)
             self.detect = lambda f: [(*box, score) for label, score, box in yolo.detect(f) if label == "person"]
+        self.lane_y = coord.LANE_WIDTH / 2                # 왼쪽 테이프 y (가운데가 0)
+        coord.tape_mask_hsv = red_mask                    # 이 테스트에서만 차선 색을 빨간색으로
+        coord.TAPE_COLOR["near_board"] = WHITE_FLOOR
         self.t0 = time.monotonic()
         if Path(CALIB_FILE).exists():
             self.proc = CoordinateProcessor()
@@ -83,21 +102,17 @@ class Robot:
         if self.cam.cap is not None:
             self.cam.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 밀린 옛날 프레임을 쓰지 않게
         self.bot = Raspbot()
-        self.bot.Ctrl_Ulatist_Switch(1)
 
     def read(self):
-        """(시간, 로봇 y, 로봇 각도, 작업자들 {id: (x, y)}, 대표 작업자 id, 초음파 거리). 영상이 끝나면 None."""
+        """(시간, 로봇 y, 로봇 각도, 작업자들 {id: (x, y)}, 대표 작업자 id). 영상이 끝나면 None."""
         frame = self.cam.read()
         if frame is None:
             return None
         t = time.monotonic() - self.t0
         res = self.proc.process(frame, self.detect(frame), t)
         ok = res.robot["ok"]
-        hi, lo = self.bot.read_data_array(0x1b, 1), self.bot.read_data_array(0x1a, 1)
-        mm = (hi[0] << 8) | lo[0] if hi and lo else 0     # 0 = 못 읽음
         return (t, res.robot["y"] if ok else None, math.radians(res.robot["psi_deg"]) if ok else 0.0,
-                {w.id: (w.x, w.y) for w in res.workers}, res.primary.id if res.primary else None,
-                mm / 1000 if mm else None)
+                {w.id: (w.x, w.y) for w in res.workers}, res.primary.id if res.primary else None)
 
     def wheels(self, speeds):
         pwm = [v / NORMAL_SPEED * LOW_PWM for v in speeds]
@@ -107,7 +122,6 @@ class Robot:
 
     def close(self):
         self.wheels([0] * 4)
-        self.bot.Ctrl_Ulatist_Switch(0)
         self.cam.release()
         if self.yolo is not None:
             self.yolo.close()
@@ -116,22 +130,26 @@ class Robot:
 class Sim:
     """PC 가상 로봇: 작업자가 차선으로 다가왔다가(2초~) 다시 멀어짐(9초~)."""
     DT = 1 / 15
+    lane_y = 0.29                                         # 왼쪽 테이프 y
 
     def __init__(self, walk, seconds=20):
         self.t, self.end, self.walk, self.seen = 0.0, seconds, walk, 0.0
-        self.x, self.y, self.psi = 0.0, -0.35, math.radians(3)
-        self.wx, self.wy = 1.2, -0.40
+        self.x, self.y, self.psi = 0.0, self.lane_y - 0.35, math.radians(3)
+        self.wx, self.wy = 1.2, self.lane_y - 0.40
 
     def read(self):
         if self.t >= self.end:
             return None
-        dx, gap = self.wx - self.x, self.y - self.wy
-        side = gap - (SIDE_OFFSET - GUARD_SIDE_D)         # 로봇 오른쪽 면 ↔ 작업자
+        dx = self.wx - self.x
         if dx > 0.35:                                     # 카메라는 앞 0.35 m부터 보임
             self.seen = self.t
         cam = dx >= 0 and self.t - self.seen <= 1.5       # 안 보여도 coordinate.py가 1.5초 예측
-        return (self.t, self.y, self.psi, {1: (dx, self.wy)} if cam else {}, 1 if cam else None,
-                side if abs(dx) < 0.15 and side >= 0 else None)
+        return (self.t, self.y, self.psi, {1: (dx, self.wy)} if cam else {}, 1 if cam else None)
+
+    def side(self):
+        """가짜 오른쪽 초음파: 로봇 오른쪽 면 ↔ 작업자."""
+        d = self.y - self.wy - SIDE_BODY
+        return d if abs(self.wx - self.x) < 0.15 and d >= 0 else None
 
     def wheels(self, speeds):
         fl, rl, fr, rr = speeds
@@ -139,7 +157,7 @@ class Sim:
         self.x += (math.cos(self.psi) * vx - math.sin(self.psi) * vy) * self.DT
         self.y += (math.sin(self.psi) * vx + math.cos(self.psi) * vy) * self.DT
         self.psi += w / 0.15 * self.DT
-        goal = -0.18 if 2 < self.t < 9 else -0.55         # 작업자 옆 이동 0.15 m/s
+        goal = self.lane_y - (0.18 if 2 < self.t < 9 else 0.55)         # 작업자 옆 이동 0.15 m/s
         self.wy += max(-0.15 * self.DT, min(0.15 * self.DT, goal - self.wy)) if self.t > 2 else 0
         self.wx += self.walk * self.DT
         self.t += self.DT
@@ -150,16 +168,16 @@ class Sim:
 
 def run(dev):
     """매 프레임: 측정 → cutin 판단 → 주행. 지나간 상태 목록을 돌려줌."""
-    cut, home_y, states, shown, next_log = CutIn(), None, [], None, 0.0
+    home_y, states, shown, next_log, cut = None, [], None, 0.0, None
     try:
+        cut = CutIn(dev.side)
         while (m := dev.read()) is not None:
-            t, y, psi, workers, primary, side = m
+            t, y, psi, workers, primary = m
             wid = cut.target_id if cut.active and cut.target_id is not None else primary
             wx, wy = workers.get(wid, (None, None))
-            robot_d = None if y is None else -y           # 차선을 넘으면 음수
-            worker_d = None if wy is None else -wy
-            dy = None if y is None or wy is None else abs(y - wy)
-            cmd = cut.update(robot_d, worker_d, dy, wy, wx, side, t, wid if wx is not None else None)
+            robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
+            worker_d = None if wy is None else dev.lane_y - wy
+            cmd = cut.update(wx, wy, worker_d, y, t, wid if wx is not None else None)
 
             if home_y is None:
                 home_y = y                                # 저속 직진 때 유지할 위치 = 출발 위치
@@ -176,10 +194,12 @@ def run(dev):
             if shown != cut.state or t >= next_log:       # 상태가 바뀔 때 + 0.5초마다
                 cm = lambda v: "  -- " if v is None else f"{v * 100:5.1f}"
                 print(f"{t:8.2f}s {cut.state:6} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
-                      f"작업자 앞 {cm(wx)} 초음파 {cm(side)} cm | {'정지' if stop else f'{speed:.1f} m/s'}", flush=True)
+                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} cm | {'정지' if stop else f'{speed:.1f} m/s'}", flush=True)
                 shown, next_log = cut.state, t + 0.5
     finally:
         dev.close()                                       # 오류·Ctrl+C에도 반드시 정지
+        if cut is not None:
+            cut.close()                                   # 초음파 끄기
     return states
 
 

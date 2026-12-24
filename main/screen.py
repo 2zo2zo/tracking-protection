@@ -27,20 +27,20 @@ from manual.cutin.ultrasonic import Ultrasonic
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
-CALIB = {"front": ROOT / "coordinate" / "calib.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
+CALIB = {"front": ROOT / "manual" / "mode1_team" / "calib_pan90_tilt10.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
 PERSON_SCORE = 0.5   # 이보다 확신이 낮은 사람은 무시
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 VIEW_W, VIEW_H, PANEL_H = 560, 420, 110      # 카메라 한 칸 크기, 아래 칸 높이 [px]
 MODES = ("STOP", "AUTO", "MANUAL")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
 FONT = cv2.FONT_HERSHEY_SIMPLEX
-SIZE = (640, 480)
+SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
 
 
 def open_front():
     cap = cv2.VideoCapture(FRONT_SOURCE)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, SIZE[0])
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, SIZE[1])
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, SIZE["front"][0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, SIZE["front"][1])
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)              # 밀린 옛날 화면을 쓰지 않게
     return lambda: cap.read()[1], cap.release
 
@@ -49,7 +49,7 @@ def open_rear():
     from picamera2 import Picamera2                  # 로봇에만 있음
     cam = Picamera2(REAR_NUM)
     # picamera2의 "RGB888"이 OpenCV가 쓰는 B, G, R 순서
-    cam.configure(cam.create_video_configuration(main={"size": SIZE, "format": "RGB888"}))
+    cam.configure(cam.create_video_configuration(main={"size": SIZE["rear"], "format": "RGB888"}))
     cam.start()
     return lambda: cv2.rotate(cam.capture_array(), cv2.ROTATE_180), cam.close      # 카메라가 거꾸로 달려 있어 180도 돌림
 
@@ -80,9 +80,9 @@ class Worker(threading.Thread):
 class Cam(Worker):
     """카메라 하나를 계속 읽어 가장 새 화면만 남김."""
 
-    def __init__(self, label, opener):
+    def __init__(self, label, opener, size):
         super().__init__()
-        self.label, self.opener, self.latest = label, opener, (0, 0.0, None)     # (번호, 찍은 시간, 화면)
+        self.label, self.opener, self.size, self.latest = label, opener, size, (0, 0.0, None)     # (번호, 찍은 시간, 화면)
 
     def work(self):
         shoot, close = self.opener()
@@ -91,8 +91,8 @@ class Cam(Worker):
                 frame = shoot()
                 if frame is None:
                     raise RuntimeError("카메라 영상이 없음")
-                if frame.shape[1::-1] != SIZE:
-                    frame = cv2.resize(frame, SIZE)
+                if frame.shape[1::-1] != self.size:
+                    frame = cv2.resize(frame, self.size)
                 self.latest, self.error = (self.latest[0] + 1, time.monotonic(), frame), ""
         finally:
             close()
@@ -141,16 +141,18 @@ def load_person():
 class View:
     """카메라 한 칸: 차선과 네모칸 그리기."""
 
-    def __init__(self, name):
+    def __init__(self, name, mq=None):
         self.name, self.proc, self.seen, self.feet = name, None, 0, {}
         if CALIB[name].exists():
-            self.proc = coord.CoordinateProcessor(str(CALIB[name]))
+            self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq)
         else:
             print(f"[screen] {CALIB[name].name} 없음 → {name} 화면은 빨간 테이프만 칠함 (거리 없음)", flush=True)
 
     def draw(self, frame, n, persons, cones):
         """frame에 그려서 돌려줌. n = 사람을 찾은 화면 번호 (새 결과일 때만 거리를 다시 계산)."""
         img = frame.copy()
+        k = frame.shape[1] / 640                     # 큰 화면은 줄여서 보여 주므로 글자와 선을 그만큼 크게
+        thick = round(2 * k)
         boxes = [b for _, _, b in persons]
         if self.proc is None:
             img[self.red_tape(frame, boxes + [b for _, _, b in cones])] = (255, 0, 255)
@@ -163,16 +165,16 @@ class View:
                     side = 1 if self.name == "front" else -1     # 위험한 차선(로봇 왼쪽)이 후방 화면에서는 오른쪽
                     self.feet = {(round(w.u), round(w.v)): coord.LANE_WIDTH / 2 - side * w.y for w in res.workers if w.u is not None}
             if not res.lane.ok:
-                cv2.putText(img, "NO LANE", (10, 60), FONT, 0.8, (0, 140, 255), 2)
+                cv2.putText(img, "NO LANE", (round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
         for found, color in ((persons, (0, 220, 0)), (cones, (0, 140, 255))):
             for label, score, b in found:
                 x1, y1, x2, y2 = map(int, b)
-                cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-                cv2.putText(img, f"{label} {score:.2f}", (x1, max(18, y1 - 6)), FONT, 0.6, color, 2)
+                cv2.rectangle(img, (x1, y1), (x2, y2), color, thick)
+                cv2.putText(img, f"{label} {score:.2f}", (x1, max(round(18 * k), y1 - 6)), FONT, 0.6 * k, color, thick)
         for b in boxes:
             d = self.feet.get((round((b[0] + b[2]) / 2), round(b[3])))
             if d is not None:
-                cv2.putText(img, f"{d * 100:.0f}cm", (int(b[0]), min(int(b[3]) + 24, 472)), FONT, 0.8, (0, 0, 255), 2)
+                cv2.putText(img, f"{d * 100:.0f}cm", (int(b[0]), min(int(b[3] + 24 * k), img.shape[0] - 8)), FONT, 0.8 * k, (0, 0, 255), thick)
         return img
 
     @staticmethod
@@ -195,12 +197,12 @@ class Screen:
         except Exception as e:                       # 센서가 안 켜져도 화면은 나와야 함
             print(f"[screen] 옆 초음파: {e}", flush=True)
             self.side = None
-        self.cams = {"front": Cam("전방 카메라", open_front), "rear": Cam("후방 카메라", open_rear)}
+        self.cams = {"front": Cam("전방 카메라", open_front, SIZE["front"]), "rear": Cam("후방 카메라", open_rear, SIZE["rear"])}
         self.person = Finder("사람 찾기", load_person, self.cams)
         self.mq, self.cache = MQ((WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE)), {}
         self.workers = self.lane = self.car = self.cones = None     # 받은 값 (None = 안 들어옴)
         self.ultrasonics = self.target = self.got_mode = None
-        self.views = {name: View(name) for name in self.cams}
+        self.views = {name: View(name, self.mq if name == "front" else None) for name in self.cams}      # 전방 좌표는 coordinate가 보냄 → receive()로 받음
         self.drawn = {name: (None, None) for name in self.cams}      # 카메라: (그린 재료의 번호, 그린 화면)
         w = 2 * VIEW_W
         self.buttons = {m: (w - 480 + i * 160, VIEW_H + 20, w - 340 + i * 160, VIEW_H + 90) for i, m in enumerate(MODES)}
@@ -252,6 +254,16 @@ class Screen:
         return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}",
                 f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}")
 
+    @staticmethod
+    def fit(img):
+        """비율을 지켜 한 칸에 맞춤 (남는 곳은 검은색)."""
+        view = np.zeros((VIEW_H, VIEW_W, 3), np.uint8)
+        k = min(VIEW_W / img.shape[1], VIEW_H / img.shape[0])
+        w, h = round(img.shape[1] * k), round(img.shape[0] * k)
+        x, y = (VIEW_W - w) // 2, (VIEW_H - h) // 2
+        view[y:y + h, x:x + w] = cv2.resize(img, (w, h))
+        return view
+
     def render(self):
         img = np.full((VIEW_H + PANEL_H, 2 * VIEW_W, 3), 40, np.uint8)
         for i, (name, cam) in enumerate(self.cams.items()):
@@ -263,7 +275,7 @@ class Screen:
                 (pn, persons), (cn, cones) = self.person.boxes(name), self.cone_boxes(name)
                 key = (n, pn, cn, len(persons), len(cones))
                 if key != self.drawn[name][0]:       # 카메라 화면이나 네모칸이 바뀐 때만 다시 계산
-                    self.drawn[name] = key, cv2.resize(self.views[name].draw(frame, pn, persons, cones), (VIEW_W, VIEW_H))
+                    self.drawn[name] = key, self.fit(self.views[name].draw(frame, pn, persons, cones))
                 view = self.drawn[name][1].copy()
             cv2.putText(view, name.upper(), (10, 26), FONT, 0.8, (0, 0, 0), 4)
             cv2.putText(view, name.upper(), (10, 26), FONT, 0.8, (0, 255, 255), 2)

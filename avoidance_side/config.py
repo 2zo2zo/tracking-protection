@@ -120,8 +120,13 @@ STOP_DELAY = None
 STOP_DISTANCE = None
 
 # 4. External coordinate interface (no calibration/vision here).
-# Both supplied NPZ files are FRONT-camera alternatives, not a stereo pair.
-FRONT_CALIBRATION = "calib.npz"
+# Active front calibration, re-measured at the pan90/tilt10 setting.
+# Values below denote servo settings from filename, not physical mount angles.
+FRONT_CALIBRATION = "calib_pan90_tilt10.npz"
+FRONT_PAN_SETTING = 90
+FRONT_TILT_SETTING = 10
+# Old files remain optional comparison references, never automatic fallbacks.
+FRONT_LEGACY_CALIBRATIONS = ("calib.npz", "calib_board.npz")
 FRONT_BOARD_CALIBRATION = "calib_board.npz"
 REAR_CALIBRATION = None
 COORDINATE_IMAGE_SIZE = (640, 480)

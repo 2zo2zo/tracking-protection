@@ -7,7 +7,8 @@ import config as cfg
 from prediction_side import PredictionSide, CUTIN_DISTANCE, select_most_dangerous
 from target_position import calculate_target
 from cutin_side import CutinSide
-from coordinate_transform import CoordinateResultBridge, adapt_coordinate_result
+from coordinate_transform import (CoordinateResultBridge, adapt_coordinate_result,
+                                  resolve_front_calibration, load_front_calibration)
 
 
 # Synthetic geometry, matched to the offline simulator.
@@ -451,6 +452,41 @@ class TestSuppliedCoordinateAdapter(unittest.TestCase):
     def test_lane_loss_rejected(self):
         snap=self.snapshot();snap['robot']['lane_mode']='left_only'
         with self.assertRaises(ValueError):adapt_coordinate_result(snap,line_y=.30,road_side=1)
+
+
+class TestFrontCalibration(unittest.TestCase):
+    def test_active_front_calibration(self):
+        import numpy as np
+        path = resolve_front_calibration()
+        self.assertEqual(path.name, "calib_pan90_tilt10.npz")
+        H, size = load_front_calibration()
+        self.assertEqual(size, (640, 480))
+        self.assertEqual(H.shape, (3, 3))
+        self.assertEqual(np.linalg.matrix_rank(H), 3)
+        with np.load(path, allow_pickle=False) as d:
+            np.testing.assert_array_equal(H, d["H"])
+
+    def test_bad_resolution(self):
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.npz"
+            np.savez(p, H=np.eye(3), img_w=1280, img_h=720)
+            with self.assertRaises(ValueError):
+                load_front_calibration(p)
+
+    def test_missing_or_rank_deficient(self):
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "missing.npz"
+            with self.assertRaises(FileNotFoundError):
+                load_front_calibration(p)
+            np.savez(p, H=np.zeros((3,3)), img_w=640, img_h=480)
+            with self.assertRaises(ValueError):
+                load_front_calibration(p)
 
 
 if __name__ == "__main__":

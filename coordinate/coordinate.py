@@ -24,6 +24,7 @@
 #     res.primary      # Worker(id, x, y, vx, vy, src, in_lane, ...) 또는 None
 #     res.robot        # {"ok", "y"(차선 중앙 기준 로봇 횡위치, 왼쪽 +), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
 #     res.to_dict()    # avoidance_rear / avoidance_side 로 넘길 dict (JSON 가능)
+#   ZeroMQ로 보내기: CoordinateProcessor(calib, mq=MQ()) → process()할 때마다 LANE, WORKERS를 보냄. 받는 쪽은 recv(mq, cache, LANE)
 #   한 줄로: coordinate.process(frame, detections, t)  (처음 부를 때 calib.npz로 자동 생성)
 #
 # detections (tracing → coordinate) 형식, 아무거나:
@@ -715,9 +716,14 @@ class CoordinateResult:
 
 
 class CoordinateProcessor:
-    def __init__(self, calib=None, H=None, img_size=None):
+    def __init__(self, calib=None, H=None, img_size=None, mq=None):
+        self.mq = mq                         # 넘기면 process()마다 좌표를 ZeroMQ로 보냄 (전방 카메라만)
+        self.to_worker = np.eye(3)           # 바닥 위치 → 작업자 위치 (따로 없으면 그대로)
         if H is None:
             H, img_size = load_calib(calib)
+            d = np.load(calib or config.CALIB_FILE)
+            if "H_worker" in d:              # 작업자 발 높이용 행렬이 따로 있는 파일 (calib_rear.npz)
+                self.to_worker = d["H_worker"] @ np.linalg.inv(H)
         self.img_size = tuple(img_size)
         self.lane_det = LaneDetector(H, self.img_size)
         self.tracks = MultiTracker(**config.TRACK)
@@ -758,7 +764,7 @@ class CoordinateProcessor:
                 u, v = u * sx, v * sy
                 if v >= self.img_size[1] - 1 - p["edge_margin"]:      # 발이 화면 아래로 잘림 → 바닥 좌표 못 믿음
                     continue
-                m = image_to_lane(self.H, u, v, lane, self.last_e)
+                m = image_to_lane(self.to_worker @ self.H, u, v, lane, self.last_e)
                 if m["x"] is None or m["yv"] <= 0.05:
                     continue
                 m.update(id=d.track_id, score=d.score)
@@ -781,7 +787,19 @@ class CoordinateProcessor:
         robot = {"ok": lane.ok, "y": None if lane.e is None else -lane.e,
                  "psi_deg": None if lane.psi is None else float(np.degrees(lane.psi)),
                  "lane_width": lane.width, "lane_mode": lane.mode, "pitch_dv_px": float(self.lane_det.dv)}
+        if self.mq is not None:
+            self._send(robot, workers if detections is not None else None)
         return CoordinateResult(t=t, robot=robot, workers=workers, primary=primary, lane=lane)
+
+    def _send(self, robot, workers):
+        """perception.lane은 매 화면, perception.workers는 사람을 새로 찾은 화면에서만 보냄 (workers None = 새로 안 찾음)."""
+        from communication.interface import send
+        from communication.topics import LANE, WORKERS
+        y = float(robot["y"]) if robot["ok"] and robot["y"] is not None else None
+        send(self.mq, LANE, robot_y=y, robot_d=None if y is None else config.LANE_WIDTH / 2 - y,      # 왼쪽 테이프까지
+             lane_detected=y is not None)
+        if workers is not None:              # 이번 화면에 실제로 보인 사람만 (예측만 한 사람은 뺌)
+            send(self.mq, WORKERS, workers=[dict(id=w.id, x=float(w.x), y=float(w.y)) for w in workers if w.src == "meas"])
 
 
 # ====================================================================================================

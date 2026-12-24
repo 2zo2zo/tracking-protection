@@ -1,0 +1,188 @@
+"""Raspbot V2 측면 방호 프로젝트 설정.
+실물 축소모형 기준: 위치 m, 속도 m/s, 시간 s, 각도 rad.
+None은 미측정/미확정이며 0이 아니다.
+이 파일은 모터를 구동하지 않는다.
+"""
+
+
+# 1. 로봇 제원
+SCALE = 5.95
+
+# 제공된 제조사 치수 도면 기준
+ROBOT_LENGTH = 0.20874
+ROBOT_WIDTH = 0.16583
+ROBOT_HEIGHT = 0.12705
+
+ROBOT_HALF_LENGTH = ROBOT_LENGTH / 2
+ROBOT_HALF_WIDTH = ROBOT_WIDTH / 2
+
+WHEELBASE = 0.11720  # 제조사 제원
+TRACK_WIDTH = 0.1270  # 사용자 제공 5인치
+LX = WHEELBASE / 2
+LY = TRACK_WIDTH / 2
+
+WHEEL_DIAMETER = None
+WHEEL_THICKNESS = 0.030
+WHEEL_RADIUS = (
+    WHEEL_DIAMETER / 2
+    if WHEEL_DIAMETER is not None else None
+)
+
+# 2. 실험 구역 / 고정 도로 좌표계
+# X: 도로 진행 방향, Y: 왼쪽 방향 (+)
+# 원점: 기준 차선 중심의 지정된 고정점
+AREA_WIDTH_MIN = 0.60
+AREA_WIDTH_MAX = 0.60
+AREA_WIDTH = AREA_WIDTH_MIN
+STRAIGHT_TEST_LENGTH = 1.80
+
+LKAS_REFERENCE = 0.0
+# coordinate.py conventions: tape-center width differs from outer-edge width.
+BOARD_WIDTH = 0.60
+TAPE_WIDTH = 0.010  # red tape, user-confirmed 1 cm each
+LANE_INNER_WIDTH = BOARD_WIDTH - 2*TAPE_WIDTH  # 0.58 m, between inner edges
+LANE_WIDTH = BOARD_WIDTH - TAPE_WIDTH  # 0.59 m, tape centres (coordinate.py convention)
+REFERENCE_LANE_WIDTH = BOARD_WIDTH
+LEFT_TAPE_OUTER_Y = BOARD_WIDTH / 2
+RIGHT_TAPE_OUTER_Y = -BOARD_WIDTH / 2
+LEFT_TAPE_CENTER_Y = LANE_WIDTH / 2
+RIGHT_TAPE_CENTER_Y = -LANE_WIDTH / 2
+
+# Select both only after the actual traffic/work-side layout is confirmed.
+# (outer edge Y, sign towards traffic)
+# left edge: +0.30, right edge: -0.30
+# ROAD_SIDE=+1: traffic towards +Y; ROAD_SIDE=-1: traffic towards -Y.
+ROAD_LINE = None
+ROAD_SIDE = None
+
+# Offline scenarios preserve the previous layout (work below left edge).
+SIM_ROAD_LINE = LEFT_TAPE_OUTER_Y
+SIM_ROAD_SIDE = 1
+WORKER_RADIUS = None  # 작업자 모형 바닥 점유 반경
+MIN_MARGIN = None
+PATH_ALLOWANCE = None  # 위치 오차 및 추가 이동 여유
+
+# 기존 모듈 호환용 (새 20cm 판단에서는 사용하지 않음)
+RISK_LINE = None
+GUARD_OFFSET = None
+
+# 3. 모터 명령값 및 2026-12-23 실측 보정
+MOTOR_MIN = -255
+MOTOR_MAX = 255
+
+# (PWM 크기, 2초 이동거리 기반 평균 속도 m/s)
+FORWARD_SPEED_CALIBRATION = (
+    (3, 0.0),
+    (5, 0.128),
+    (7, 0.150),
+    (10, 0.190),
+    (14, 0.225),
+    (20, 0.265),
+)
+
+LEFT_SPEED_CALIBRATION = (
+    (3, 0.0),
+    (5, 0.0),
+    (7, 0.0),
+    (10, 0.130),
+    (14, 0.177),
+    (20, 0.220),
+)
+
+RIGHT_SPEED_CALIBRATION = (
+    (8, 0.0),
+    (10, 0.0),
+    (12, 0.148),
+    (14, 0.158),
+)
+
+BACKWARD_SPEED_CALIBRATION = ()  # 미측정
+# 기존 실측(다른 시험 조건), 새 제어에서는 미사용
+LEGACY_FORWARD_SPEED_CALIBRATION = (
+    (50, 0.335 / 1.004),
+    (100, 0.520 / 1.004),
+    (150, 0.635 / 1.004),
+)
+
+# 참고용 반시계 회전 측정값 (PWM, rad/s). 제어에는 사용하지 않음.
+ROTATION_SPEED_CALIBRATION = (
+    (5, 1.24), (6, 1.22), (7, 1.34),
+    (8, 1.41), (10, 1.47), (14, 1.80),
+)
+
+# 측정한 PWM을 넘지 않는 명령 범위. 실제 운용 검증값 아님.
+MOTOR_COMMAND_LIMIT = 20
+GUARD_SPEED_REFERENCE = 0.15  # 초기 비교 기준 m/s
+# 검증된 최대 주행 속도/정지 성능은 아직 미확정
+VX_MAX = None
+VY_MAX = None
+STOP_DELAY = None
+STOP_DISTANCE = None
+
+# 4. External coordinate interface (no calibration/vision here).
+# Both supplied NPZ files are FRONT-camera alternatives, not a stereo pair.
+FRONT_CALIBRATION = "calib.npz"
+FRONT_BOARD_CALIBRATION = "calib_board.npz"
+REAR_CALIBRATION = None
+COORDINATE_IMAGE_SIZE = (640, 480)
+# Camera origin relative to chassis centre in lane axes, measured in metres.
+# Keep None until verified. No guessed robot-centre offset in physical drive.
+FRONT_ORIGIN_OFFSET_LANE = None
+COORDINATE_ORIGIN_VERIFIED = False
+COORDINATE_FRAME_VERIFIED = False
+COORDINATE_MAX_ALIGNMENT_DEG = None
+COORDINATE_LANE_WIDTH_TOL = 0.12
+COORDINATE_REQUIRE_BOTH_LANES = True
+
+# 5. 측면 추가 초음파 센서
+ULTRASONIC_MODEL = None
+ULTRASONIC_SIDE = None
+ULTRASONIC_TRIG_GPIO = None  # BCM 번호
+ULTRASONIC_ECHO_GPIO = None  # BCM 번호
+ULTRASONIC_STOP_DISTANCE = None
+ULTRASONIC_TIMEOUT = None
+
+# 6. 알고리즘 설정
+# CUTIN_DISTANCE = 0.20은 prediction_side.py에서만 정의한다.
+# 아래 값은 오프라인 초기 설정이며 실물 검증 필요.
+DT = 0.1
+APPROACH_DISTANCE = 0.45
+APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera
+CLEAR_DISTANCE = 0.25
+CLEAR_HOLD = 0.5
+MAX_AGE = 0.25
+MAX_TRACKING_ERROR = 0.005
+
+# 7. 기존 시뮬레이션 기준값 (실물에 자동 적용하지 않음)
+SIMULATION_BASELINE = {
+    "robot_length": 2.0,
+    "robot_width": 0.4,
+    "risk_line": 2.0,
+    "road_line": 3.0,
+    "min_margin": 0.15,
+    "max_tracking_error": 0.12,
+    "vmax": 0.5,
+    "prediction_horizon": 2.0,
+}
+
+# 8. 하드웨어 제어 여부
+# 실제 구동 경로는 별도 검증 및 연동이 필요하다.
+HARDWARE_CONTROL_ENABLED = False
+
+if __name__ == "__main__":
+    print(
+        f"Robot: {ROBOT_LENGTH:.5f} x "
+        f"{ROBOT_WIDTH:.5f} m"
+    )
+    print(f"Scale: 1:{SCALE}")
+    print(f"Lane width: {LANE_WIDTH:.2f} m")
+    print(f"Motor range: {MOTOR_MIN} ~ {MOTOR_MAX}")
+
+    for command, speed in FORWARD_SPEED_CALIBRATION:
+        print(f"Forward command {command}: {speed:.3f} m/s")
+
+    print("Pending configuration:")
+
+    for name, value in list(globals().items()):
+        if name.isupper() and value is None:
+            print(f"  {name}")

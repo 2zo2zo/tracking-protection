@@ -8,10 +8,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 어디서 실행해도 communication을 찾게
 
-from communication import broker
-
-import time
-
 from Raspbot_Lib import Raspbot
 
 from communication import broker

@@ -2,7 +2,7 @@
 
 # 12.17 최초 생성
 
-# coordinate.py — tracing(YOLO) 사람 박스 → 차선(흰 우드락 + 노란 테이프) 기준 좌표
+# coordinate.py — tracing(YOLO) 사람 박스 → 차선(흰 우드락 + 빨간 테이프) 기준 좌표
 #
 # 좌표 규약 (출력, 단위 m) — 차량 기준 축: x = 정면(종방향), y = 횡방향(왼쪽 +), 위에서 볼 때 반시계가 +
 #   x = 로봇(카메라) 위치 0, 차선 방향 전방 +
@@ -13,7 +13,7 @@
 #   (내부 계산·BEV 영상은 화면 그대로 '가로(오른쪽 +), 앞' 순서를 쓰고, 결과를 낼 때만 위 규약으로 바꿈)
 #
 # 하는 일 (매 프레임)
-#   1) 같은 프레임에서 노란 테이프 차선 검출 → 로봇의 차선 기준 위치 e, 방향 ψ (소실점으로 pitch 흔들림 보정)
+#   1) 같은 프레임에서 빨간 테이프 차선 검출 → 로봇의 차선 기준 위치 e, 방향 ψ (소실점으로 pitch 흔들림 보정)
 #   2) tracing이 준 사람 박스의 아래 중앙(발 위치)을 바닥 좌표로 → (x 정면, y 차선 중앙 기준 왼쪽 +)
 #   3) 사람별 칼만 추적 (탐지 없는 프레임은 예측) → 가장 중요한 작업자(primary) 선정
 #
@@ -77,9 +77,9 @@ CAMERA = dict(
 # ---- 캘리브레이션 파일 (이 파일과 같은 폴더의 calib.npz) ----
 CALIB_FILE = os.path.join(_HERE, "calib.npz")
 
-# ---- 차선(흰 우드락 + 양쪽 가장자리 노란 테이프) ----
-BOARD_WIDTH = 0.60       # 노란 테이프 '바깥쪽 끝' 사이 거리 [m] (실측)
-TAPE_WIDTH = 0.020       # 노란 테이프 폭 [m] (사진 3장에서 추정 ≈ 20 mm. 자로 재서 고치면 더 정확)
+# ---- 차선(흰 우드락 + 양쪽 가장자리 빨간 테이프) ----
+BOARD_WIDTH = 0.60       # 빨간 테이프 '바깥쪽 끝' 사이 거리 [m] (실측)
+TAPE_WIDTH = 0.010       # 실습판 빨간 테이프 한 줄의 폭 [m]
 OUTER_X = BOARD_WIDTH / 2               # 테이프 바깥쪽 끝 x = ±0.30 (캘리브레이션 클릭 기준)
 LANE_WIDTH = BOARD_WIDTH - TAPE_WIDTH   # 좌/우 테이프 '중심선' 사이 거리 = 차선 폭 W
 TAPE_X = LANE_WIDTH / 2                 # 테이프 중심선 x = ±TAPE_X
@@ -88,18 +88,18 @@ TAPE_X = LANE_WIDTH / 2                 # 테이프 중심선 x = ±TAPE_X
 BEV = dict(
     x_min=-0.60, x_max=0.60,   # 횡 범위 [m] (차선 반폭 + 로봇이 옆으로 비킨 만큼 여유)
     y_min=0.35, y_max=2.50,    # 종 범위 [m]  카메라 높이 ≈ 11 cm라 약 0.33 m 안쪽은 화면 밖
-    res=0.005,                 # 1 px = 5 mm (테이프 폭 ≈ 19 mm라 촘촘하게)
+    res=0.005,                 # 1 px = 5 mm (폭 1 cm 테이프는 약 2 px)
 )
 
-# ---- 노란 테이프 색 (OpenCV HSV: H 0~179, S/V 0~255) ----
-# 흰 우드락·회색 바닥은 채도(S)가 낮아 걸러지고, 노란 테이프만 남게 하는 범위.
+# ---- 빨간 테이프 색 (OpenCV HSV: H 0~179, S/V 0~255) ----
+# 흰 우드락·회색 바닥은 채도(S)가 낮아 걸러지고, 빨간 테이프만 남게 하는 범위.
 # 실제 테이프로 맞추려면: python coordinate/coordinate.py tune --source 0
 TAPE_COLOR = dict(
-    h_lo=16, h_hi=36,    # 노란색 색상 범위 (실제 사진에서 테이프 H ≈ 24~30. 피부색 H ≈ 5~15는 제외)
+    h_lo=170, h_hi=10,   # 빨간색 기본 범위 H 170~179 및 0~10 (h_lo > h_hi이면 0을 통과)
     s_min=80,            # 채도 이상 (흰 우드락·회색 바닥 제외). 테이프가 바래 보이면 낮춤
-    v_min=55, v_max=245, # 너무 어둡거나 반사로 하얗게 날아간 픽셀 제외
-    min_cover=0.5,       # 테이프 폭 안에 노란 픽셀이 이 비율 이상이어야 테이프 점으로 인정
-    near_board=True,     # 흰 우드락 바로 옆의 노란색만 테이프로 인정
+    v_min=55, v_max=255, # 밝은 빨간색도 포함하고 흰색 반사는 채도로 제외
+    min_cover=0.5,       # 테이프 폭 안에 빨간 픽셀이 이 비율 이상이어야 테이프 점으로 인정
+    near_board=True,     # 흰 우드락 바로 옆의 빨간색만 테이프로 인정
 )
 BOARD_COLOR = dict(s_max=55, v_min=150)   # 흰 우드락 (채도 낮고 밝음). 그늘이 지면 v_min을 낮춤
 
@@ -185,7 +185,7 @@ def load_calib(path=None):
 
 
 # ====================================================================================================
-# 차선 검출 (흰 우드락 + 노란 테이프)
+# 차선 검출 (흰 우드락 + 빨간 테이프)
 # ====================================================================================================
 @dataclass
 class LaneResult:
@@ -213,7 +213,14 @@ class LaneResult:
 
 def tape_mask_hsv(bgr, t=config.TAPE_COLOR):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    return cv2.inRange(hsv, (t["h_lo"], t["s_min"], t["v_min"]), (t["h_hi"], 255, t["v_max"]))
+    lo, hi = t["h_lo"], t["h_hi"]
+
+    def band(start, end):
+        return cv2.inRange(hsv, (start, t["s_min"], t["v_min"]), (end, 255, t["v_max"]))
+
+    if lo > hi:
+        return cv2.bitwise_or(band(lo, 179), band(0, hi))
+    return band(lo, hi)
 
 
 class LaneDetector:
@@ -241,20 +248,22 @@ class LaneDetector:
         valid = cv2.warpPerspective(ones, self.M, self.size, flags=cv2.INTER_NEAREST)
         self.valid = cv2.erode(valid, np.ones((3, 3), np.uint8)) > 0
 
-    # ---------- 1) BEV + 노란 마스크 + 테이프 폭 가로 평균 ----------
+    # ---------- 1) BEV + 빨간 테이프 마스크 + 테이프 폭 가로 평균 ----------
     def features(self, frame):
         bev = cv2.warpPerspective(frame, self.M, self.size, flags=cv2.INTER_LINEAR)
         m = tape_mask_hsv(bev)
         m[~self.valid] = 0
-        # 테이프는 흰 우드락 가장자리에 붙어 있으므로, 흰 판에서 테이프 폭 2배 안에 있는 노란색만 인정
-        # (카키 바지, 바닥 걸레받이, 피부, 신발 같은 다른 노란 계열을 거름)
+        # 테이프는 흰 우드락 가장자리에 붙어 있으므로, 흰 판에서 테이프 폭 2배 안에 있는 빨간색만 인정
+        # 판에서 떨어진 빨간 물체는 제외
         if config.TAPE_COLOR.get("near_board", True):
             hsv = cv2.cvtColor(bev, cv2.COLOR_BGR2HSV)
             board = ((hsv[..., 1] <= config.BOARD_COLOR["s_max"]) & (hsv[..., 2] >= config.BOARD_COLOR["v_min"])).astype(np.uint8)
             board = cv2.morphologyEx(board, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))   # 흰 판은 넓은 면
             k = max(3, 2 * int(round(2 * config.TAPE_WIDTH / self.r)) + 1)
             m[cv2.dilate(board, np.ones((k, k), np.uint8)) == 0] = 0
-        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))   # 홀수 커널(짝수면 1 px 밀림)
+        # 폭 2픽셀인 세로 차선이 3×3 열림 연산으로 사라지지 않도록 한다.
+        kernel_width = 1 if self.kw < 3 else 3
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, kernel_width), np.uint8))
         score = cv2.blur(m.astype(np.float32) / 255.0, (self.kw, 1))  # 0~1, 테이프 중심에서 최대
         return bev, m, score
 
@@ -394,7 +403,7 @@ class LaneDetector:
         return res
 
     def _init_guess(self, mask):
-        """BEV 전체의 노란 픽셀로 '폭 W만큼 떨어진 평행한 두 직선' x = ±W/2 + s + k·y 를 찾는다 (s: 이동, k: 기울기).
+        """BEV 전체의 빨간 픽셀로 '폭 W만큼 떨어진 평행한 두 직선' x = ±W/2 + s + k·y 를 찾는다 (s: 이동, k: 기울기).
         로봇이 차선 중앙에서 ±0.4 m 벗어나 있거나 차선에 대해 ψ 한계(±10°)까지 틀어져 있어도 첫 프레임에 잡힌다."""
         deg = config.LANE_FIT["degree"]
         rr, cc = np.nonzero(mask)
@@ -437,7 +446,7 @@ def draw_bev(res, b=config.BEV):
         return None
     vis = res.bev.copy()
     if res.mask is not None:
-        vis[res.mask > 0] = (0.5 * vis[res.mask > 0] + (0, 128, 0)).astype(np.uint8)   # 노란 마스크 = 초록 덧칠
+        vis[res.mask > 0] = (0.5 * vis[res.mask > 0] + (0, 128, 0)).astype(np.uint8)   # 빨간 테이프 마스크 = 초록 덧칠
     r = b["res"]
     for pts, col in ((res.pts_left, (255, 120, 0)), (res.pts_right, (0, 200, 255))):
         if pts is not None:
@@ -451,7 +460,7 @@ def draw_bev(res, b=config.BEV):
     return vis
 
 
-def draw_on_image(frame, res, H):
+def draw_on_image(frame, res, H, *, lane_debug=False):
     if not res.ok:
         return frame
     Hinv = np.linalg.inv(H)
@@ -460,7 +469,23 @@ def draw_on_image(frame, res, H):
         w = np.stack([np.polyval(poly, ys), ys], 1).reshape(-1, 1, 2)
         p = cv2.perspectiveTransform(w, Hinv).reshape(-1, 2).astype(np.int32)
         cv2.polylines(frame, [p], False, col, 2)
+    if lane_debug:
+        # 폭 검사에서 제외된 후보도 표시하되, 점이 있는 거리 구간으로 제한한다.
+        for poly, pts in ((res.raw_left, res.pts_left), (res.raw_right, res.pts_right)):
+            if poly is None or pts is None or not len(pts):
+                continue
+            depths = np.linspace(pts[:, 1].min(), pts[:, 1].max(), 64)
+            xy = np.column_stack((np.polyval(poly, depths), depths))
+            pixels = cv2.perspectiveTransform(xy.reshape(-1, 1, 2), Hinv).reshape(-1, 2)
+            for a, b in zip(pixels[::2], pixels[1::2]):
+                cv2.line(frame, tuple(a.astype(int)), tuple(b.astype(int)), (255, 255, 0), 2)
     return frame
+
+
+def lane_debug_text(lane):
+    """평활 및 폭 검사 전의 후보 간격과 설정값을 비교한다."""
+    raw = "--" if lane.width is None else f"{100 * lane.width:.1f}"
+    return f"{lane.mode}  raw={raw} cm  ref={100 * config.LANE_WIDTH:.1f} cm"
 
 
 # ====================================================================================================
@@ -773,7 +798,7 @@ class Camera:
             cfg = self.picam.create_preview_configuration(main={"size": (width, height), "format": "RGB888"})
             self.picam.configure(cfg)
             self.picam.start()
-            # 노출/화이트밸런스를 고정하면 노란 테이프 색 임계값이 안정적 (필요하면 값 조정)
+            # 노출/화이트밸런스를 고정하면 빨간 테이프 색 임계값이 안정적 (필요하면 값 조정)
             # self.picam.set_controls({"AeEnable": False, "AwbEnable": False, "ExposureTime": 8000})
         elif isinstance(source, str) and source.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")):
             self.still = cv2.imread(source)
@@ -831,7 +856,7 @@ def vehicle_H_from_lane_H(H_lane, img_size):
 
 
 def calibrate_from_clicks(img_pts, y1, y2, img_size, aligned=False):
-    """img_pts: 노란 테이프 '바깥쪽 끝' 위 4점 (왼-가까운, 오-가까운, 오-먼, 왼-먼), y1·y2: 카메라에서 정면 거리 [m] (명령의 --x1·--x2)
+    """img_pts: 빨간 테이프 '바깥쪽 끝' 위 4점 (왼-가까운, 오-가까운, 오-먼, 왼-먼), y1·y2: 카메라에서 정면 거리 [m] (명령의 --x1·--x2)
     → (로봇 좌표 H, 그때 로봇 e, ψ)"""
     lane_pts = [(-OUTER_X, y1), (OUTER_X, y1), (OUTER_X, y2), (-OUTER_X, y2)]
     H_lane = compute_homography(img_pts, lane_pts)
@@ -856,7 +881,7 @@ def preview_bev(frame, H):
 
 def cmd_calibrate(argv=None):
     ap = argparse.ArgumentParser(prog="coordinate.py calibrate", description=(
-        "노란 테이프 바깥쪽 끝 4점을 왼-가까운 → 오-가까운 → 오-먼 → 왼-먼 순서로 클릭. "
+        "빨간 테이프 바깥쪽 끝 4점을 왼-가까운 → 오-가까운 → 오-먼 → 왼-먼 순서로 클릭. "
         "x1·x2 = 카메라에서 그 점들까지 정면 거리[m]. 로봇이 차선 중앙·나란하지 않아도 자동으로 보정."))
     ap.add_argument("--source", default=str(config.CAMERA["source"]))
     ap.add_argument("--x1", "--y1", dest="y1", type=float, default=0.75, help="가까운 두 점까지 정면 거리 x [m]")
@@ -924,7 +949,7 @@ def cmd_calibrate(argv=None):
 
 
 # ====================================================================================================
-# 명령: tune (노란 테이프 색 맞추기)
+# 명령: tune (빨간 테이프 색 맞추기)
 # ====================================================================================================
 _KEYS = [("h_lo", 179), ("h_hi", 179), ("s_min", 255), ("v_min", 255), ("v_max", 255)]
 
@@ -942,8 +967,7 @@ def cmd_tune(argv=None):
         if frame is None:
             break
         t = {k: cv2.getTrackbarPos(k, "tune") for k, _ in _KEYS}
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        m = cv2.inRange(hsv, (t["h_lo"], t["s_min"], t["v_min"]), (t["h_hi"], 255, t["v_max"]))
+        m = tape_mask_hsv(frame, t)
         vis = frame.copy()
         vis[m > 0] = (0, 255, 0)
         cv2.imshow("tune", np.hstack([frame, vis]))
@@ -996,6 +1020,7 @@ def cmd_run(argv=None):
     ap.add_argument("--tracing", default=None, help='"모듈:함수" (frame → 사람 박스 리스트). 없으면 차선만')
     ap.add_argument("--every", type=int, default=3, help="N 프레임마다 tracing 호출")
     ap.add_argument("--show", action="store_true")
+    ap.add_argument("--lane-debug", action="store_true", help="--show 화면에 폭 검사 전 차선 후보와 평균 간격 표시")
     a = ap.parse_args(argv)
     proc = CoordinateProcessor(a.calib)
     cam = Camera(a.source, *proc.img_size)
@@ -1013,7 +1038,7 @@ def cmd_run(argv=None):
         res = proc.process(frame, new if tracing is not None else None)
         print(json.dumps(res.to_dict(), ensure_ascii=False), flush=True)
         if a.show:
-            vis = draw_on_image(frame.copy(), res.lane, proc.H)
+            vis = draw_on_image(frame.copy(), res.lane, proc.H, lane_debug=a.lane_debug)
             for d in map(Detection.from_any, dets or []):
                 cv2.rectangle(vis, (int(d.x1), int(d.y1)), (int(d.x2), int(d.y2)), (255, 0, 255), 2)
             r = res.robot
@@ -1023,6 +1048,9 @@ def cmd_run(argv=None):
                 p = res.primary
                 cv2.putText(vis, f"worker #{p.id} x={p.x:.2f} y={p.y:+.2f} [{p.src}]", (8, 44),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 0, 255), 2)
+            if a.lane_debug:
+                cv2.putText(vis, lane_debug_text(res.lane), (8, 68), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.55, (255, 255, 0), 2)
             cv2.imshow("coordinate", vis)
             b = draw_bev(res.lane)
             if b is not None:

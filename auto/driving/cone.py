@@ -1,12 +1,13 @@
 # 김주형 : YOLO 라바콘 박스 → 라인 추적의 cone 입력
 
-# cone.py — dataset/infer_yolo_onnx.py 의 detect() 가 찾은 박스를 coordinate.py 의 좌표 변환으로
+# cone.py — YOLO(dataset/coneleng.py 의 boxes(), infer_yolo_onnx.py 의 detect())가 찾은 박스를 coordinate.py 의 좌표 변환으로
 #           "카메라 앞 거리, 로봇 기준 옆 거리" 로 바꾼다. coordinate.py 는 고치지 않는다.
 #
 # 쓰는 법 (진행 방향 카메라 하나만. 후방도 같은 방법이고 좌우는 driving.py 가 뒤집음)
-#     res   = proc.process(frame, None)                         # proc = CoordinateProcessor(...)
-#     front = {**res.robot, "cone": find_cone(detect(frame), proc.H, res.lane, frame.shape, proc.img_size)}
-#     YOLO 를 돌리지 않은 프레임은 "cone": None  (예전 결과를 다시 넣지 말 것)
+#     dets  = detect(frame)                                     # 라바콘을 먼저 찾고
+#     res   = proc.process(hide_cones(frame, dets), None)       # 가린 화면으로 선을 찾음. proc = CoordinateProcessor(calib=...)
+#     front = {**res.robot, "cone": find_cone(dets, proc.H, res.lane, frame.shape, proc.img_size)}
+#     YOLO 를 돌리지 않은 프레임은 직전 dets 로 가리기만 하고 "cone": None  (예전 거리를 다시 넣지 말 것)
 #
 # 실행:  python auto/driving/cone.py      → 가짜 카메라로 변환 확인, 마지막에 OK  (numpy, opencv 필요)
 
@@ -19,6 +20,7 @@ from coordinate import image_to_lane, img_to_vehicle  # noqa: E402
 CONE_H, CONE_W = 0.12, 0.08   # 라바콘 높이, 바닥판 폭 [m]
 NEAR = 0.30              # 박스 크기로 본 거리가 이보다 가까우면 바닥 좌표를 믿지 않음 [m]
 EDGE = 0.985             # 박스 아래쪽이 화면 높이의 이 비율보다 내려가면 바닥이 잘린 것
+HIDE_PAD = 0.1           # 라바콘을 가릴 때 박스보다 더 넓히는 비율
 SIDE_MAX = 0.25          # 로봇 중심에서 옆으로 이보다 먼 라바콘은 무시 [m]
 
 def find_cone(dets, H, lane, frame_shape, img_size):
@@ -49,6 +51,15 @@ def find_cone(dets, H, lane, frame_shape, img_size):
         if abs(dy) <= SIDE_MAX and (best is None or dist < best[0]):
             best = dist, dy, near
     return best and {"dist": None if best[2] else float(best[0]), "dy": float(best[1])}
+
+
+def hide_cones(frame, dets):
+    """라바콘 자리를 회색으로 가린 사본. 라바콘이 빨간 테이프와 같은 색이라 선으로 섞이는 것을 막는다."""
+    out = frame.copy()
+    for _, _, (x1, y1, x2, y2) in dets:
+        m = HIDE_PAD * max(x2 - x1, y2 - y1)             # 박스가 조금 작거나 직전 프레임 것이어도 덮이게
+        out[max(0, int(y1 - m)):max(0, int(y2 + m)), max(0, int(x1 - m)):max(0, int(x2 + m))] = 114
+    return out
 
 
 def _demo():
@@ -89,6 +100,33 @@ def _demo():
     assert find([]) is None and find([box(0, .6)], LaneResult()) is None and find([box(0.45, 0.8)]) is None
     c = find([box(0.0, 0.60)], lane(-0.14, 5))         # 5도 틀어지면 차선 기준으로는 왼쪽
     assert abs(c["dy"] - 0.60 * np.sin(np.radians(5))) < 0.01, c
+
+    # 빨간 라바콘이 왼쪽 선 옆에 있어도, 가리면 선 위치를 제대로 찾음
+    from coordinate import LANE_WIDTH, CoordinateProcessor
+    y_true, cone_x = 0.0, -0.19                 # 로봇은 차선 중앙, 라바콘은 왼쪽 선에서 약 10 cm 안쪽
+    scene = np.full((480, 640, 3), 120, np.uint8)
+
+    def strip(x1, x2, color):
+        q = [px(x1, .4), px(x1, 2.4), px(x2, 2.4), px(x2, .4)]
+        cv2.fillPoly(scene, [np.int32(np.round(np.array(q) * 16))], color, cv2.LINE_AA, 4)
+
+    strip(-.30, .30, (235, 235, 235))
+    for s in (-1, 1):
+        strip(s * LANE_WIDTH / 2 - .005, s * LANE_WIDTH / 2 + .005, (40, 40, 200))
+    dets = [box(cone_x, 0.5)]
+    x1, y1, x2, y2 = map(int, dets[0][2])
+    cv2.rectangle(scene, (x1, y1), (x2, y2), (50, 65, 205), -1)
+    keep = scene.copy()
+
+    def err(img):
+        got = CoordinateProcessor(H=H, img_size=(640, 480)).process(img, None).robot
+        return abs(got["y"] - y_true) if got["ok"] else 9.0
+
+    raw, hidden = err(scene), err(hide_cones(scene, dets))
+    print(f"선 위치 오차: 그대로 {raw * 100:.1f} cm, 라바콘을 가리면 {hidden * 100:.1f} cm")
+    assert hidden < 0.015 and hidden < raw, (raw, hidden)
+    assert (scene == keep).all()                # 원본은 바뀌지 않음
+    assert hide_cones(scene, [("cone", .9, (-50, -50, 9999, 9999))]).shape == scene.shape
     print("OK")
 
 

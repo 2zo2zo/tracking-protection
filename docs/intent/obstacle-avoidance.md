@@ -26,6 +26,39 @@
 
 초음파 사용, 사람·차량 회피, 움직이는 물체 회피, 여러 개가 붙어 있는 라바콘, YOLO 다시 학습하기
 
+## 구현 결과와 변경 사항
+
+기능 파일은 2개다.
+
+| 파일 | 하는 일 |
+|---|---|
+| `auto/driving/driving.py` | 회피 판단과 이동 명령. 상태 `AVOID`(전진을 끊고 비킴), `PASS`(비킨 채 지나감) 추가. 마지막 왼쪽 이동은 기존 `ALIGN_LAT` 사용 |
+| `auto/driving/cone.py` | `hide_cones()`: 라바콘을 가린 화면 만들기. `find_cone()`: YOLO 박스 → 거리와 옆 위치 |
+
+시험은 `auto/driving/sim_cone.py`(회피)와 `python3 auto/driving/cone.py`(가리기, 거리 변환).
+
+매 프레임 쓰는 순서 (진행 방향 카메라만. 후진이면 `rear`에 같은 방법으로)
+
+```python
+dets  = detect(frame)                                   # 라바콘을 먼저 찾고
+res   = proc.process(hide_cones(frame, dets), None)     # 가린 화면으로 선을 찾음
+front = {**res.robot, "cone": find_cone(dets, proc.H, res.lane, frame.shape, proc.img_size)}
+cmd, status = tracker.update(front, rear, takeover, resume, guard_cmd, dt)
+```
+
+`detect`는 `origin/dev`의 `dataset/coneleng.py`에 있는 `boxes()`(AI HAT)나 `infer_yolo_onnx.py`의 `detect()`(CPU). YOLO를 돌리지 않은 프레임은 직전 `dets`로 가리기만 하고 `"cone": None`으로 둔다.
+
+### 2026-12-24
+
+- **회피 구현**: 시나리오 9개와 무작위 로봇 100대 시험 통과. YOLO는 초당 2번 이상이어야 함 (초당 1번이면 200대 중 8대가 부딪힘)
+- **다 지나간 뒤 25 cm를 더 가고 복귀**: 엔코더가 없어 전진 거리가 틀릴 수 있음. 15 cm에서는 400대 중 2대가 닿음. 한 번 피하는 데 약 1 m 전진
+- **지나는 중이나 직후 방향이 바뀌면** 라바콘이 카메라에 안 보이는 구간의 가장 먼 끝에 있다고 보고 다시 지나감
+- **`coordinate.py`를 `origin/dev`의 빨간 선 버전으로 교체**: 내용은 `dev`와 같음
+- **`hide_cones()` 추가**: 라바콘과 선이 같은 빨간색이라 섞임. `cone.py`의 합성 화면 시험에서 선 위치 오차 3.4 cm → 0.2 cm
+- **새 카메라 각도(팬 90, 틸트 10)의 보정 파일**: `origin/dev`의 `manual/mode1_team/calib_pan90_tilt10.npz`. `CoordinateProcessor(calib=...)`로 지정. 전방 전용이고 이 브랜치에는 아직 없음. 계산상 약 7 cm 앞 바닥까지 보여, 이 문서의 "약 35 cm 안쪽은 안 보인다"는 예전 각도 기준임
+
+알려진 한계: 방호로 라바콘 바깥쪽(왼쪽)에 가 있었으면 복귀하며 부딪힐 수 있음. YOLO가 놓친 프레임은 라바콘을 가릴 수 없음. 모두 PC 시험이고 실차는 미확인.
+
 ## 구현할 때 참고
 
 - 라바콘 크기(실측): 높이 12 cm, 바닥판 8×8 cm. 비스듬히 놓이면 대각선 약 11.3 cm이므로 비키는 폭은 반폭 5.7 cm로 계산한다. 로봇 반폭 8.3 cm와 틈 5 cm를 더하면 라바콘 중심에서 약 19 cm
@@ -41,4 +74,4 @@
 - 라즈베리파이에서 YOLO 처리 속도와 실제 라바콘 인식 정확도
 - 좌표 변환 거리와 자로 잰 거리의 차이 (어느 지점부터 재는 값인지)
 - 후방 카메라 보정 파일 (`requests.md` 1-1). 없으면 후진 회피 불가
-- 라바콘 색(H 약 5)이 빨간 테이프 범위(H 0~10)와 겹친다. 차선 인식을 빨간색으로 바꾸면 라바콘을 라인으로 착각하지 않는지 확인
+- 라바콘 색(H 약 5)이 빨간 테이프 범위(H 0~10)와 겹친다. 합성 화면에서 라바콘이 선 가까이 있으면 위치가 5~8 cm 틀어졌고, `cone.py`의 `hide_cones()`로 가리면 1 cm 이내였다. YOLO가 놓친 프레임은 가릴 수 없으니 실제 카메라로 확인

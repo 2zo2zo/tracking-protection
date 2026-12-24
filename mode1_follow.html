@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mode 1 · 작업자 추종 시뮬레이터</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#192943;font:15px/1.55 "Segoe UI","Malgun Gothic",sans-serif;letter-spacing:-.025em}
+main{max-width:1140px;margin:auto;padding:28px 20px}header,.row,.tools,label,.metrics,.layout{display:flex;align-items:center;justify-content:space-between}
+small,.hint{font-size:13px;color:#5d6e84}.brand{font:bold 12px monospace;color:#146a67;letter-spacing:2px}h1{font-size:27px;margin:5px 0 16px;letter-spacing:-.05em}h2{font-size:16px;margin:0}
+button{border:1px solid #d6dee7;background:white;border-radius:9px;padding:10px 14px;font:inherit;font-weight:600;color:inherit;cursor:pointer}
+button:hover{filter:brightness(.95)}button:disabled{opacity:.5;cursor:default}.primary{background:#106e65;color:white;border-color:transparent}
+.layout{align-items:stretch}.map{width:62%;border-radius:18px;background:#152235;color:white;overflow:hidden;align-self:flex-start}
+aside{width:36%}.tools{padding:15px 19px;background:#1c2e44;font-size:14px}.tools b{color:#6ce9cd;letter-spacing:1px}
+svg{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair;user-select:none;-webkit-user-select:none}
+text{font-size:14px;fill:#dae4f0;text-anchor:middle;font-weight:600} .foot{padding:14px 18px;color:#d4dce7;font-size:13px}
+section{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:19px;margin-bottom:14px}
+#state{font-size:14px;border-radius:20px;padding:5px 12px;color:#076553;background:#d9f8ec;font-weight:bold}
+#state.alert{color:#a03315;background:#ffe7da}#reason{margin:12px 0;min-height:45px;word-break:keep-all}
+#release{width:100%;font-size:14px}.metrics{flex-wrap:wrap;margin-top:7px}.metrics div{width:50%;padding:7px 0}
+strong,output{font:600 19px monospace;letter-spacing:0;display:block}output{color:#126c67;font-size:15px}
+label{font-weight:600;font-size:14px;margin-top:12px}input{width:100%;accent-color:#10796b;margin:7px 0 0}
+summary{cursor:pointer;font-weight:600}details{padding:0 4px;font-size:14px;color:#526278}code{color:#0d6c65}
+@media(max-width:850px){header,.layout{display:block}.map,aside{width:100%}.map{margin:15px 0}main{max-width:710px;padding:16px 10px}h1{font-size:23px}button{font-size:14px}.tools{font-size:12px}}
+</style>
+<main>
+<header><div><div class="brand">MODE 01 &nbsp; / &nbsp; BEV SIMULATOR</div><h1>작업자 추종 시뮬레이터</h1></div>
+<div><button id="demo" class="primary">▶ 진입 데모</button> <button id="pause">일시정지</button> <button id="reset">초기화</button></div></header>
+<div class="layout">
+<div class="map">
+<div class="tools"><b>BEV · 도로 평면도</b><span>↑ 전방 +X　 ← 왼쪽 +Y</span></div>
+<svg id="road" viewBox="0 0 660 560" aria-label="작업자를 옮길 도로 위치를 누르거나 드래그하세요">
+<defs>
+<pattern id="hatch" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(40)"><rect width="14" height="14" fill="#693c36"/><rect width="4" height="14" fill="#925044"/></pattern>
+<pattern id="grid" width="75" height="75" x="45" y="25" patternUnits="userSpaceOnUse"><path d="M75 0H0V75" fill="none" stroke="#809bbb" opacity=".25"/></pattern>
+<g id="wheel"><rect width="12" height="23" rx="4" fill="#081320" stroke="#8aa2b9"/><path d="M2 6l8 -3M2 13l8 -3M2 20l8 -3" stroke="#6f8192" stroke-width="2"/></g>
+</defs>
+<rect x="0" width="270" height="560" fill="#243349"/>
+<rect x="270" width="300" height="560" fill="#263f51"/>
+<rect id="band" x="270" width="60" height="560" fill="url(#hatch)"/>
+<rect width="570" height="560" fill="url(#grid)"/>
+<path id="stripe" d="M270 0V560" stroke="#f7ece4" stroke-width="4" stroke-dasharray="32 24"/>
+<path d="M570 0V560" stroke="#f1f4f9" stroke-width="5"/>
+<path d="M420 0V560" stroke="#a4c3e1" stroke-dasharray="5 6" opacity=".6"/>
+<path d="M0 400H575" stroke="#b0c8e4" stroke-dasharray="4 5" opacity=".55"/>
+<g fill="#f5f8ff" opacity=".22"><path d="M104 215V148H85L120 104L155 148H136V215Z"/><path d="M104 480V413H85L120 369L155 413H136V480Z"/></g>
+<text x="120" y="35">일반 차선</text><text x="464" y="35">공사구간</text>
+<text transform="translate(611 104)">+1.0 m</text><text x="611" y="254">+0.5 m</text><text x="611" y="405">0.0 m</text><text x="611" y="545">−0.5 m</text>
+<g id="edge"><path d="M0 0V560" stroke="#ff906a" stroke-width="2"/><rect x="-68" y="60" width="136" height="28" rx="7" fill="#a03f26"/><text y="79" id="limit">위험 y ≥ 0.30 m</text></g>
+<path id="link" stroke="#7ce9d5" stroke-width="2" stroke-dasharray="5 5" fill="none"/>
+<circle id="goal" r="27" stroke="#7ce9d5" fill="none" stroke-width="2" stroke-dasharray="4 4"/>
+<g id="robot">
+<use xlink:href="#wheel" x="-32" y="-27"/><use xlink:href="#wheel" x="20" y="-27"/><use xlink:href="#wheel" x="-32" y="4"/><use xlink:href="#wheel" x="20" y="4"/>
+<rect x="-21" y="-30" width="42" height="60" rx="9" fill="#56e1c6" stroke="#c1fff5" stroke-width="2"/>
+<rect x="-14" y="-20" width="28" height="36" rx="6" fill="#143d41"/><path d="M-8 3L0 -6L8 3" fill="none" stroke="#71ffde" stroke-width="4"/>
+<text y="52">로봇</text></g>
+<g id="worker" style="cursor:grab">
+<circle r="34" fill="#ffcd50" fill-opacity=".12" stroke="#ffce61" stroke-dasharray="3 4"/>
+<rect x="-26" y="-8" width="52" height="26" rx="12" fill="#fd8134" stroke="#152235" stroke-width="3"/>
+<path d="M-17 -5V15M17 -5V15" stroke="#fff5d7" stroke-width="5"/>
+<circle cy="-4" r="16" fill="#ffc542" stroke="#182536" stroke-width="2"/><path d="M-17 -10Q0 -20 17 -10M0 -18V2" stroke="#ffe898" fill="none" stroke-width="5"/>
+<text y="-44" style="fill:#ffe397">작업자</text></g>
+<text x="420" y="546">y = 0</text>
+</svg>
+<div class="foot">도로를 클릭하거나 드래그해 작업자를 옮기세요. 점선 원은 로봇의 추종 목표입니다.</div>
+</div>
+<aside>
+<section aria-live="polite"><div class="row"><h2>제어 상태</h2><span id="state"></span></div>
+<div id="reason"></div><button id="release" disabled>끼어들기 완료 · 추종 재개</button></section>
+<section><div class="row"><h2>실시간 좌표</h2><small>단위 m</small></div>
+<div class="metrics">
+<div><small>전방 거리 x</small><strong id="x"></strong></div>
+<div><small>작업자 횡위치 y</small><strong id="y"></strong></div>
+<div><small>로봇 횡위치 e</small><strong id="e"></strong></div>
+<div><small>상대 횡거리 yv</small><strong id="yv"></strong></div>
+</div><div class="hint" id="speed"></div></section>
+<section><div class="row"><h2>추종 설정</h2><small>차선 폭 1.00 m</small></div>
+<label for="gap">목표 유지 거리<output id="gapVal"></output></label>
+<input id="gap" type="range" min="0.25" max="0.90" step="0.05" value="0.50">
+<label for="gain">P 제어 게인<output id="gainVal"></output></label>
+<input id="gain" type="range" min="0.5" max="4" step="0.1" value="1.6">
+<label for="width">위험구역 폭<output id="widthVal"></output></label>
+<input id="width" type="range" min="0.05" max="0.35" step="0.01" value="0.20">
+</section>
+<details><summary>좌표 기준과 동작 가정</summary>
+<p>공사 차선 중앙이 y = 0, 로봇 위치가 x = 0입니다. 화면은 로봇과 함께 전진하며 횡방향 기준은 고정됩니다. 작업자 중심점을 발 위치로 봅니다.</p>
+<p>왼쪽 경계 +0.50 m에서 위험구역 폭만큼 오른쪽까지, 일반 차선 포함 시 전환합니다. 복귀선은 진입선보다 0.05 m 오른쪽입니다. 설정 변경도 즉시 반영됩니다.</p>
+<p>추종 속도는 <code>Kp × (x − 목표 거리, y − e)</code>로 계산하고 각 축을 ±0.40 m/s로 제한합니다. 로봇 중심은 위험 경계와 오른쪽 차선에서 0.10 m 이상 떨어지도록 제한합니다. 작업자가 로봇 뒤에 있으면 정지합니다.</p>
+<p>데모는 전환 후 작업자가 돌아오는 상황까지 보여줍니다. 실제 끼어들기 동작, 센서 오차, 장애물, 관성은 모델링하지 않습니다. 수치는 가상 실험용입니다.</p></details>
+</aside></div></main>
+<script>
+'use strict';
+function el(id){return document.getElementById(id)}
+function put(id,value){if(el(id).textContent!==value)el(id).textContent=value}
+function clamp(v,a,b){return Math.max(a,Math.min(v,b))}
+function fmt(v){return (Math.abs(v)<.005?0:v).toFixed(2)}
+function move(id,x,y){el(id).setAttribute('transform','translate('+x+' '+y+')')}
+var x,y,e,vx,vy,gap,gain,edge,held,paused,auto,time,drag=false;
+function reset(){
+  x=.85;y=-.16;e=-.02;held=paused=auto=drag=false;time=0;
+  ['gap','gain','width'].forEach(function(k){el(k).value=el(k).defaultValue});
+  configure();
+}
+function configure(){
+  gap=+el('gap').value;gain=+el('gain').value;
+  var width=+el('width').value;
+  edge=+(.5-width).toFixed(2);
+  put('gapVal',fmt(gap)+' m');put('gainVal',gain.toFixed(1)+' /s');put('widthVal',fmt(width)+' m');
+  el('band').setAttribute('width',300*width);
+  move('edge',420-300*edge,0);put('limit','위험 y ≥ '+fmt(edge)+' m');
+  step(0);render();
+}
+function step(dt){
+  if(auto && !paused){
+    time+=dt;
+    // Scripted lateral walk followed by a return to the construction lane.
+    y=time<2 ? -.16-.10*Math.sin(time*Math.PI/2) :
+      -.16+.65*clamp((time-2)/4,0,1)-.65*clamp((time-7)/3,0,1);
+    if(time>=10)auto=false;
+  }
+  if(y>=edge-1e-9)held=true;
+  vx=vy=0;
+  if(paused || held || x<=0)return;
+  vx=clamp(gain*(x-gap),-.4,.4);
+  vy=clamp(gain*(y-e),-.4,.4);
+  var next=e+clamp(clamp(e+vy*dt,-.4,edge-.1)-e,-.4*dt,.4*dt);
+  if(dt>0)vy=(next-e)/dt;
+  e=next;x-=vx*dt;
+}
+function canResume(){return held && y<=edge-.05+1e-9 && x>0 && !paused}
+function render(){
+  var px=420-300*y,py=400-300*x,rx=420-300*e;
+  move('worker',px,py);move('robot',rx,400);
+  var tx=420-300*clamp(y,-.4,edge-.1),ty=py+300*gap;
+  move('goal',tx,ty);
+  el('link').setAttribute('d','M'+px+' '+py+'L'+tx+' '+ty+'L'+rx+' 400');
+  ['goal','link'].forEach(function(k){el(k).style.display=held||x<=0?'none':''});
+  put('x',fmt(x));put('y',fmt(y));put('e',fmt(e));put('yv',fmt(y-e));
+  put('speed','추종 속도 (vx 전방, vy 좌측)　'+fmt(vx)+', '+fmt(vy)+' m/s');
+  put('state',held?'끼어들기 제어':paused?'일시정지':x<=0?'추종 정지':'작업자 추종');
+  el('state').className=held||x<=0?'alert':'';
+  put('reason',paused?'시간이 멈췄습니다. 계속하려면 재생을 누르세요.':
+    held?(canResume()?'작업자가 복귀했습니다. 끼어들기 완료를 확인하면 다시 따라갑니다.':
+    '추종 중단 · 제어권 전달을 모의합니다. 작업자를 y ≤ '+fmt(edge-.05)+' m인 전방으로 옮기세요.'):
+    x<=0?'작업자가 전방에 없습니다. 로봇 앞으로 옮겨 주세요.':
+    '작업자를 따라갑니다. y ≥ '+fmt(edge)+' m에서 끼어들기 제어로 전환합니다.');
+  el('release').disabled=!canResume();
+  put('pause',paused?'재생':'일시정지');put('demo',auto?'데모 종료':'▶ 진입 데모');
+}
+el('release').onclick=function(){if(canResume()){held=auto=false;step(0);render()}};
+el('pause').onclick=function(){paused=!paused;step(0);render()};
+el('reset').onclick=reset;
+el('demo').onclick=function(){
+  if(auto){auto=false;render();return}
+  held=paused=false;auto=true;time=0;x=.85;y=-.16;e=-.02;step(0);render()
+};
+['gap','gain','width'].forEach(function(k){el(k).oninput=configure});
+var road=el('road');
+function place(ev){
+  var p=road.createSVGPoint();p.x=ev.clientX;p.y=ev.clientY;
+  p=p.matrixTransform(road.getScreenCTM().inverse());
+  auto=false;x=clamp((400-p.y)/300,-.40,1.14);y=clamp((420-p.x)/300,-.5,1.28);
+  step(0);render()
+}
+road.onpointerdown=function(ev){drag=true;road.setPointerCapture(ev.pointerId);place(ev)};
+road.onpointermove=function(ev){if(drag)place(ev)};
+road.onlostpointercapture=road.onpointerup=road.onpointercancel=function(){drag=false};
+if(!window.PointerEvent){
+  road.onmousedown=function(ev){drag=true;place(ev)};
+  window.onmousemove=function(ev){if(drag)place(ev)};
+  window.onmouseup=function(){drag=false};
+}
+reset();
+var last=0;
+function tick(now){
+  var dt=clamp((now-last)/1000,0,.05);last=now;
+  if(!paused && (auto || (!held && x>0 && (Math.abs(vx)+Math.abs(vy)>.0001)))){
+    step(dt);render()
+  }
+  requestAnimationFrame(tick)
+}
+requestAnimationFrame(tick);
+</script>
+</html>

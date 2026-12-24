@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 어디서 실행해도 communication을 찾게
 
-from communication import broker
+# from communication import broker
 
 
 import time
@@ -17,7 +17,7 @@ from Raspbot_Lib import Raspbot
 
 
 if __name__ == "__main__":
-    broker.start()
+    # broker.start()
     try:
         bot = Raspbot()
         bot.Ctrl_Servo(1, 90)   # 팬
@@ -28,4 +28,5 @@ if __name__ == "__main__":
         pass
     finally:
         # 다른 정리 코드는 브로커를 끄기 전에 추가 : broker.stop()이 마지막
-        broker.stop()
+        # broker.stop()
+        pass

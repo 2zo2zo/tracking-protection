@@ -71,6 +71,7 @@ class Robot:
     """실제 로봇: 카메라 + coordinate.py + 모터 + 초음파 (LED는 cutin이 씀)."""
     led = None                                            # 로봇의 LED
     pwm = 0
+    rear = False                                          # 후면 카메라를 쓰는지 (이 테스트는 전방만)
 
     def __init__(self, source, tracing):
         import cv2
@@ -200,16 +201,17 @@ class Robot:
 
 
 class Sim:
-    """PC 가상 로봇: 작업자 2명. 2번은 더 가깝지만 안전, 1번이 차선으로 다가왔다가(2초~) 다시 멀어짐(13초~)."""
+    """PC 가상 로봇: 작업자 2명. rear = True면 1번이 로봇 뒤에 있고 후면 카메라도 씀. 2번은 더 가깝지만 안전, 1번이 차선으로 다가왔다가(2초~) 다시 멀어짐(13초~)."""
     DT = 1 / 15
     lane_y = 0.29                                         # 왼쪽 테이프 y
     led = staticmethod(lambda on: None)
     pwm = 0
 
-    def __init__(self, walk, seconds=26):
+    def __init__(self, walk, seconds=26, rear=False):
+        self.rear = rear
         self.t, self.end, self.walk, self.seen = 0.0, seconds, walk, 0.0
         self.x, self.y, self.psi = 0.0, self.lane_y - 0.35, math.radians(3)
-        self.wx, self.wy = 1.2, self.lane_y - 0.40
+        self.wx, self.wy = -1.0 if rear else 1.2, self.lane_y - 0.40
         self.other = 0.9, self.lane_y - 0.55              # 2번 작업자
 
     def read(self):
@@ -221,9 +223,14 @@ class Sim:
         people = {}
         if dx >= 0 and self.t - self.seen <= 1.5:         # 안 보여도 1.5초는 coordinate.py가 예상함
             people[1] = dx, self.wy
+        self.behind = {1 + REAR_ID: (dx, self.wy)} if self.rear and dx < -0.35 else {}      # 후면 카메라는 뒤 0.35 m부터 보임
+        people.update(self.behind)
         if self.other[0] - self.x > 0.35:
             people[2] = self.other[0] - self.x, self.other[1]
         return self.t, self.y, self.psi, people
+
+    def rear_people(self):
+        return list(self.behind.values())
 
     def side(self):
         """가짜 오른쪽 초음파: 로봇 오른쪽 면 ↔ 작업자."""
@@ -251,11 +258,23 @@ class Sim:
         pass
 
 
-def pick(people, lane_y, robot_y, target_id):
+REAR_ID = 1000000    # 후면 카메라가 본 사람은 번호에 이만큼 더함 (coordinate.py가 1000번부터 매기므로 훨씬 크게)
+SAME_X = 0.70        # 막던 사람이 한쪽 카메라에서 사라지고 다른 쪽 이 거리 안에 나타나면 같은 사람으로 봄 [m]
+
+
+def same_person(people, lane_y, target_id):
+    """막던 사람이 옆을 지나 반대쪽 카메라에 나타났으면 그 번호, 아니면 target_id 그대로."""
+    if target_id is None or target_id in people:
+        return target_id
+    other = [i for i, (x, y) in people.items() if (i >= REAR_ID) != (target_id >= REAR_ID) and abs(x) <= SAME_X and lane_y - y <= LANE_MARGIN]
+    return min(other, key=lambda i: abs(people[i][0]), default=target_id)
+
+
+def pick(people, lane_y, robot_y, target_id, rear=False):
     """TARGET을 보내는 쪽 대신, 막을 사람의 번호를 고름: 끼어드는 중인 사람 → 위험한 사람 → 가장 가까운 사람."""
     if target_id is not None:
         return target_id
-    ahead = {i: math.hypot(x, y - robot_y) for i, (x, y) in people.items() if x >= 0}
+    ahead = {i: math.hypot(x, y - robot_y) for i, (x, y) in people.items() if x >= 0 or rear}
     danger = [i for i in ahead if lane_y - people[i][1] <= LANE_MARGIN]
     return min(danger or ahead, key=ahead.get, default=None)
 
@@ -266,16 +285,17 @@ def run(dev):
     last_psi = 0.0
     limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
     try:
-        cut = CutIn(set_led=dev.led)
+        cut = CutIn(set_led=dev.led, use_rear=dev.rear)
         while (m := dev.read()) is not None:
             t, y, psi, workers = m
-            wid = None if y is None else pick(workers, dev.lane_y, y, cut.target_id)      # TARGET 대신: 막을 사람 고르기
-            wx, wy = workers.get(wid, (None, None))
+            wid = None if y is None else pick(workers, dev.lane_y, y, cut.target_id, dev.rear)      # TARGET 대신: 막을 사람 고르기
+            wx, wy = workers.get(same_person(workers, dev.lane_y, wid) if dev.rear else wid, (None, None))
             robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
             worker_d = None if wy is None else dev.lane_y - wy
             was_active = cut.active
             danger = worker_d is not None and worker_d <= LANE_MARGIN      # PPC 대신: 위험한 사람만 cutin에 넘김
-            cmd = cut.update(wx if danger else None, wy if danger else None, dev.lane_y, y, t, wid if danger else None, dev.side())
+            cmd = cut.update(wx if danger else None, wy if danger else None, dev.lane_y, y, t, wid if danger else None, dev.side(),
+                             rear=dev.rear_people() if dev.rear else None)
 
             seen, last_psi = y is not None, last_psi if y is None else psi
             if cut.active:                                # 끼어들기: cutin 명령대로
@@ -298,6 +318,8 @@ def run(dev):
             if cut.near:
                 why = f"TOO CLOSE: {WARN_DIST * 100:.0f}cm or less on the right, LED on"
                 why_ko = f"오른쪽 {WARN_DIST * 100:.0f}cm 이내에 무언가 있음: 빨간 LED 깜빡임, 바퀴 정지"
+            elif cut.rear_why:
+                why, why_ko = "BACKING STOPPED", f"{cut.rear_why}: 후진 멈춤"
             elif not seen and y is not None:
                 why, why_ko = "TAPE LOST: short, keep going", "테이프를 잠깐 놓침: 추정 위치로 이어 감"
             elif not seen or (wx is None and not cut.active):
@@ -344,12 +366,13 @@ def main():
     ap = argparse.ArgumentParser(description="cutin.py 테스트")
     ap.add_argument("--sim", action="store_true", help="로봇에서도 가상 실행만")
     ap.add_argument("--walk", type=float, default=0.05, help="PC 가상 작업자가 앞으로 걷는 속도 [m/s]")
+    ap.add_argument("--rear", action="store_true", help="가상 실행에서 작업자를 로봇 뒤에 둠 (후면 카메라 사용)")
     ap.add_argument("--source", default="0", help='카메라 번호 또는 "picam"')
     ap.add_argument("--tracing", help='"모듈:함수" (frame → 사람 박스 리스트)')
     a = ap.parse_args()
     if a.sim or importlib.util.find_spec("Raspbot_Lib") is None:
         print("가상 실행 (바퀴 안 움직임)")
-        states = run(Sim(a.walk))
+        states = run(Sim(a.walk, rear=a.rear))
         print("상태 순서:", " → ".join(states))
         ok = states[:3] == ["IDLE", "CUTIN", "GUARD"] and states[-1] == "IDLE"      # 중간 순서는 속도와 작업자 움직임에 따라 다름
         print("결과:", "정상" if ok else "예상과 다름 (IDLE → CUTIN → GUARD로 시작해 IDLE로 끝나야 함)")

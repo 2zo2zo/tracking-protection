@@ -1,9 +1,9 @@
 # ZeroMQ로 cutin에 필요한 값 받기
 
 from communication.interface import recv
-from communication.topics import CONES, LANE, MODE, TARGET, ULTRASONICS, WORKERS
+from communication.topics import CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKERS
 
-TOPICS = (WORKERS, LANE, CONES, ULTRASONICS, TARGET, MODE)      # MQ를 만들 때 넘길 토픽
+TOPICS = (WORKERS, REAR_WORKERS, LANE, CONES, ULTRASONICS, TARGET, MODE)      # MQ를 만들 때 넘길 토픽
 
 
 class Receiver:
@@ -19,6 +19,8 @@ class Receiver:
         self.side_d = None        # 오른쪽 초음파 거리 [m]
         self.cones = None         # 새로 받은 라바콘 [(앞 x, 로봇 기준 y)] (None = 새 값 없음)
         self._cone_stamp = None
+        self.rear = None          # 새로 받은 뒤쪽 사람 [(x 로봇 기준, y 차선 기준)] (None = 새 값 없음)
+        self._rear_stamp = None
 
     def read(self):
         """매 프레임 호출. 최신 값으로 바꿈."""
@@ -27,6 +29,7 @@ class Receiver:
         lane = recv(self._mq, self._cache, LANE)
         ultrasonics = recv(self._mq, self._cache, ULTRASONICS)
         cones = recv(self._mq, self._cache, CONES)
+        rear = recv(self._mq, self._cache, REAR_WORKERS)
         # workers = recv(self._mq, self._cache, WORKERS)   # 아직 안 씀. 막을 작업자는 TARGET으로 받음
 
         self.manual = mode is not None and mode["mode"] == "MANUAL"
@@ -41,5 +44,9 @@ class Receiver:
         if self.new and cones is not None and self._cache[CONES]["timestamp"] != self._cone_stamp:
             self._cone_stamp = self._cache[CONES]["timestamp"]
             self.cones = [(c["x"], c["y"]) for c in cones["cones"] if c["x"] is not None]
+        self.rear = None
+        if self.new and rear is not None and self._cache[REAR_WORKERS]["timestamp"] != self._rear_stamp:
+            self._rear_stamp = self._cache[REAR_WORKERS]["timestamp"]
+            self.rear = [(w["x"], w["y"]) for w in rear["workers"]]
         self.side_ok = ultrasonics is not None
         self.side_d = ultrasonics["side_d"] if self.side_ok else None

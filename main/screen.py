@@ -22,7 +22,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "coordinate")]
 import coordinate as coord
 from communication.interface import recv, send
 from communication.MQ import MQ
-from communication.topics import CAR, CONES, LANE, MODE, TARGET, ULTRASONICS, WORKERS
+from communication.topics import CAR, CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKERS
 from manual.cutin.ultrasonic import Ultrasonic
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
@@ -144,7 +144,7 @@ class View:
     def __init__(self, name, mq=None):
         self.name, self.proc, self.seen, self.feet = name, None, 0, {}
         if CALIB[name].exists():
-            self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq)
+            self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq, rear=name == "rear")
         else:
             print(f"[screen] {CALIB[name].name} 없음 → {name} 화면은 빨간 테이프만 칠함 (거리 없음)", flush=True)
 
@@ -199,10 +199,10 @@ class Screen:
             self.side = None
         self.cams = {"front": Cam("전방 카메라", open_front, SIZE["front"]), "rear": Cam("후방 카메라", open_rear, SIZE["rear"])}
         self.person = Finder("사람 찾기", load_person, self.cams)
-        self.mq, self.cache = MQ((WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE)), {}
-        self.workers = self.lane = self.car = self.cones = None     # 받은 값 (None = 안 들어옴)
+        self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE)), {}
+        self.workers = self.rear_workers = self.lane = self.car = self.cones = None     # 받은 값 (None = 안 들어옴)
         self.ultrasonics = self.target = self.got_mode = None
-        self.views = {name: View(name, self.mq if name == "front" else None) for name in self.cams}      # 전방 좌표는 coordinate가 보냄 → receive()로 받음
+        self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
         self.drawn = {name: (None, None) for name in self.cams}      # 카메라: (그린 재료의 번호, 그린 화면)
         w = 2 * VIEW_W
         self.buttons = {m: (w - 480 + i * 160, VIEW_H + 20, w - 340 + i * 160, VIEW_H + 90) for i, m in enumerate(MODES)}
@@ -227,6 +227,7 @@ class Screen:
     def receive(self):
         """ZeroMQ로 최신 값을 받음. 안 들어오거나 오래됐으면 None."""
         self.workers = recv(self.mq, self.cache, WORKERS)
+        self.rear_workers = recv(self.mq, self.cache, REAR_WORKERS)
         self.lane = recv(self.mq, self.cache, LANE)
         self.car = recv(self.mq, self.cache, CAR)
         self.cones = recv(self.mq, self.cache, CONES)
@@ -245,13 +246,13 @@ class Screen:
         """받은 값 두 줄. 위치는 앞쪽/옆 [cm], LANE = 로봇에서 왼쪽 테이프까지. 안 들어온 값은 --."""
         cm = lambda v: "--" if v is None else f"{v * 100:.0f}"
         lane, car, target = self.lane or {}, self.car or {}, self.target or {}
-        people = "--" if self.workers is None else " ".join(
-            [str(len(self.workers["workers"]))] + [f"#{w['id']} {cm(w['x'])}/{cm(w['y'])}" for w in self.workers["workers"][:3]])
+        people, behind = ("--" if m is None else " ".join(
+            [str(len(m["workers"]))] + [f"#{w['id']} {cm(w['x'])}/{cm(w['y'])}" for w in m["workers"][:3]]) for m in (self.workers, self.rear_workers))
         cones = "--" if self.cones is None else len(self.cones["cones"])
         who = "--" if target.get("target_id") is None else \
             f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
         mode = "--" if self.got_mode is None else self.got_mode["mode"]
-        return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}",
+        return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}  REAR {behind}",
                 f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}")
 
     @staticmethod

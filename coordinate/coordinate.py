@@ -716,8 +716,11 @@ class CoordinateResult:
 
 
 class CoordinateProcessor:
-    def __init__(self, calib=None, H=None, img_size=None, mq=None):
-        self.mq = mq                         # 넘기면 process()마다 좌표를 ZeroMQ로 보냄 (전방 카메라만)
+    REAR_X = 0.16    # 전방 카메라에서 후면 카메라까지 앞뒤 거리 [m] (임시값 — 로봇에서 재서 고칠 것)
+
+    def __init__(self, calib=None, H=None, img_size=None, mq=None, rear=False):
+        self.mq = mq                         # 넘기면 process()마다 좌표를 ZeroMQ로 보냄
+        self.rear = rear                     # 후면 카메라면 True → LANE, WORKERS 대신 REAR_WORKERS를 보냄
         self.to_worker = np.eye(3)           # 바닥 위치 → 작업자 위치 (따로 없으면 그대로)
         if H is None:
             H, img_size = load_calib(calib)
@@ -794,7 +797,12 @@ class CoordinateProcessor:
     def _send(self, robot, workers):
         """perception.lane은 매 화면, perception.workers는 사람을 새로 찾은 화면에서만 보냄 (workers None = 새로 안 찾음)."""
         from communication.interface import send
-        from communication.topics import LANE, WORKERS
+        from communication.topics import LANE, REAR_WORKERS, WORKERS
+        if self.rear:                        # 뒤를 보므로 앞뒤와 좌우가 모두 반대
+            if workers is not None:
+                send(self.mq, REAR_WORKERS, lane_detected=bool(robot["ok"]),
+                     workers=[dict(id=w.id, x=-float(w.x) - self.REAR_X, y=-float(w.y)) for w in workers if w.src == "meas"])
+            return
         y = float(robot["y"]) if robot["ok"] and robot["y"] is not None else None
         send(self.mq, LANE, robot_y=y, robot_d=None if y is None else config.LANE_WIDTH / 2 - y,      # 왼쪽 테이프까지
              lane_detected=y is not None)

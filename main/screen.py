@@ -22,6 +22,7 @@ import coordinate as coord
 from communication.interface import send
 from communication.MQ import MQ
 from communication.topics import MODE, ULTRASONIC
+from manual.cutin.ultrasonic import Ultrasonic
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
@@ -195,6 +196,11 @@ class View:
 class Screen:
     def __init__(self, bot):
         self.bot, self.mode, self.side_d = bot, MODES[0], None
+        try:
+            self.side = Ultrasonic()                 # 오른쪽 옆 초음파 (GPIO 23/24)
+        except Exception as e:                       # 센서가 안 켜져도 화면은 나와야 함
+            print(f"[screen] 옆 초음파: {e}", flush=True)
+            self.side = None
         self.cams = {"front": Cam("전방 카메라", open_front), "rear": Cam("후방 카메라", open_rear)}
         self.person = Finder("사람 찾기", load_person, self.cams)
         self.cone = Finder("라바콘 찾기", load_cone, self.cams, CONE_WAIT)
@@ -217,13 +223,8 @@ class Screen:
                     self.set_mode(m)
 
     def read_side(self):
-        """오른쪽 초음파 거리 [m]. 못 읽으면 None. (manual/cutin/ultrasonic.py와 같은 방식)"""
-        try:
-            hi, lo = self.bot.read_data_array(0x1b, 1), self.bot.read_data_array(0x1a, 1)
-        except OSError:
-            return None
-        mm = (hi[0] << 8) | lo[0] if hi and lo else 0
-        return mm / 1000 if mm else None             # 0 = 아직 안 잰 값
+        """오른쪽 옆 초음파 거리 [m]. 못 읽으면 None."""
+        return None if self.side is None else self.side.read()
 
     def render(self):
         img = np.full((VIEW_H + PANEL_H, 2 * VIEW_W, 3), 40, np.uint8)
@@ -260,7 +261,6 @@ class Screen:
         workers = (*self.cams.values(), self.person, self.cone) if window else ()
         mq, title, next_send = MQ(), "main", 0.0
         try:
-            self.bot.Ctrl_Ulatist_Switch(1)
             self.set_mode("STOP")
             for w in workers:
                 w.start()
@@ -286,7 +286,8 @@ class Screen:
             for w in reversed(workers):              # 물체 찾기를 먼저 끄고 카메라를 닫음
                 w.stop()
             self.set_mode("STOP")
-            self.bot.Ctrl_Ulatist_Switch(0)
+            if self.side is not None:
+                self.side.close()
             mq.close()
             if window:
                 cv2.destroyAllWindows()

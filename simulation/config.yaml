@@ -47,13 +47,13 @@ FRONT_CAM_YAW_DEG: 10.35     # 로봇 정면에서 틀어져 달린 각도, 왼�
 FRONT_CAM_ROLL_DEG: -2.63    # 옆으로 기운 각도. 영상의 오른쪽이 위로 가면 +
 FRONT_US_X: 0.0813
 FRONT_US_Z: 0.0609
-# 아래는 도면에 없는 부품이라 가정값. 장착한 뒤 실측해서 바꿀 것
-REAR_CAM_X: -0.10437
-REAR_CAM_Z: 0.09
-REAR_CAM_PITCH_DEG: -10
-RIGHT_US_X: 0.0
+# 아래는 도면에 없는 부품. "실측"이 아닌 값은 가정값이므로 재서 바꿀 것
+REAR_CAM_X: -0.0633     # 라즈베리파이 포트 끝. 도면의 윗덮개 뒤쪽 끝으로 어림한 값이라 로봇 뒤 끝에서 재서 맞출 것
+REAR_CAM_Z: 0.215       # 실측. 좌우로는 로봇 폭의 가운데(y = 0)
+REAR_CAM_PITCH_DEG: -6.5     # 실측: 수직으로 선 상태에서 아래로 6.5도 숙임
+RIGHT_US_X: -0.0172     # 실측: 센서가 뒷바퀴 중심에서 앞으로 3~7.5 cm에 있다. 그 가운데인 5.25 cm
 RIGHT_US_Y: -0.0829
-RIGHT_US_Z: 0.075
+RIGHT_US_Z: 0.03        # 실측
 
 # ---------- 트랙 (원점 = 차량 진입쪽 끝, 추적 라인의 가운데) ----------
 # 900 x 600 mm 폼보드 4장(길이 2장 x 폭 2장). 판마다 긴 변 양쪽에 폭 10 mm 라인이 있다.
@@ -102,6 +102,13 @@ WORKER_TRACKER:             # worker_tracker 프로그램
   MOVE_STILL: 0.2           # 속도를 모를 때 멈춰 있을 가능성
   FORECAST_TIME: 1.0        # 초, 이 시간 뒤의 위치로 enter_prob를 구한다
   ENTER_LEVELS: [0.3, 0.7]  # 화면 표시용. enter_prob가 앞 값 미만이면 낮음, 뒤 값 이상이면 높음, 사이는 보통
+  CONE_BASE: 0.08           # m, 라바콘 바닥판의 한 변. detector가 재는 판 앞 끝을 가운데로 옮길 때 쓴다
+  CONE_MIN_HITS: 5          # 이만큼 탐지돼야 번호를 붙인다
+  CONE_MATCH_MAX: 0.25      # m, 이보다 멀면 다른 라바콘
+  CONE_LOST_MAX: 3.0        # 초, 보여야 하는 곳에서 이만큼 안 보이면 치운 것으로 본다
+  CONE_RANGE: {front: 0.9, rear: 1.5}   # m, 이보다 먼 라바콘 탐지는 쓰지 않는다
+  CONE_MAX_HEIGHT: 0.18     # m, 박스로 잰 높이가 이보다 크면 라바콘이 아니다 (작업자의 주황색 조끼는 0.26 이상)
+  CONE_DRIFT: 0.02          # m, 1초 동안 위치가 틀어질 수 있는 정도 (주행 거리 오차)
 
 VEHICLE_RISK:               # vehicle_risk 프로그램
   HZ: 15                    # vehicle_risk를 보내는 주기
@@ -162,6 +169,9 @@ DETECTOR:               # detector 프로그램
   THREADS: 4            # PC에서 쓸 스레드 수
   CONF: 0.35            # 이보다 신뢰도가 낮으면 버린다 (가정값. 실물에서 조정할 것)
   IOU: 0.5              # 이보다 많이 겹친 박스는 같은 물체로 본다
+  CONE_MODEL: models/best_cone.onnx     # 라바콘 모델. PC에서만 쓴다(로봇은 Hailo용으로 변환한 파일이 필요). null이면 라바콘을 찾지 않는다
+  CONE_CONF: 0.5        # 라바콘의 신뢰도 기준
+  CONE_IOU: 0.45
 
 # ---------- 실제 로봇의 연산 성능 (Raspberry Pi 5 8GB + AI HAT+ 13 TOPS) ----------
 PI:
@@ -252,6 +262,16 @@ SIM:
     START_X: 0.0          # 출발할 때 앞 범퍼의 x. 음수면 트랙 밖에서부터 달려온다
     LANE_Y: 0.30          # 차량 가운데의 y (1차로 가운데)
     COLOR: [0.10, 0.25, 0.62]     # 3D 승용차의 색
+  CONE:                 # 라바콘 (sim/cones.py). 화면의 버튼이나 O/P 키로 놓고 뺀다
+    BASE: 0.08            # 네모난 판의 한 변
+    HEIGHT: 0.12          # 판을 포함한 전체 높이
+    BASE_THICKNESS: 0.008     # 이 값과 아래 지름 두 개는 사진에서 어림한 값. 실물을 재서 바꿀 것
+    BOTTOM_DIAMETER: 0.055    # 몸통 아래쪽 지름
+    TOP_DIAMETER: 0.016       # 몸통 위쪽 지름
+    COLOR: [0.80, 0.27, 0.17]
+    MAX_COUNT: 10
+    GAP: 0.01             # 놓을 때 사람, 로봇, 다른 라바콘과 띄우는 틈
+    SEED: null            # 숫자를 넣으면 매번 같은 순서로 놓인다
   CAMERA_MOUNT:         # 전방 카메라를 돌리는 받침(서보 2개). 후방 카메라는 고정. 실물에서 확인할 것
     PIVOT_X: 0.065        # 회전축의 로봇 좌표 x (가정값)
     PAN_DEG: [-90, 90]    # 처음 각도에서 좌우로 도는 범위. 왼쪽 +

@@ -1,6 +1,8 @@
 """작업자 추적: 번호, 위치, 라인까지 거리, 다음 움직임 (설계서 "③ 작업자 추적·차단"의 1~5번).
 
-보내는 작업자 x의 원점은 전방 카메라 렌즈를 바닥에 투영한 점이다 (실제 로봇의 coordinate.py와 같다).
+라바콘은 cones.py가 추적하고, 같은 메시지의 cones로 보낸다.
+
+보내는 작업자와 라바콘 x의 원점은 전방 카메라 렌즈를 바닥에 투영한 점이다 (실제 로봇의 coordinate.py와 같다).
 축은 로봇 정면 방향이고, 안에서 계산할 때는 로봇 중심을 원점으로 쓴다.
 
 막을 대상(가장 위험한 작업자)은 고르지 않는다. 모든 작업자를 똑같이 보내고 target_id는 항상 None이다.
@@ -15,6 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 import messages
+from worker_tracker.cones import ConeTracker
 from worker_tracker.kalman import ConstantVelocityKalman
 
 DIRECTIONS = 24         # 걷는 방향을 나누는 수
@@ -59,6 +62,7 @@ class WorkerTrackerCore:
         self.walks = self._walks()
         self.tracks = []
         self.next_id = 1
+        self.cones = ConeTracker(self.p, self.lane_width)
         self.half_width = cfg["ROBOT_WIDTH"] / 2
         self.odom = deque()     # (t, x, y, yaw), 최근 max_age초
         self.line_fix = (0.0, 0.0)      # 라인으로 구한 odom의 (y, yaw) 보정량
@@ -115,6 +119,8 @@ class WorkerTrackerCore:
             x, y = self._to_track(ground, pose)
             if y >= -self.lane_width:       # 라인을 넘은 쪽(y > 0)은 아래에서 기존 추적에만 쓴다
                 points.append((x, y, noise))
+        self.cones.add([self._cone_point(obj, camera, pose) for obj in msg["objects"]
+                        if self._clear_cone(obj, camera, self.p["CONE_RANGE"][msg["camera"]])], msg["t"])
         for track in self.tracks:
             track.kf.predict(msg["t"])
             track.quick.predict(msg["t"])
@@ -158,7 +164,13 @@ class WorkerTrackerCore:
                 track.id, ahead - self.cameras["front"].x, left, c * vx + s * vy, -s * vx + c * vy,
                 abs(y), track.zone, self._visible(track, t),
                 move=max(probs, key=probs.get), enter_prob=self._enter_prob(track, y, vy, t), move_probs=probs))
-        return messages.make_workers(workers, None, t=t)
+        self.cones.prune(t, lambda cone: self._cone_in_view(cone, pose, t))
+        cones = []
+        for cone in self.cones.numbered():
+            ahead, left = self._to_robot(cone.pos, pose)
+            cones.append(messages.make_cone(cone.id, ahead - self.cameras["front"].x, left,
+                                            t - cone.last_seen <= self.p["VISIBLE_AGE"]))
+        return messages.make_workers(workers, None, t=t, cones=cones)
 
     def tracks_at(self, t):
         """시각 t의 추적 목록. 위치·속도는 트랙 좌표 (속도는 바닥 기준)."""
@@ -210,9 +222,13 @@ class WorkerTrackerCore:
 
         화면에 잘린 박스는 키가 작게 나오므로 아주 가까운 실제 사람은 거르지 못할 수 있다.
         """
+        return self._height(obj, camera) > self.p["PERSON_MAX_HEIGHT"]
+
+    def _height(self, obj, camera):
+        """박스 높이와 거리로 구한 물체의 높이 (m)."""
         focal = self.p["IMAGE_WIDTH"] / 2 / camera.tan
         depth, _ = camera.view(*obj["ground"])
-        return (obj["bbox"][3] - obj["bbox"][1]) * depth / focal > self.p["PERSON_MAX_HEIGHT"]
+        return (obj["bbox"][3] - obj["bbox"][1]) * depth / focal
 
     def _in_blind_spot(self, x, y):
         """로봇 좌표 (x, y)에 선 사람의 발이 두 카메라에 안 보일 수 있는지. 예측 오차만큼 넓게 본다."""
@@ -241,6 +257,39 @@ class WorkerTrackerCore:
         turn = robot_yaw + camera.yaw
         R = np.array([[math.cos(turn), -math.sin(turn)], [math.sin(turn), math.cos(turn)]])
         return (x, y), R @ np.diag([forward ** 2, sideways ** 2]) @ R.T
+
+    # ---------- 라바콘 ----------
+    def _clear_cone(self, obj, camera, limit):
+        """위치를 믿을 수 있는 라바콘 탐지인지. 아래가 잘렸거나, limit보다 멀거나, 라바콘보다 크면 아니다.
+
+        작업자의 주황색 조끼를 라바콘으로 찾으면 박스의 높이가 라바콘의 2배를 넘는다.
+        """
+        if obj["cls"] != "cone":
+            return False
+        return (obj["bbox"][3] < self.feet_row and camera.view(*obj["ground"])[0] <= limit
+                and self._height(obj, camera) <= self.p["CONE_MAX_HEIGHT"])
+
+    def _cone_point(self, obj, camera, pose):
+        """탐지한 라바콘 가운데의 (x, y, 오차 공분산, 옆이 잘리지 않았는지), 트랙 좌표. ground는 판의 앞쪽 끝이라 판의 절반만큼 뒤로 옮긴다."""
+        (x, y), noise = self._measure(obj, camera, pose[2])
+        edge = self.p["FEET_EDGE"]
+        whole = obj["bbox"][0] > edge and obj["bbox"][2] < self.p["IMAGE_WIDTH"] - 1 - edge
+        k = 1 + self.p["CONE_BASE"] / 2 / math.hypot(x - camera.x, y)
+        return (*self._to_track((camera.x + k * (x - camera.x), k * y), pose), noise, whole)
+
+    def _cone_in_view(self, cone, pose, t):
+        """지금 어느 카메라에든 보여야 하는 곳인지. 화면 끝, 탐지가 안 되는 먼 곳, 다른 것에 가려진 곳은 아니다."""
+        margin, unsure = self.p["CONE_BASE"], self.p["CONE_MATCH_MAX"]      # unsure = 찾다 말다 하는 먼 쪽 구간
+        others = [self._state_at(k, t)[:2] for k in self.tracks] + [c.pos for c in self.cones.numbered() if c is not cone]
+        for name, camera in self.cameras.items():
+            depth, side = camera.view(*self._to_robot(cone.pos, pose))
+            if not (camera.near + margin <= depth <= self.p["CONE_RANGE"][name] - unsure
+                    and abs(side) <= depth * camera.tan - margin):
+                continue
+            seen = [camera.view(*self._to_robot(p, pose)) for p in others]
+            if not any(0 < d < depth and abs(s - side * d / depth) < margin for d, s in seen):
+                return True
+        return False
 
     # ---------- 판단 ----------
     def _confirm(self, track):

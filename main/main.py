@@ -13,7 +13,6 @@ from Raspbot_Lib import Raspbot
 from communication import broker
 from screen import Screen
 
-
 if __name__ == "__main__":
     broker.start()
     try:

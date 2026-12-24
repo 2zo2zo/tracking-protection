@@ -48,5 +48,5 @@ class ConeLength:
                 distance = math.hypot(x, y)
             cones.append(dict(distance=distance, x=x, y=y, bbox=[x1, y1, x2, y2], score=score))
         cones.sort(key=lambda c: c["distance"] or 0)
-        send(mq, CONE, detected=bool(cones), count=len(cones), t=t, cones=cones)      # 없을 때도 빈 목록을 보냄
+        send(mq, CONE, t=t, cones=cones)      # 없을 때도 빈 목록을 보냄
         return cones

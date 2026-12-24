@@ -12,15 +12,30 @@ def clip(box, w, h):
     return [max(0.0, box[0]), max(0.0, box[1]), min(float(w), box[2]), min(float(h), box[3])]
 
 
+def letterbox(image, nw, nh):
+    """비율을 지키고 남는 곳은 회색으로 채운 RGB 그림과 (왼쪽 여백, 위 여백, 배율)."""
+    h, w = image.shape[:2]
+    k = min(nw / w, nh / h)
+    iw, ih = round(w * k), round(h * k)
+    left, top = (nw - iw) // 2, (nh - ih) // 2
+    canvas = np.full((nh, nw, 3), 114, np.uint8)
+    canvas[top:top + ih, left:left + iw] = cv2.cvtColor(cv2.resize(image, (iw, ih)), cv2.COLOR_BGR2RGB)
+    return canvas, left, top, k
+
+
+def open_onnx(name, threads):
+    import onnxruntime as ort
+    path = ROOT / name
+    if not path.is_file():
+        raise RuntimeError(f"YOLO 모델이 없습니다: {name}")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
 class OnnxYolo:
     def __init__(self, d):
-        import onnxruntime as ort
-        path = ROOT / d["ONNX_MODEL"]
-        if not path.is_file():
-            raise RuntimeError(f"YOLO 모델이 없습니다: {d['ONNX_MODEL']}")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = d["THREADS"]
-        self.net = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+        self.net = open_onnx(d["ONNX_MODEL"], d["THREADS"])
         self.input = self.net.get_inputs()[0]
         self.conf, self.iou = d["CONF"], d["IOU"]
 
@@ -46,6 +61,31 @@ class OnnxYolo:
                 for i in np.array(picked).ravel()]
 
 
+class ConeYolo:
+    """라바콘만 찾도록 따로 학습한 모델. 학습할 때처럼 비율을 지켜 넣는다."""
+
+    def __init__(self, d):
+        self.net = open_onnx(d["CONE_MODEL"], d["THREADS"])
+        self.input = self.net.get_inputs()[0]
+        self.conf, self.iou = d["CONE_CONF"], d["CONE_IOU"]
+
+    def __call__(self, image):
+        h, w = image.shape[:2]
+        nh, nw = self.input.shape[2:]
+        canvas, left, top, k = letterbox(image, nw, nh)
+        blob = canvas.astype(np.float32).transpose(2, 0, 1)[None] / 255
+        out = self.net.run(None, {self.input.name: blob})[0][0]     # (4 + 종류 1, 후보)
+        out = out[:, out[4] >= self.conf]
+        if not out.size:
+            return []
+        x, y, bw, bh, conf = out
+        boxes = np.stack([(x - bw / 2 - left) / k, (y - bh / 2 - top) / k, bw / k, bh / k], 1)
+        picked = cv2.dnn.NMSBoxes(boxes.tolist(), conf.tolist(), self.conf, self.iou)
+        return [("cone", float(conf[i]),
+                 clip([boxes[i][0], boxes[i][1], boxes[i][0] + boxes[i][2], boxes[i][1] + boxes[i][3]], w, h))
+                for i in np.array(picked).ravel()]
+
+
 class HailoYolo:
     """실물 로봇용. PC에는 칩이 없어 아직 실행해 보지 못했다. 로봇에서 꼭 확인할 것."""
 
@@ -58,11 +98,7 @@ class HailoYolo:
     def __call__(self, image):
         h, w = image.shape[:2]
         nh, nw = self.size
-        k = min(nw / w, nh / h)                 # 비율을 지키고 남는 곳은 회색으로 채운다
-        iw, ih = round(w * k), round(h * k)
-        left, top = (nw - iw) // 2, (nh - ih) // 2
-        canvas = np.full((nh, nw, 3), 114, np.uint8)
-        canvas[top:top + ih, left:left + iw] = cv2.cvtColor(cv2.resize(image, (iw, ih)), cv2.COLOR_BGR2RGB)
+        canvas, left, top, k = letterbox(image, nw, nh)
         return self.parse(self.net.run(canvas), (nw, nh, left, top, k), w, h)
 
     def parse(self, result, fit, w, h):
@@ -78,11 +114,17 @@ class HailoYolo:
 
 
 def load(d):
-    """(YOLO, PC에서 도는가). BACKEND가 auto면 Hailo를 쓸 수 있을 때 Hailo를 쓴다."""
+    """(YOLO, PC에서 도는가). BACKEND가 auto면 Hailo를 쓸 수 있을 때 Hailo를 쓴다. 라바콘은 PC에서만 찾는다."""
     if d["BACKEND"] in ("auto", "hailo"):
         try:
-            return HailoYolo(d), False
+            net = HailoYolo(d)
+            print("[detector] 라바콘 인식 꺼짐: Hailo용으로 변환한 라바콘 모델이 아직 없습니다", flush=True)
+            return net, False
         except ImportError:
             if d["BACKEND"] == "hailo":
                 raise RuntimeError("picamera2의 Hailo 모듈이 없습니다. 로봇에 hailo-all 패키지가 있는지 확인하세요.") from None
-    return OnnxYolo(d), True
+    net = OnnxYolo(d)
+    if not d.get("CONE_MODEL"):
+        return net, True
+    cones = ConeYolo(d)
+    return lambda image: net(image) + cones(image), True

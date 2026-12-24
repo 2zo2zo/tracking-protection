@@ -34,6 +34,24 @@ class Vehicle:
         return self.x - self.length, self.x, self.y - self.width / 2, self.y + self.width / 2
 
 
+@dataclass
+class Cone:
+    x: float
+    y: float
+    held: bool = False      # 마우스로 끄는 중
+
+
+def cone_radius(cfg, z):
+    """높이 z에서 라바콘의 반지름. 꼭대기보다 높으면 0."""
+    c = cfg["SIM"]["CONE"]
+    if z > c["HEIGHT"]:
+        return 0.0
+    if z <= c["BASE_THICKNESS"]:
+        return c["BASE"] / 2
+    k = (z - c["BASE_THICKNESS"]) / (c["HEIGHT"] - c["BASE_THICKNESS"])
+    return (c["BOTTOM_DIAMETER"] + (c["TOP_DIAMETER"] - c["BOTTOM_DIAMETER"]) * k) / 2
+
+
 def line_strips(cfg):
     """바닥에 붙은 라인들의 (y 최소, y 최대). 폼보드마다 긴 변 양쪽에 하나씩 있다."""
     a, w, board = cfg["LINE_INSET"], cfg["LINE_WIDTH"], cfg["BOARD_WIDTH"]
@@ -96,6 +114,7 @@ class World:
         self.home_robot()
         self.workers = [Worker(*p, look=i) for i, p in enumerate(s["WORKERS"])]
         self.vehicles = []      # 트랙에 나와 있는 차량. sim/traffic.py가 움직인다
+        self.cones = []         # 바닥에 놓은 라바콘. sim/cones.py가 놓고 뺀다
         self.cameras = {   # 이름: (로봇 좌표 x, 보는 방향, 화각 절반)
             "front": (cfg["FRONT_CAM_X"], 1, math.radians(cfg["FRONT_FOV_DEG"]) / 2),
             "rear": (cfg["REAR_CAM_X"], -1, math.radians(cfg["REAR_FOV_DEG"]) / 2),
@@ -303,17 +322,19 @@ class World:
                 return messages.make_line_state(True, camera, offset, self.yaw, t)
         return messages.make_line_state(False, camera, None, None, t)
 
-    def _range(self, rx, ry, angle):
-        """로봇 좌표 (rx, ry)에서 angle 방향 빔에 걸린 가장 가까운 물체 거리."""
+    def _range(self, rx, ry, angle, z):
+        """로봇 좌표 (rx, ry), 높이 z에서 angle 방향 빔에 걸린 가장 가까운 물체 거리."""
         s = self.cfg["SIM"]
         ox, oy = self.to_track(rx, ry)
         half = math.radians(s["ULTRASONIC_BEAM_DEG"]) / 2
-        hits = []
+        hits, thick = [], cone_radius(self.cfg, z)
         for i in range(self.BEAM_RAYS):
             a = self.yaw + angle - half + 2 * half * i / (self.BEAM_RAYS - 1)
             dx, dy = math.cos(a), math.sin(a)
             hits += [ray_circle(ox, oy, dx, dy, w.x, w.y, s["WORKER_RADIUS"]) for w in self.workers]
             hits += [ray_box((ox, oy), (dx, dy), v.box) for v in self.vehicles]
+            if thick:
+                hits += [ray_circle(ox, oy, dx, dy, o.x, o.y, thick) for o in self.cones]
         d = min((h for h in hits if h is not None), default=None)
         if d is None or not s["ULTRASONIC_MIN"] <= d <= s["ULTRASONIC_MAX"]:
             return None
@@ -321,8 +342,8 @@ class World:
 
     def ultrasonic(self, t):
         return messages.make_ultrasonic(
-            self._range(self.cfg["FRONT_US_X"], 0, 0),
-            self._range(self.cfg["RIGHT_US_X"], self.cfg["RIGHT_US_Y"], -math.pi / 2), t)
+            self._range(self.cfg["FRONT_US_X"], 0, 0, self.cfg["FRONT_US_Z"]),
+            self._range(self.cfg["RIGHT_US_X"], self.cfg["RIGHT_US_Y"], -math.pi / 2, self.cfg["RIGHT_US_Z"]), t)
 
     def odom(self, t):
         return messages.make_odom(self.x, self.y, self.yaw, t)

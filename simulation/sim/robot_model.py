@@ -85,9 +85,13 @@ def build(cfg, parent):
                 barrel.setPos(r * 0.80, 0, 0)
                 barrel.setP(45 * sx * sy)
 
-    # 팀에서 붙이는 부품. 도면에 없어 위치는 config.yaml의 가정값이다.
+    # 팀에서 붙이는 부품. 도면에 없어 위치는 config.yaml의 값이고, 받침 모양은 어림한 것이다.
     rear_x, rear_z = cfg["REAR_CAM_X"], cfg["REAR_CAM_Z"]
-    add(shapes.box(-0.0620 - rear_x - 0.004, 0.010, 0.003), METAL, (rear_x + 0.004 - 0.0620) / 2, 0, rear_z - 0.010)
+    post = max(-0.0590, rear_x + 0.0105)           # 카메라 기판 바로 앞, 윗덮개 위
+    add(shapes.box(post - rear_x - 0.004, 0.010, 0.003), METAL, (rear_x + 0.004 + post) / 2, 0, rear_z - 0.010)
+    top = 0.0997                                   # 윗덮개의 높이. 카메라가 더 높으면 기둥을 세운다
+    if rear_z - 0.010 > top:
+        add(shapes.box(0.006, 0.010, rear_z - 0.010 - top), METAL, post, 0, (rear_z - 0.010 + top) / 2)
     add(shapes.box(0.0020, 0.0250, 0.0240), GREEN, rear_x + 0.0065, 0, rear_z)
     add(shapes.cylinder(0.0045, 0.0055), BLACK, rear_x + 0.00275, 0, rear_z, along_x)
     for x in (0.0129, -0.0129):

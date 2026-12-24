@@ -1,4 +1,4 @@
-"""detector: 두 카메라 영상에서 YOLO로 사람과 차량을 찾아 detections를 보낸다.
+"""detector: 두 카메라 영상에서 YOLO로 사람, 차량, 라바콘을 찾아 detections를 보낸다.
 
 실행: python -m detector
 """

@@ -2,11 +2,14 @@
 #
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프 (로봇·작업자는 그 오른쪽)
 # 동작: ① 가만히 서서 coordinate.py가 주는 작업자 좌표를 지켜봄
-#       ② 여러 명 중 차선 20cm 이내인 작업자가 있으면 그 사람에게 끼어듦 (여기부터 cutin.py가 주행 명령을 냄)
+#       ② 앞이나 뒤에 차선 20cm 이내인 작업자가 있으면 그 사람에게 끼어듦 (여기부터 cutin.py가 주행 명령을 냄). 뒤에 있으면 후진해서 막음
 #       ③ 작업자가 차선에서 멀어지면 끼어들기 전에 서 있던 줄로 돌아가 다시 가만히 있음
+#       뒤에 사람이 있거나 후면 카메라가 안 켜지면 후진하지 않음
 #
 # 실행: 이 파일을 열고 F5 (또는 python3 test_code/cutin_test.py)
-#   로봇(Raspbot_Lib 있음)이면 실제로 주행하고, PC면 가상으로 실행함
+#   로봇(Raspbot_Lib 있음)이면 실제로 주행하고, PC면 가상으로 실행함 (작업자가 앞에 있을 때와 뒤에 있을 때)
+#   카메라 두 대를 직접 엶 → 카메라를 쓰는 다른 프로그램은 먼저 끌 것
+#   속도는 manual/cutin/config.py의 LOW_PWM, SIDE_PWM
 #   옵션 (안 써도 됨)
 #     --sim      로봇에서도 가상 실행만 (바퀴 안 움직임)
 #     --walk     (PC만) 작업자가 앞으로 걷는 속도 [m/s], 기본 0.05
@@ -20,6 +23,7 @@
 #   하늘색 선과 큰 숫자 = 작업자와 왼쪽 테이프 사이 거리 (20cm 이하면 빨간색)
 #   맨 윗줄 = 하는 일, 둘째 줄 = 움직이거나 안 움직이는 이유 (터미널에는 한글로 나옴)
 #   화면을 누르고 q = 종료, r = 끼어들기 바로 풀기, m = 모터 확인 (가만히 서 있을 때만, 저속으로 0.5초 전진)
+#   후면 화면(rear): 초록 박스 = 사람, 숫자 = 그 사람과 왼쪽 테이프 사이 거리 (뒤를 보므로 왼쪽 테이프는 화면 오른쪽)
 # 주의: 처음엔 바퀴를 띄우고 확인. Ctrl+C를 누르면 정지.
 import argparse
 import importlib.util
@@ -27,6 +31,7 @@ import math
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -45,6 +50,10 @@ WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 �
 WHITE_S, WHITE_V = 100, 80   # 흰 바닥으로 보는 범위: 색 진하기 100 이하, 밝기 80 이상 (0~255). 그래도 못 찾으면 WHITE_S를 올리고 WHITE_V를 낮춤
 PAN, TILT = 90, 10   # 카메라 받침 각도 (고정). 아래 보정 파일은 이 각도에서만 맞음
 CALIB = Path(__file__).resolve().parent.parent / "manual" / "mode1_team" / "calib_pan90_tilt10.npz"      # 화면 위치 → 바닥 위치
+
+REAR_CALIB = Path(__file__).resolve().parent.parent / "coordinate" / "calib_rear.npz"      # 후면 카메라 보정 파일
+REAR_EVERY = 3       # 전방 화면 이만큼마다 후면을 한 번 봄 (사람 찾기를 앞뒤가 번갈아 씀)
+REAR_FRESH = 0.5     # 후면에서 본 작업자 위치를 이 시간까지만 씀 [s]
 
 
 def red_mask(bgr):
@@ -71,7 +80,7 @@ class Robot:
     """실제 로봇: 카메라 + coordinate.py + 모터 + 초음파 (LED는 cutin이 씀)."""
     led = None                                            # 로봇의 LED
     pwm = 0
-    rear = False                                          # 후면 카메라를 쓰는지 (이 테스트는 전방만)
+    rear = False                                          # 후면 카메라를 쓰는지
 
     def __init__(self, source, tracing):
         import cv2
@@ -198,6 +207,108 @@ class Robot:
         self.sonar.close()
         if self.yolo is not None:
             self.yolo.close()
+
+
+class RearRobot(Robot):
+    """실제 로봇 + 후면 카메라 (calib_rear.npz)."""
+    rear = True
+
+    def __init__(self, source, tracing):
+        super().__init__(source, tracing)
+        import cv2
+        from coordinate import CoordinateProcessor
+        self.back_proc = CoordinateProcessor(str(REAR_CALIB))
+        self.count, self.seen_t = 0, -9.0
+        self.vx = self.went = 0.0                         # 앞으로 가는 속도 [m/s], 후면을 마지막으로 본 뒤 앞으로 간 거리 [m] (명령으로 추정)
+        self.last_t = None
+        self.behind, self.targets = None, {}              # 이번에 새로 본 뒤쪽 사람 (None = 새 값 없음), 뒤쪽에서 막을 수 있는 작업자
+        self.back_frame = self.back_view = self.picam = self.thread = None
+        self.stop = threading.Event()
+
+        def shoot():
+            try:
+                while not self.stop.is_set():
+                    self.back_frame = cv2.rotate(self.picam.capture_array(), cv2.ROTATE_180)      # 거꾸로 달려 있어 180도 돌림
+            except Exception as e:
+                print(f"후면 카메라가 끊김 → 후진은 하지 않음 ({e})", flush=True)
+
+        try:
+            from picamera2 import Picamera2               # 로봇에만 있음
+            self.picam = Picamera2(0)
+            self.picam.configure(self.picam.create_video_configuration(main={"size": self.back_proc.img_size, "format": "RGB888"}))
+            self.picam.start()
+            self.thread = threading.Thread(target=shoot, daemon=True)
+            self.thread.start()
+        except Exception as e:
+            print(f"후면 카메라를 못 켬 → 앞쪽만 막고 후진은 하지 않음 ({e})", flush=True)
+
+    def read(self):
+        """Robot.read()와 같음. 작업자들에 뒤쪽 사람도 넣음 (x가 음수, 번호는 REAR_ID를 더함)."""
+        m = super().read()
+        if m is None:
+            return None
+        t, y, psi, people = m
+        people = {i: p for i, p in people.items() if p[0] >= 0}
+        self.went += 0.0 if self.last_t is None else self.vx * min(t - self.last_t, 0.5)
+        self.last_t = t
+        self.behind, self.count = None, self.count + 1
+        if self.count % REAR_EVERY == 0:
+            self.look_back(t)
+        if y is not None and t - self.seen_t <= REAR_FRESH:
+            people.update({i: (x - self.went, wy) for i, (x, wy) in self.targets.items() if x - self.went < 0})      # 새로 보기 전까지는 로봇이 움직인 만큼 고침
+        return t, y, psi, people
+
+    def look_back(self, t):
+        """후면 화면에서 사람을 찾아 로봇 기준 위치로 바꿈 (뒤를 보므로 앞뒤와 좌우가 모두 반대)."""
+        frame, self.back_frame = self.back_frame, None    # 같은 화면을 두 번 쓰지 않음
+        if frame is None:
+            return
+        boxes = self.detect(frame)
+        res = self.back_proc.process(frame, boxes, t)
+        seen = [(w, -w.x - self.back_proc.REAR_X, -w.y) for w in res.workers if w.src == "meas"]
+        self.went, self.seen_t, self.behind = 0.0, t, [(x, y) for _, x, y in seen]
+        self.targets = {REAR_ID + w.id: (x, y) for w, x, y in seen if w.in_lane and -x <= PERSON_FAR} if res.lane.ok else {}
+        if self.window:
+            self.back_view = self.draw_back(frame, boxes, res, seen)
+
+    def draw_back(self, img, boxes, res, seen):
+        import cv2
+        font, img = cv2.FONT_HERSHEY_SIMPLEX, img.copy()
+        self.coord.draw_on_image(img, res.lane, self.back_proc.H)
+        for b in boxes:
+            cv2.rectangle(img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 220, 0), 3)
+        for w, _, y in seen:
+            d = self.lane_y - y
+            cv2.putText(img, f"{d * 100:.0f}cm" if res.lane.ok else "?", (int(w.u) - 40, min(int(w.v) + 45, 700)), font, 1.6,
+                        (0, 0, 255) if res.lane.ok and d <= LANE_MARGIN else (255, 255, 0), 4)
+        cv2.putText(img, "REAR" if res.lane.ok else "REAR: NO TAPE", (16, 50), font, 1.6, (0, 200, 255), 4)
+        return cv2.resize(img, (640, 360))
+
+    def wheels(self, speeds):
+        super().wheels(speeds)
+        self.vx = sum(speeds) / 4
+
+    def rear_people(self):
+        return self.behind
+
+    def show(self, *args):
+        if self.window and self.back_view is not None:
+            import cv2
+            try:
+                cv2.imshow("rear", self.back_view)
+            except cv2.error:                             # 창을 못 띄우는 것은 Robot.show()가 알려 줌
+                pass
+        return super().show(*args)
+
+    def close(self):
+        try:
+            super().close()                               # 바퀴부터 정지
+        finally:
+            self.stop.set()
+            if self.thread is not None:
+                self.thread.join(2)
+            if self.picam is not None:
+                self.picam.close()
 
 
 class Sim:
@@ -366,22 +477,27 @@ def main():
     ap = argparse.ArgumentParser(description="cutin.py 테스트")
     ap.add_argument("--sim", action="store_true", help="로봇에서도 가상 실행만")
     ap.add_argument("--walk", type=float, default=0.05, help="PC 가상 작업자가 앞으로 걷는 속도 [m/s]")
-    ap.add_argument("--rear", action="store_true", help="가상 실행에서 작업자를 로봇 뒤에 둠 (후면 카메라 사용)")
     ap.add_argument("--source", default="0", help='카메라 번호 또는 "picam"')
     ap.add_argument("--tracing", help='"모듈:함수" (frame → 사람 박스 리스트)')
     a = ap.parse_args()
     if a.sim or importlib.util.find_spec("Raspbot_Lib") is None:
         print("가상 실행 (바퀴 안 움직임)")
-        states = run(Sim(a.walk, rear=a.rear))
-        print("상태 순서:", " → ".join(states))
-        ok = states[:3] == ["IDLE", "CUTIN", "GUARD"] and states[-1] == "IDLE"      # 중간 순서는 속도와 작업자 움직임에 따라 다름
+        ok = True
+        for rear in (False, True):
+            states = run(Sim(a.walk, rear=rear))
+            print("작업자가 뒤에 있을 때:" if rear else "작업자가 앞에 있을 때:", " → ".join(states), flush=True)
+            ok &= states[:3] == ["IDLE", "CUTIN", "GUARD"] and states[-1] == "IDLE"      # 중간 순서는 속도와 작업자 움직임에 따라 다름
         print("결과:", "정상" if ok else "예상과 다름 (IDLE → CUTIN → GUARD로 시작해 IDLE로 끝나야 함)")
         return 0 if ok else 1
     for name in ("SIGTERM", "SIGHUP"):                      # 터미널 창을 닫아도 정지하게
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
     try:
-        dev = Robot(a.source, a.tracing)
+        try:
+            dev = (Robot if "sim.board" in sys.modules else RearRobot)(a.source, a.tracing)      # 시뮬레이터(cutin_sim.py)는 전방만
+        except RuntimeError as e:
+            print(f"시작 못 함: {e}\n카메라를 쓰는 다른 프로그램이 켜져 있으면 끄고 다시 실행", flush=True)
+            return 2
         print("실제 로봇: 3초 뒤 출발 (정지: Ctrl+C)", flush=True)
         time.sleep(3)
         run(dev)

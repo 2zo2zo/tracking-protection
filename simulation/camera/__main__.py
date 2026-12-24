@@ -36,10 +36,25 @@ def open_rear(c):
     """후방: Pi 카메라 모듈."""
     from picamera2 import Picamera2
     cam = Picamera2(c["REAR_NUM"])
+    virtual = getattr(cam, "virtual", False)        # 시뮬레이터의 영상은 이미 바로 서 있고 크기도 맞춰져 있다
+    size = (c["WIDTH"], c["HEIGHT"]) if virtual else tuple(c["REAR_SIZE"])
     # picamera2의 "RGB888"이 OpenCV가 쓰는 B, G, R 순서다
-    cam.configure(cam.create_video_configuration(main={"size": (c["WIDTH"], c["HEIGHT"]), "format": "RGB888"}))
+    cam.configure(cam.create_video_configuration(main={"size": size, "format": "RGB888"},
+                                                 raw={"size": tuple(c["REAR_SENSOR"])}))
     cam.start()
-    return cam.capture_array, cam.close
+    if virtual:
+        return cam.capture_array, cam.close
+    return lambda: upright(cam.capture_array(), c), cam.close
+
+
+def upright(frame, c):
+    """거꾸로 달린 카메라의 영상을 바로 세우고, 자르지 않고 보내는 크기로 줄인다. 남는 위쪽은 검게 채운다."""
+    if c["REAR_ROTATE_180"]:
+        frame = cv2.rotate(frame, cv2.ROTATE_180)
+    h, w = frame.shape[:2]
+    small = cv2.resize(frame, (c["WIDTH"], round(h * c["WIDTH"] / w)), interpolation=cv2.INTER_AREA)
+    # 영상의 맨 아래는 그대로 맨 아래에 온다: 발이 화면 아래로 잘렸는지를 그 줄로 판단한다
+    return cv2.copyMakeBorder(small, c["HEIGHT"] - len(small), 0, 0, 0, cv2.BORDER_CONSTANT)
 
 
 class Grabber(threading.Thread):

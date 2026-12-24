@@ -28,6 +28,8 @@ def node(cfg):
     sub = Subscriber(cfg, ("workers",))
     thread = threading.Thread(target=run, args=(cfg, lambda: not stop.is_set()))
     thread.start()
+    thread.join(0.5)        # 포트를 못 열면 바로 끝난다. 그때 publish를 부르면 연결을 끝없이 기다린다
+    assert thread.is_alive(), "worker_tracker가 켜지지 않았습니다"
     yield sub
     stop.set()
     thread.join(5)

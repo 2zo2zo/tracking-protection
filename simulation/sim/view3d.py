@@ -17,6 +17,7 @@ from panda3d.core import (AmbientLight, AntialiasAttrib, BitMask32, Camera, Card
                           Filename, FrameBufferProperties, GraphicsOutput, GraphicsPipe, KeyboardButton, LineSegs, PerspectiveLens, Plane, PlaneNode, Point3, SamplerState, TextNode,
                           Texture, TransparencyAttrib, Vec3, WindowProperties)
 
+from config import blank_rows  # noqa: E402
 from sim import car_model, cone_model, robot_model, shapes  # noqa: E402
 from sim.sound import Buzzer  # noqa: E402
 from sim.teleop import drive, screen_to_robot  # noqa: E402
@@ -333,7 +334,7 @@ class View3D:
         cam_x, _, half = self.sim.world.cameras["rear"]
         fan = self._fan(shapes.sector(half, c["TRACK_LENGTH"]), 0.0045)
         fan.setX(cam_x)
-        fan.setH(180)
+        fan.setH(180 + self.cfg.get("REAR_CAM_YAW_DEG", 0))
         self.front_fan = self.aimed = None      # 전방 카메라에 보이는 바닥. 카메라를 돌릴 때마다 다시 그린다
         half = math.radians(s["ULTRASONIC_BEAM_DEG"]) / 2
         self.beams = {}
@@ -427,17 +428,21 @@ class View3D:
 
     def _robot_cameras(self):
         """로봇 카메라 시점의 작은 화면 2개 (보기 전용)."""
-        self.pips = {}
+        self.pips, self.pip_rects, self.pip_back = {}, {}, self.base.win.makeDisplayRegion()
+        self.pip_back.setSort(4)        # 후방 영상 위쪽의 검은 부분
+        self.pip_back.setClearColorActive(True)
+        self.pip_back.setClearColor((0, 0, 0, 1))
         for name, (cam_x, sign, half) in self.sim.world.cameras.items():
             lens = PerspectiveLens()
-            lens.setAspectRatio(4 / 3)
-            lens.setFov(math.degrees(half) * 2, math.degrees(2 * math.atan(math.tan(half) * 3 / 4)))
+            tall = 3 / 4 * self._shown(name)        # 영상의 높이 / 폭
+            lens.setAspectRatio(1 / tall)
+            lens.setFov(math.degrees(half) * 2, math.degrees(2 * math.atan(math.tan(half) * tall)))
             lens.setNearFar(0.01, 20)
             cam = Camera(name, lens)
             cam.setCameraMask(ROBOT_CAM)
             path = self.robot.attachNewNode(cam)
             path.setPos(cam_x, 0, self.cfg[name.upper() + "_CAM_Z"])
-            path.setHpr(-90 if sign > 0 else 90, self.cfg[name.upper() + "_CAM_PITCH_DEG"],
+            path.setHpr((-90 if sign > 0 else 90) + self.cfg.get(name.upper() + "_CAM_YAW_DEG", 0), self.cfg[name.upper() + "_CAM_PITCH_DEG"],
                         -self.cfg.get(name.upper() + "_CAM_ROLL_DEG", 0))   # Panda 카메라는 +y를 본다
             region = self.base.win.makeDisplayRegion()
             region.setSort(5)
@@ -451,6 +456,11 @@ class View3D:
             for name, region in self.pips.items():
                 self.shots[name] = self._shot(name, region.getCamera())
 
+    def _shown(self, name):
+        """영상 높이에서 검은 부분을 뺀 비율. 후방은 위쪽이 검다 (실물과 같게)."""
+        c = self.cfg["CAMERA"]
+        return 1 - blank_rows(c, name) / c["HEIGHT"]
+
     def _shot(self, name, camera):
         """로봇 코드가 읽어 갈 영상을 그리는 곳: (버퍼, 그림)."""
         c, props = self.cfg["CAMERA"], FrameBufferProperties()
@@ -462,7 +472,8 @@ class View3D:
             GraphicsPipe.BFRefuseWindow, self.base.win.getGsg(), self.base.win)
         tex = Texture(name)
         buf.addRenderTexture(tex, GraphicsOutput.RTMCopyRam)
-        region = buf.makeDisplayRegion()
+        buf.setClearColor((0, 0, 0, 1))
+        region = buf.makeDisplayRegion(0, 1, 0, self._shown(camera.node().getName()))
         region.setCamera(camera)
         region.setClearColorActive(True)
         region.setClearColor(SKY)
@@ -491,7 +502,7 @@ class View3D:
             self.drawn[name] = t, self.size
             if self.box_nodes.get(name):
                 self.box_nodes[name].removeNode()
-            left, right, bottom, top = self.pips[name].getDimensions()
+            left, right, bottom, top = self.pip_rects[name]
             lines = LineSegs(name)
             lines.setThickness(2)
             for o in objects:
@@ -586,7 +597,10 @@ class View3D:
         for name in ("front", "rear"):
             put(self.pip_text[name], y)
             top = (y - 0.02 + 1) / 2
-            self.pips[name].setDimensions(left, left + w, top - h, top)
+            self.pip_rects[name] = left, left + w, top - h, top
+            self.pips[name].setDimensions(left, left + w, top - h, top - h + h * self._shown(name))
+            if name == "rear":
+                self.pip_back.setDimensions(*self.pip_rects[name])
             if name == "front":
                 self.aim_text.setPos(x + 0.02, y - 0.02 - scale * 1.2)
                 self.aim_text.setScale(scale * 0.85)

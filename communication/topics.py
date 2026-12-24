@@ -14,6 +14,7 @@ TARGET = "tracking.target"
 
 # 판단 데이터
 MODE = "decision.mode"
+VEHICLE_RISK = "decision.vehicle_risk"
 
 # 값의 종류: (최소, 최대) = 그 범위의 숫자, {..} = 그중 하나, [{..}] = 목록, 나머지 = 타입
 POS = (-10, 10)         # 위치 [m]
@@ -46,6 +47,13 @@ FIELDS = {
         "target_src": {"meas", "pred"},      # 측정 / 예측
     },
     MODE: {"mode": {"STOP", "MANUAL", "AUTO"}},
+    VEHICLE_RISK: {                 # 1차로 뒤에서 오는 차량. level 0이면 나머지는 None
+        "t": (0, math.inf),         # 보낸 시간 [s]
+        "level": int,               # 0 없음, 1 주의, 2 경고, 3 위험
+        "ttc": (0, math.inf),       # 닿기까지 남은 시간 [s]
+        "distance": DIST,           # 로봇 뒤 끝에서 차까지
+        "track_id": int,
+    },
 }
 
 

@@ -77,9 +77,9 @@ def test_ultrasonic(world):
     assert u["front"] == near(0.10) and u["right"] == near(0.08)
 
 
-@pytest.mark.parametrize("camera, sign, low, high, gap", [("front", 1, -1.6 - 24.9, -1.6 + 24.9, 2), ("rear", -1, -33, 33, 1)])
+@pytest.mark.parametrize("camera, sign, low, high, gap", [("front", 1, -1.6 - 24.9, -1.6 + 24.9, 2), ("rear", -1, -1.6 - 35.4, -1.6 + 35.4, 1)])
 def test_fov_edges(world, camera, sign, low, high, gap):
-    """전방은 오른쪽으로 1.6도 틀어져 달려 있어 오른쪽이 조금 더 넓게 보인다."""
+    """전방은 오른쪽으로 1.6도 틀어져 달려 있어 오른쪽이 조금 더 넓게 보인다. 후방은 카메라가 보는 쪽에서 왼쪽으로 1.6도."""
     for deg, seen in ((high - gap, True), (high + gap, False), (low + gap, True), (low - gap, False)):
         a = math.radians(deg)
         p = world.to_track(world.cameras[camera][0] + sign * 0.5 * math.cos(a), 0.5 * math.sin(a))

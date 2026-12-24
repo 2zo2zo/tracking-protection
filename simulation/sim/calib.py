@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from config import load_config
+from config import blank_rows, load_config
 
 
 def homography(cfg, name):
@@ -20,7 +20,7 @@ def homography(cfg, name):
     key, w, h = name.upper(), cfg["CAMERA"]["WIDTH"], cfg["CAMERA"]["HEIGHT"]
     f = w / 2 / math.tan(math.radians(cfg[key + "_FOV_DEG"]) / 2)
     pitch, height = math.radians(cfg[key + "_CAM_PITCH_DEG"]), cfg[key + "_CAM_Z"]
-    c, s, cx, cy = math.cos(pitch), math.sin(pitch), (w - 1) / 2, (h - 1) / 2
+    c, s, cx, cy = math.cos(pitch), math.sin(pitch), (w - 1) / 2, (h + blank_rows(cfg["CAMERA"], name) - 1) / 2
     H = np.array([[height, 0, -height * cx],
                   [0, height * s, height * (f * c - cy * s)],
                   [0, c, -f * s - cy * c]])

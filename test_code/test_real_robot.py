@@ -1,6 +1,7 @@
 """Raspbot V2 physical test runner (install in test_code).
 
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
+python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
 python test_real_robot.py --demo
 python3 test_code/test_real_robot.py --ultrasonic-test
 python3 test_code/test_real_robot.py --rear-camera --weights yolov8n.pt
@@ -28,6 +29,9 @@ import math
 import sys
 import time
 from pathlib import Path
+
+if __name__ == "__main__":
+    print("[test_real_robot] Starting; loading project modules...", flush=True)
 
 # test_code is a sibling of avoidance_side in the Git repository.
 HERE = Path(__file__).resolve().parent
@@ -375,14 +379,16 @@ def motor_check(args):
         motor.stop()
 
 
-def manual_hardware(args):
+def manual_hardware(args, live=None):
     """Physically drive short supervised pulses from real measured snapshots.
 
     Deliberately NOT camera tracking, and NOT the timed live-input bridge.
     Motors are stopped during measurements. Fresh operator observations are
     used one at a time, so no synthetic sensor timestamps are generated.
     """
-    print('MANUAL STEP TEST: no camera auto-tracking, no LKAS; use a stationary movable dummy, not a person.')
+    print('MQ-ASSISTED STEP TEST: calibrated upstream detection + independent measurements.'
+          if live else 'MANUAL STEP TEST: independent measurements.', flush=True)
+    print('Use a stationary movable dummy, NOT a person; no LKAS or autonomous continuous motor output.', flush=True)
     print('Coordinates in cm: x from track start (0..180), y from lane centre (-30..30), left positive.')
     if not math.isclose(cfg.AREA_WIDTH,.60,abs_tol=1e-9):
         raise ValueError('AREA_WIDTH must be 0.60 in config.py')
@@ -392,8 +398,13 @@ def manual_hardware(args):
     if side_raw not in ('L','R'): raise ValueError('select L or R')
     side=1 if side_raw=='L' else -1
     line=side*.30
+    if live is not None and side != live.side:
+        raise ValueError("select the same traffic edge as --side")
+    if live is not None:
+        if input("Upstream metric coordinates verified against tape measurements, no other controller publishing motor commands? Type VERIFIED: ").strip() != "VERIFIED":
+            return 2
     # Require experiment-specific measurements; never copy simulation margins.
-    radius=read_number('Dummy ground occupancy radius (cm): ',0)/100
+    radius=read_number('Dummy ground occupancy radius (cm, >0): ',0,False)/100
     margin=read_number('Required clearance on each side (cm, >0): ',0,False)/100
     stop_dist=read_number('Measured worst stop distance at test PWM (cm): ',0)/100
     stop_delay=read_number('Measured worst stop delay at test PWM (s): ',0)
@@ -412,6 +423,7 @@ def manual_hardware(args):
     motor=DirectMotor(args.motor_ids,args.wheel_signs)
     rows=[]; active=False; previous=None; fault=True; outcome='INCOMPLETE'
     initial=None; first_move=False; held=False; followed=False; first_hold_x=None
+    locked_id=None
     t0=time.monotonic()
     try:
         for k in range(300):
@@ -422,6 +434,14 @@ def manual_hardware(args):
             if not (0<=wx<=1.8 and -.30<=wy<=.30):
                 raise ValueError('dummy outside measured test region')
             d=side*(line-wy)
+            sample=None
+            if live is not None:
+                sample=live.verify_measured(rx,ry,wx,wy,allowance)
+                if locked_id is None:
+                    locked_id=sample["id"]
+                elif locked_id!=sample["id"]:
+                    raise ValueError("worker ID changed; stop and restart")
+                print(f'LIVE VERIFIED | id={locked_id} | sensor={sample["right_cm"]:.1f}cm | vy={sample["vy"]:.3f}m/s',flush=True)
             # Current robot-to-worker and road clearances are checked even in NORMAL.
             qx,qy=abs(wx-rx)-cut.length/2,abs(wy-ry)-cut.width/2
             gap=math.hypot(max(qx,0.),max(qy,0.))+min(max(qx,qy),0.)-radius
@@ -444,8 +464,9 @@ def manual_hardware(args):
             # provisional 25 cm reference. This trial stays outside that zone.
             if d<.25 or d<=min_space:
                 raise ValueError('dummy too close for supervised movement trial')
-            pred=PredictionResult(d,request,clear,False,'manual_measurement',
-                                  (wx-rx,wy),1)
+            pred=PredictionResult(d,request,clear,False,
+                                  'mq_verified_measurement' if live else 'manual_measurement',
+                                  (wx-rx,wy),1 if locked_id is None else locked_id)
             c=cut.update(pred,(0.,ry),robot_valid=True,area_clear=True)
             mode=c.mode; cmd=tuple(c.cmd) if mode=='CUT_IN' else ZERO
             target=None if c.target is None else (rx+c.target[0],c.target[1])
@@ -472,6 +493,10 @@ def manual_hardware(args):
                 ready_at=time.monotonic()
                 if input('Confirm measured pose/current clear path, type GO (other input stops): ').strip()!='GO': break
                 if time.monotonic()-ready_at>5.: raise ValueError('manual observation expired; restart from stopped safe state')
+                if live is not None:
+                    latest=live.verify_measured(rx,ry,wx,wy,allowance)
+                    if latest["id"]!=locked_id:
+                        raise ValueError("worker ID changed before pulse")
                 motor.axis(cmd,cfg.DT)
                 rows[-1]['executed']=1
                 first_move=True
@@ -488,7 +513,7 @@ def manual_hardware(args):
             with path.open('w',newline='',encoding='utf-8') as f:
                 writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
         print('Manual physical trial:',outcome,'| motor stop requested')
-        print('Not automatic camera tracking and not dynamic safety validation.')
+        print('Supervised step test only; not continuous autonomous tracking or dynamic safety validation.')
 
 
 # ---------- Marker-free dual-camera experiment ----------
@@ -971,6 +996,135 @@ def mq_interface_check():
     return 0
 
 
+class LiveGuardInputs:
+    """Current team's strict schema; no local calibration, GPIO or camera opens.
+
+    Publication age is not exposure age. For physical pulses use independent
+    operator measurements, fixed ID and explicit clear-path confirmation.
+    """
+    def __init__(self, args):
+        from communication.MQ import MQ
+        from communication.interface import recv
+        from communication import topics
+        self.side=1 if args.side=="left" else -1
+        self.line=self.side*cfg.BOARD_WIDTH/2
+        self.names=("WORKERS","LANE","TARGET","ULTRASONICS")
+        self.topics={name:getattr(topics,name) for name in self.names}
+        schema_check=topics.check
+        self.mq=MQ(topics=tuple(self.topics.values()))
+        self.reader=TeamMQReader(self.mq,{},recv,check_fn=schema_check)
+
+    def close(self):
+        self.mq.close()
+
+    @staticmethod
+    def sample_from_states(states, side):
+        def data(name):
+            state=states.get(name,{})
+            if state.get("fresh") is not True or state.get("schema_valid") is not True:
+                raise ValueError("waiting for fresh/schema-valid "+name)
+            value=state.get("data")
+            if not isinstance(value,dict):
+                raise ValueError("missing "+name)
+            return value
+        def num(v):
+            if not isinstance(v,(int,float)) or isinstance(v,bool):
+                raise ValueError("unknown or nonnumeric position/sensor")
+            return finite(v)
+        workers=data("WORKERS").get("workers")
+        if not isinstance(workers,list) or len(workers)!=1:
+            raise ValueError("test requires exactly one visible dummy")
+        w=workers[0]
+        if type(w.get("id")) is not int:
+            raise ValueError("unknown worker ID")
+        lane=data("LANE")
+        if lane.get("lane_detected") is not True:
+            raise ValueError("lane not detected")
+        ry=num(lane.get("robot_y"))
+        wx,wy=num(w.get("x")),num(w.get("y"))
+        target=data("TARGET")
+        if target.get("target_id")!=w["id"] or target.get("target_src")!="meas":
+            raise ValueError("TARGET is missing, predicted or a different ID")
+        tx,ty=num(target.get("target_x")),num(target.get("target_y"))
+        vx,vy=num(target.get("target_vx")),num(target.get("target_vy"))
+        right=num(data("ULTRASONICS").get("side_d"))
+        if not .05 < right < 3.99:
+            raise ValueError("right sensor near/unknown/out of range; no movement")
+        d=side*(side*cfg.BOARD_WIDTH/2-wy)
+        return dict(id=w["id"],x=wx,y=wy,robot_y=ry,target_x=tx,target_y=ty,
+                    vx=vx,vy=vy,distance=d,right_cm=right*100)
+
+    def states(self):
+        return {name:self.reader.read(topic) for name,topic in self.topics.items()}
+
+    def read(self):
+        return self.sample_from_states(self.states(),self.side)
+
+    def wait(self, seconds):
+        if not math.isfinite(seconds) or seconds<=0:
+            raise ValueError("positive --mq-seconds required")
+        start=time.monotonic()
+        last=""
+        while time.monotonic()-start<seconds:
+            try:
+                sample=self.read()
+                print("LIVE INPUT READY:",sample,flush=True)
+                return sample
+            except (ValueError,TypeError,KeyError) as exc:
+                text=str(exc)
+                print(f"WAIT {time.monotonic()-start:.1f}s: {text}",flush=True)
+                last=text
+            time.sleep(.25)
+        raise ValueError("MQ wait timeout: "+last+"; check broker and topic producers")
+
+    def verify_measured(self,rx,ry,wx,wy,allowance):
+        sample=self.read()
+        # Do not equate message publication with actual sensor capture.
+        # The independently measured stopped pose must agree with both streams.
+        eps=min(allowance,.01)
+        if (math.dist((wx-rx,wy),(sample["x"],sample["y"]))>eps or
+            math.dist((wx-rx,wy),(sample["target_x"],sample["target_y"]))>eps or
+            abs(ry-sample["robot_y"])>eps):
+            raise ValueError("MQ coordinates disagree with independent measurements (> verified tolerance)")
+        return sample
+
+
+def mq_guard_test(args, *, drive=False):
+    print("MQ GUARD TEST: no local calibration file; using team publishers.",flush=True)
+    print("If no data arrives, start only verified sensor/vision publishers and broker.",flush=True)
+    live=LiveGuardInputs(args)
+    try:
+        if drive:
+            live.wait(args.mq_seconds)
+            return manual_hardware(args,live=live)
+        start=time.monotonic()
+        found=False
+        if not math.isfinite(args.mq_seconds) or args.mq_seconds<=0:
+            raise ValueError("positive --mq-seconds required")
+        while time.monotonic()-start<args.mq_seconds:
+            states=live.states()
+            try:
+                r=live.sample_from_states(states,live.side)
+                found=True
+                d=r["distance"]
+                approaching=live.side*r["vy"]>cfg.APPROACH_MIN_SPEED
+                state=("CROSSED / STOP" if d<=0 else
+                       "INSIDE 20cm / STOP" if d<=CUTIN_DISTANCE else
+                       "APPROACH / proposed CUT_IN" if d<=cfg.APPROACH_DISTANCE and approaching
+                       else "OBSERVE")
+                print(f'{state} | ID={r["id"]} | distance={d*100:.1f}cm | '
+                      f'vy={r["vy"]:.3f}m/s | robot_y={r["robot_y"]:.3f}m | '
+                      f'right={r["right_cm"]:.1f}cm | MOTOR=OFF',flush=True)
+            except (ValueError,KeyError,TypeError) as exc:
+                partial=team_payload_preview(states,line_y=live.line,road_side=live.side)
+                print(f"WAIT {time.monotonic()-start:.1f}s: {exc} | MOTOR=OFF "
+                      f"| workers={partial['workers']} | right_cm={partial['right_reported_distance_cm']}",flush=True)
+            time.sleep(.25)
+        return 0 if found else 1
+    finally:
+        live.close()
+
+
 def mq_monitor(args):
     """Passive live subscriber using the supplied MQ/topics/interface modules."""
     from communication.MQ import MQ
@@ -1051,6 +1205,8 @@ def main():
     group.add_argument('--camera-drive','--guard-drive',dest='camera_drive',action='store_true',
                        help='Actual supervised camera-based guard pulse with independently measured chassis X')
     group.add_argument('--ultrasonic-test',action='store_true',help='BCM 23/24 sensor warning diagnostic, no motor')
+    group.add_argument('--mq-guard-test',action='store_true',help='Live stationary approach diagnostic, no motor')
+    group.add_argument('--mq-guard-drive',action='store_true',help='Supervised MQ-assisted dummy test; independent measurements and GO for each pulse')
     group.add_argument('--mq-monitor',action='store_true',help='Passive live subscriber, no motor or publish')
     p.add_argument('--mq-seconds',type=float,default=10.0,help='MQ monitor duration in seconds')
     group.add_argument('--mq-check',action='store_true',help='Inspect installed team communication API without connecting')
@@ -1081,6 +1237,14 @@ def main():
     args=p.parse_args()
     if args.demo_geometry and not args.mq_replay:
         p.error("--demo-geometry applies only to --mq-replay")
+    if args.mq_guard_test or args.mq_guard_drive:
+        if args.mq_guard_drive and (args.motor_ids is None or args.wheel_signs is None):
+            p.error("--mq-guard-drive requires verified --motor-ids and --wheel-signs")
+        try:
+            return mq_guard_test(args,drive=args.mq_guard_drive)
+        except (ImportError,RuntimeError,OSError,ValueError,TypeError,KeyError,AttributeError,KeyboardInterrupt,EOFError) as exc:
+            print("MQ GUARD TEST STOP:",repr(exc),file=sys.stderr,flush=True)
+            return 2
     if args.mq_check or args.mq_replay or args.mq_monitor:
         try:
             if args.mq_monitor:
@@ -1103,6 +1267,7 @@ def main():
             print("ULTRASONIC TEST STOP:", exc, file=sys.stderr)
             return 2
     if args.preflight or not any((args.demo,args.motor_check,args.axis_check,args.hardware,args.camera_view,args.rear_camera,args.inspect_calib,args.camera,args.camera_drive,args.input)):
+        print("No motor mode selected. Use --mq-guard-test for live approach diagnostics; --help for modes.",flush=True)
         return preflight(args)
     if args.inspect_calib or args.camera_view or args.rear_camera or args.camera or args.camera_drive:
         try:

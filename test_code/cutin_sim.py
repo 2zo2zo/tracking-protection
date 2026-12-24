@@ -4,8 +4,8 @@
 #   작업자를 마우스로 끌어 왼쪽(가운데) 빨간 라인 20cm 안에 놓으면 로봇이 끼어듦. 스페이스바 = 작업자 움직임 켜기/끄기
 #   끝내기: 시뮬레이터 창 닫기
 #
-# 판단·주행은 cutin.py, 좌표는 coordinate.py, 실행 순서는 cutin_test.py 그대로. 로봇과 다른 부품만 바꿔 끼움:
-#   YOLO(hailo_yolo) → 시뮬레이터의 YOLO, 카메라 보정값 → 가상 카메라 값, 오른쪽 초음파 → 가상 오른쪽 초음파
+# 판단·주행은 cutin.py, 좌표는 coordinate.py, 실행 순서는 cutin_test.py 그대로. 로봇과 다른 부품만 바꿔 끼움 (초음파·LED는 가상 부품을 그대로 씀):
+#   YOLO(hailo_yolo) → 시뮬레이터의 YOLO, 카메라 보정값 → 가상 카메라 값
 import importlib.util
 import subprocess
 import sys
@@ -52,7 +52,7 @@ def launch():
 def connect():
     """cutin_test.py의 로봇 부품을 가상 부품으로 바꿔 끼움."""
     from detector.yolo import OnnxYolo
-    from sim.board import ask, load_config
+    from sim.board import load_config
     from sim.calib import homography
     import cutin_test
     sys.path.insert(0, str(ROOT / "coordinate"))
@@ -76,9 +76,8 @@ def connect():
             pass
 
     sys.modules["hailo_yolo"] = types.SimpleNamespace(HailoYolo=Yolo)
-    cutin_test.default_calib = lambda yaw_deg: homography(cfg, "front")
-    cutin_test.undistort_maps = lambda: None              # 가상 카메라는 렌즈 왜곡이 없음
-    cutin_test.Robot.side = staticmethod(lambda: ask("right"))
+    cutin_test.load_calib = lambda: homography(cfg, "front")
+    cutin_test.aim = lambda bot: None                     # 가상 카메라는 이미 앞을 보고 있음
     return cutin_test
 
 

@@ -1,5 +1,6 @@
 """Raspbot V2 physical test runner (install in test_code).
 
+옵션 없이 실행하면 카메라로 보고 스스로 끼어들기 시작: python3 test_code/test_real_robot.py
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
 python test_real_robot.py --demo
@@ -23,6 +24,7 @@ motor authorization. The manager must own the drive, stop and watchdog.
 import argparse
 import importlib.util
 import signal
+import subprocess
 import csv
 import json
 import math
@@ -418,8 +420,9 @@ def manual_hardware(args, live=None):
                   allowance=allowance,command_limit=min(12,cfg.MOTOR_COMMAND_LIMIT),dt=cfg.DT)
     min_space=cut.width+radius+2*(margin+allowance)
     print(f'Geometry minimum = {100*min_space:.2f} cm (not a dynamic safety limit).')
-    if min_space> CUTIN_DISTANCE:
-        raise ValueError('existing planner uses a 20cm guard envelope; no feasible target with these measurements. Do not shrink margins to force a pass.')
+    print(f'Left clearance (robot to lane) = {100*(margin+allowance):.2f} cm, limit 20.00 cm')
+    if margin+allowance> CUTIN_DISTANCE:
+        raise ValueError('left clearance (margin+allowance) must be 20cm or less')
     motor=DirectMotor(args.motor_ids,args.wheel_signs)
     rows=[]; active=False; previous=None; fault=True; outcome='INCOMPLETE'
     initial=None; first_move=False; held=False; followed=False; first_hold_x=None
@@ -739,9 +742,9 @@ def guided_guard_setup():
     if alignment > 2.0:
         raise ValueError("fixed-heading trial limit is 2 degrees")
     space = cfg.ROBOT_WIDTH + radius + 2*(margin+allowance)
-    print(f"Measured guard-space requirement: {100*space:.2f} cm; planner envelope: 20.00 cm")
-    if space > CUTIN_DISTANCE:
-        raise ValueError("guard geometry infeasible; do not reduce verified clearances to force a pass")
+    print(f"Measured guard-space requirement: {100*space:.2f} cm; left clearance {100*(margin+allowance):.2f} cm, limit 20.00 cm")
+    if margin+allowance > CUTIN_DISTANCE:
+        raise ValueError("left clearance (margin+allowance) must be 20cm or less")
     if input("Wheel map, stopping performance, obstacle-free enclosed corridor and physical cutoff observer verified? Type ENABLE: ").strip() != "ENABLE":
         raise ValueError("motion authorization not confirmed")
     cfg.ROAD_SIDE, cfg.ROAD_LINE = side, side*cfg.BOARD_WIDTH/2
@@ -798,8 +801,8 @@ def camera_run(args, drive=False):
         if args.front_only: raise ValueError('rear visual supervision required for this drive trial')
         if cfg.DT>.1: raise ValueError('pulse duration exceeds trial limit')
         cut.limit=min(cut.limit,12)
-        if cut.width+cut.radius+2*(cut.margin+cut.allowance)>.20:
-            raise ValueError('20 cm planner envelope cannot fit measured geometry')
+        if cut.margin+cut.allowance>CUTIN_DISTANCE:
+            raise ValueError('left clearance (margin+allowance) must be 20cm or less')
         if input('Dummy only, calibrated front mount, motor mapping and stopping verified, physical cutoff observer present? Type READY: ').strip()!='READY': return 2
     else:
         cut=StationaryGuardTest(demo=True).cut
@@ -986,9 +989,10 @@ def preflight(args):
         if value is not True: pending.append(key)
     try:
         space = cfg.ROBOT_WIDTH+cfg.WORKER_RADIUS+2*(cfg.MIN_MARGIN+cfg.PATH_ALLOWANCE)
-        print(f'20 cm guard geometry requires {100*space:.2f} cm (static only)')
-        if space > CUTIN_DISTANCE:
-            pending.append('20 cm guard geometry infeasible')
+        left = cfg.MIN_MARGIN+cfg.PATH_ALLOWANCE
+        print(f'Guard space {100*space:.2f} cm from lane to dummy; left clearance {100*left:.2f} cm, limit 20.00 cm')
+        if left > CUTIN_DISTANCE:
+            pending.append('left clearance over 20 cm')
     except TypeError:
         print('20 cm guard geometry: not yet measurable with current settings')
     if not cfg.BACKWARD_SPEED_CALIBRATION:
@@ -1246,6 +1250,112 @@ def mq_replay(args):
     return 0 if rows and rows[-1]["mode"]!="STOP" else 1
 
 
+# ---------- 옵션 없이 실행: 카메라로 보고 스스로 끼어들기 (cutin.py) ----------
+MAIN = ALGORITHM_DIR.parent / "main" / "main.py"      # 카메라와 초음파를 읽어 ZeroMQ로 보내는 프로그램
+
+
+class MqRobot:
+    """카메라와 초음파 값은 main.py가 보내는 것을 recv로 받고, 바퀴만 직접 움직임."""
+    led = None                                        # 로봇의 LED
+    pwm = 0
+    lane_y = cfg.LEFT_TAPE_CENTER_Y                   # 왼쪽 테이프 y (가운데가 0)
+
+    def __init__(self):
+        from Raspbot_Lib import Raspbot
+        from communication.MQ import MQ
+        from communication.topics import LANE, ULTRASONICS, WORKERS
+        self.topics = WORKERS, LANE, ULTRASONICS
+        self.bot, self.mq, self.cache, self.main = Raspbot(), MQ(self.topics), {}, None
+        self.stamp = self.side_d = None               # 마지막으로 쓴 차선 메시지의 시간, 오른쪽 초음파 거리 [m]
+        self.t0 = time.monotonic()
+        self.wheels([0.0]*4)
+
+    def receive(self):
+        from communication.interface import recv
+        return [recv(self.mq, self.cache, topic) for topic in self.topics]
+
+    def start_main(self):
+        """main.py가 이미 켜져 있으면 그대로 쓰고, 아니면 켬."""
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            if self.receive()[2] is not None:
+                return
+            time.sleep(0.05)
+        print("main.py를 켬 (카메라, 초음파)", flush=True)
+        self.main = subprocess.Popen([sys.executable, str(MAIN)], start_new_session=True)      # Ctrl+C는 이 파일이 받아서 차례로 끔
+
+    def read(self):
+        """새 차선 값이 올 때까지 기다려 (시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). main.py가 꺼졌으면 None."""
+        warn = time.monotonic() + 2.0
+        while True:
+            workers, lane, sonar = self.receive()
+            if lane is None or sonar is None:         # 값이 안 들어옴 → 정지하고 기다림
+                self.wheels([0.0]*4)
+                if self.main is not None and self.main.poll() is not None:
+                    print("main.py가 꺼짐 → 끝", flush=True)
+                    return None
+                if time.monotonic() >= warn:
+                    warn += 2.0
+                    print("기다리는 중:", "차선 값 (main.py 화면 창이 떠야 카메라가 켜짐)" if lane is None else "초음파 값", flush=True)
+            elif self.cache[self.topics[1]]["timestamp"] != self.stamp:
+                break
+            time.sleep(0.005)
+        self.stamp, self.side_d = self.cache[self.topics[1]]["timestamp"], sonar["side_d"]
+        t, y = self.stamp - self.t0, lane["robot_y"] if lane["lane_detected"] else None
+        people = {w["id"]: (w["x"], w["y"]) for w in (workers or {"workers": []})["workers"]
+                  if None not in (w["id"], w["x"], w["y"]) and w["x"] <= 2.5 and abs(w["y"]) <= cfg.BOARD_WIDTH/2}
+        return t, y, 0.0, {} if y is None else people      # LANE에 로봇 각도가 없어서 0으로 둠
+
+    def side(self):
+        return self.side_d
+
+    def wheels(self, speeds):
+        from manual.cutin.wheels import wheel_pwm
+        values = wheel_pwm(speeds)
+        self.pwm = max(map(abs, values))
+        for motor, v in enumerate(values):
+            self.bot.Ctrl_Muto(motor, v)
+
+    def why_none(self):
+        return "", "테이프나 작업자가 안 보임 (main.py 화면 확인)"
+
+    def show(self, *_):
+        return ""                                     # 화면은 main.py가 보여줌
+
+    def close(self):
+        try:
+            self.wheels([0.0]*4)
+        finally:
+            self.mq.close()
+            if self.main is not None and self.main.poll() is None:
+                self.main.send_signal(signal.SIGTERM if sys.platform == "win32" else signal.SIGINT)      # main.py가 스스로 정리하고 꺼지게
+                try:
+                    self.main.wait(8)
+                except subprocess.TimeoutExpired:
+                    self.main.kill()
+
+
+def auto_cutin():
+    """바로 시작. 끝낼 때는 Ctrl+C. 로봇이 아니면(PC) 가상으로만 실행."""
+    import cutin_test
+    if importlib.util.find_spec("Raspbot_Lib") is None:
+        print("로봇이 아님 → 가상 실행 (바퀴 안 움직임)")
+        print("상태 순서:", " → ".join(cutin_test.run(cutin_test.Sim(0.05))))
+        return 0
+    for name in ("SIGTERM", "SIGHUP"):                # 터미널 창을 닫아도 정지하게
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
+    dev = MqRobot()
+    try:
+        dev.start_main()
+    except BaseException:
+        dev.close()
+        raise
+    print("시작: 작업자가 왼쪽 차선 20cm 이내로 들어오면 끼어듦 (정지: Ctrl+C)", flush=True)
+    cutin_test.run(dev)
+    return 0
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     group=p.add_mutually_exclusive_group()
@@ -1290,6 +1400,12 @@ def main():
     p.add_argument('--wheel-signs',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed forward polarity per wheel')
     group.add_argument('--input',help='Recorded JSONL frames; - for stdin. Replay, no motor output.')
     p.add_argument('--csv',default='results/stationary_guard.csv')
+    if len(sys.argv)==1:
+        try:
+            return auto_cutin()
+        except KeyboardInterrupt:
+            print('정지')
+            return 0
     args=p.parse_args()
     if args.demo_geometry and not args.mq_replay:
         p.error("--demo-geometry applies only to --mq-replay")

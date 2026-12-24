@@ -38,12 +38,20 @@
 | 3-4 | **모드 2 메인 루프 호출 순서와 주기** | 라인 추적 `update()`는 매 프레임 한 번, `dt` 필요 | 카메라 → 좌표 전처리 → 측면 방호 → 라인 추적 → 모터. 좌표 전처리는 진행 방향(`status.direction`, +1 전방 / −1 후방)의 카메라만 처리해도 됨 |
 | 3-5 | **설정값 전달 방법** | 시작할 때 한 번 | `follow_side` (기본 +1 왼쪽 라인), `d0` (기본 0.15 m), `speed` |
 
+## 3-1. 통합 (라바콘 회피)
+
+| # | 요청 | 이유 | 형식 |
+|---|---|---|---|
+| 3-6 | **진행 방향 카메라로 라바콘 YOLO 실행** | 회피 입력. PC 시험에서는 초당 2번 이상이면 부딪히지 않았고, 1번이면 부딪히는 경우가 있었음 | `dataset/infer_yolo_onnx.py`의 `detect(frame)` 결과를 `auto/driving/cone.py`의 `find_cone()`에 넣고 `front["cone"]`, `rear["cone"]`으로 전달 |
+| 3-7 | **`hailo_yolo` 파일 공유** | `infer_yolo_onnx.py`가 import하는데 레포에 없음 | 파일 또는 위치 |
+
 ## 4. 라인 추적이 직접 할 것 (요청 아님)
 
 - 최소 PWM 측정: `auto/driving/test_pwm.py`를 로봇에서 실행 → `driving.py`의 `PWM_MIN`
 - PWM ↔ 실제 속도 보정 (`PWM_MIN` 입력 후): `auto/driving/test_speed.py`를 로봇에서 실행 → `PWM_PER_MPS_X`, `PWM_PER_MPS_Y`, `PWM_PER_RADPS`
 - 실차 부호 확인: 로봇을 왼쪽에 두면 y > 0, 반시계로 틀면 ψ > 0인지
 - 게인(`K_Y`, `K_PSI`)과 속도 조정
+- 라바콘까지 자로 잰 거리와 `find_cone()`의 `dist` 비교, `AVOID_DIST` 조정
 
 ---
 

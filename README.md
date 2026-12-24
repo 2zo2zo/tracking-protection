@@ -54,6 +54,8 @@ flowchart LR
 | [auto/driving/driving.py](auto/driving/driving.py) | **기능 전체.** 하드웨어 import 없음, PC에서도 실행 가능 |
 | [auto/driving/fake_input.py](auto/driving/fake_input.py) | 이상적인 가짜 로봇으로 상태 머신 시험 (시나리오 8개) |
 | [auto/driving/sim_robot.py](auto/driving/sim_robot.py) | 데드밴드·지연·잡음이 있는 가짜 로봇으로 제어 시험 (4단계) |
+| [auto/driving/cone.py](auto/driving/cone.py) | YOLO 라바콘 박스 → 거리와 옆 위치 |
+| [auto/driving/sim_cone.py](auto/driving/sim_cone.py) | 라바콘 회피 시험 (시나리오 9개, 무작위 로봇 100대) |
 | [auto/driving/test_pwm.py](auto/driving/test_pwm.py), [test_speed.py](auto/driving/test_speed.py) | 실차에서 모터 상수 측정 |
 | [auto/driving/test_gain.py](auto/driving/test_gain.py) | 실차에서 부호 확인, 주행 기록, 게인 조정 (5단계) |
 | [docs/line-tracking/demo/demo.html](docs/line-tracking/demo/demo.html) | 3D 시각화. `driving.py`를 돌린 기록을 재생 (`make_demo.py`로 생성, 3D 모델은 블렌더 `make_models.py`) |
@@ -71,6 +73,10 @@ stateDiagram-v2
   ALIGN_YAW --> DRIVE: 헤딩 2도 이내
   ALIGN_LAT --> ALIGN_YAW: 헤딩 오차 5도 초과
   ALIGN_LAT --> DRIVE: 거리 1cm 이내
+  DRIVE --> AVOID: 라바콘 40cm 이내
+  AVOID --> PASS: 라인 안쪽으로 비킴
+  PASS --> ALIGN_LAT: 다 지나감
+  AVOID --> HOLD: 비킬 자리 없음, 경고
   DRIVE --> HOLD: 차선 놓침 0.15초 초과
   HOLD --> DRIVE: 차선 다시 보임
   DRIVE --> YIELD: 방호 시작
@@ -87,11 +93,13 @@ stateDiagram-v2
 | `DRIVE` | 전진·후진하며 작은 오차 보정 | (±속도, 거리 PI, 헤딩 PI) |
 | `ALIGN_YAW` | 정지 후 헤딩 보정 | (0, 0, 헤딩 PI) |
 | `ALIGN_LAT` | 정지 후 라인과의 간격 보정 | (0, 거리 PI, 헤딩 PI) |
-| `HOLD` | 차선 소실로 정지 | (0, 0, 0) |
+| `AVOID` | 전진을 끊고 라바콘 옆으로 비킴 | (0, 거리 PI, 헤딩 PI) |
+| `PASS` | 비킨 간격으로 라바콘을 지나감 | (±속도, 거리 PI, 헤딩 PI) |
+| `HOLD` | 차선 소실, 또는 비킬 자리가 없어 정지 | (0, 0, 0) |
 | `YIELD` | 방호 중. 모터 제어권을 측면 방호에 양보 | `None` |
 | `RETURN` | 따라가던 라인의 주행 위치로 복귀 | 라인 수직 방향 이동 + 헤딩 PI |
 
-- 우선순위: 방호 > 복귀 > 차선 놓침 > 헤딩 보정 > 거리 보정 > 주행
+- 우선순위: 방호 > 복귀 > 차선 놓침 > 라바콘 회피 > 헤딩 보정 > 거리 보정 > 주행
 - 보정 순서: 헤딩 먼저, 거리 나중 (틀어진 채 횡이동하면 비스듬히 이동)
 - 보정 시작값(3 cm, 5°)과 종료값(1 cm, 2°) 분리 → 경계에서 상태 떨림 방지
 
@@ -104,6 +112,7 @@ stateDiagram-v2
 |---|---|---|---|
 | `front` | 좌표 전처리 (전방 카메라) | dict: `ok`, `y` [m], `psi_deg` [°], `lane_width` [m], `lane_mode`, `x_far` [m] | **전진 중** 거리·헤딩 오차, 차선 끝 판단 |
 | `rear` | 좌표 전처리 (후방 카메라) | `front`와 같은 형식 | **후진 중** 거리·헤딩 오차, 차선 끝 판단 |
+| `front["cone"]`, `rear["cone"]` | YOLO + `cone.py` | `{"dist", "dy"}` [m] 또는 `None` | 라바콘 회피 |
 | `takeover` | 측면 방호 | `bool` | 방호가 제어권 획득 → `YIELD` |
 | `resume` | 측면 방호 | `bool` | 방호 해제 → `RETURN` |
 | `guard_cmd` | 측면 방호 | `(vx, vy)` [m/s] | 방호 중 횡이동량 계산 |
@@ -140,6 +149,7 @@ if cmd is not None:
 | **카메라 전환** | 진행 방향의 카메라 하나만 사용. 전진은 전방, 후진은 후방 카메라로 거리·헤딩·차선 끝 판단 |
 | **간격·헤딩 유지** | 작은 오차는 주행 중 보정, 큰 오차는 정지 후 보정 |
 | **차선 놓침 정지** | 0.15초까지 직전 명령 유지, 초과 시 즉시 정지 |
+| **라바콘 회피** | 40 cm 안에 들어오면 전진을 끊고 라인 안쪽으로 비켜 지나간 뒤 간격 15 cm로 복귀. 후진도 같음. 비킬 자리가 없으면 정지 후 경고 |
 | **방호 방향** | 왼쪽 라인을 따라가는 로봇은 왼쪽 안전선 밖으로 나가는 작업자를 방호 |
 | **방호 전환** | 방호 시작 시 명령 출력 중단, 방호의 횡이동량만 기록 |
 | **주행 위치 복귀** | 따라가던 라인의 간격 15 cm 위치로 최단 거리(라인 수직 방향) 이동, 헤딩 동시 정렬. 차선이 안 보이면 방호 횡이동량만큼 되돌아가며 탐색, 실패 시 정지 후 경고 |
@@ -237,6 +247,8 @@ if cmd is not None:
 ```bash
 python3 auto/driving/fake_input.py     # 상태 머신 시나리오 8개
 python3 auto/driving/sim_robot.py      # 실제에 가까운 로봇, 위 표를 출력 (약 10초)
+python3 auto/driving/sim_cone.py       # 라바콘 회피
+python3 auto/driving/cone.py           # YOLO 박스 → 거리 변환 (numpy, opencv 필요)
 ```
 
 **로봇에서 측정과 조정** (순서대로)
@@ -262,4 +274,5 @@ python3 auto/driving/test_gain.py --drive   # 주행하며 기록, 게인 조정
 - [ ] 전방·후방 카메라 보정 파일, `x_far` 받기 (좌표 전처리). `x_far`가 없으면 차선 끝에서 방향 반전 불가
 - [ ] `takeover`, `resume`, `guard_cmd` 연결 (측면 방호)
 - [ ] 메인 루프에 연결 (통합)
+- [ ] 라바콘 회피 실차 확인: YOLO 속도, 거리 정확도, `AVOID_DIST` 조정
 - [ ] 5단계: `test_gain.py`로 실차에서 부호 확인과 게인 조정 (코드는 준비됨)

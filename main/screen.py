@@ -7,6 +7,7 @@
 #   보정 파일이 있는 카메라: 분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
 #   보정 파일이 없는 카메라: 빨간 테이프로 보이는 곳만 분홍색으로 칠함 (거리 없음)
 # 받는 값 (recv): topics.py의 모든 토픽. 아래 칸에 표시하고, 라바콘은 전방 화면에도 그림
+# AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복함
 # MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
 # 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
 import math
@@ -22,6 +23,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "coordinate")]
 import coordinate as coord
+from auto.driving.auto_drive import AutoDrive, lane_robot
+from auto.driving.cone import find_cone, hide_cones
 from communication.interface import recv, send
 from communication.MQ import MQ
 from communication.topics import CAR, CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKERS
@@ -150,6 +153,7 @@ class View:
 
     def __init__(self, name, mq=None):
         self.name, self.proc, self.seen, self.feet = name, None, 0, {}
+        self.robot, self.cone_t = None, 0            # AUTO에 넘길 차선 값, 마지막으로 쓴 라바콘 값의 시간
         self.data = None                             # 사람을 새로 찾은 화면의 좌표 결과 (PPC에 넘김)
         self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
         if CALIB[name].exists():
@@ -157,7 +161,7 @@ class View:
         else:
             print(f"[screen] {CALIB[name].name} 없음 → {name} 화면은 빨간 테이프만 칠함 (거리 없음)", flush=True)
 
-    def draw(self, frame, n, persons, cones):
+    def draw(self, frame, n, persons, cones, cone_t=0):
         """frame에 그려서 돌려줌. n = 사람을 찾은 화면 번호 (새 결과일 때만 거리를 다시 계산)."""
         img = frame.copy()
         k = frame.shape[1] / 640                     # 큰 화면은 줄여서 보여 주므로 글자와 선을 그만큼 크게
@@ -167,7 +171,9 @@ class View:
         if self.proc is None:
             img[self.red_tape(frame, boxes + [b for _, _, b in cones])] = (255, 0, 255)
         else:
-            res = self.proc.process(frame, [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
+            res = self.proc.process(hide_cones(frame, cones), [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
+            cone = find_cone(cones, self.proc.H, res.lane, frame.shape, self.proc.img_size) if cone_t != self.cone_t else None
+            self.robot, self.cone_t = lane_robot(res, self.name == "rear", cone), cone_t
             coord.draw_on_image(img, res.lane, self.proc.H)
             if res.lane.ok:
                 self.psi = math.radians(res.robot["psi_deg"] or 0.0)
@@ -219,6 +225,7 @@ class Screen:
         self.cut_mq = MQ(CutIn.TOPICS)
         self.cut = CutIn(self.cut_mq, use_rear=True)                 # 끼어들기
         self.follow = Follow()                                       # 작업자 추종
+        self.auto = AutoDrive()                                      # 라인 추적
         self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
         self.drawn = {name: (None, None) for name in self.cams}      # 카메라: (그린 재료의 번호, 그린 화면)
         w = 2 * VIEW_W
@@ -234,14 +241,18 @@ class Screen:
             self.bot.Ctrl_Muto(m, v)
 
     def drive(self):
-        """PPC 추종 → cutin 끼어들기 → PPC 추종. 바퀴는 MANUAL일 때만 움직임."""
+        """AUTO: 라인 추적. MANUAL: PPC 추종 → cutin 끼어들기 → PPC 추종. STOP이면 바퀴를 움직이지 않음."""
         self.link.update()
         cmd, front = self.cut.step(), self.views["front"]
         if self.mode != "MANUAL" or self.cut.active:
             self.follow.reset()
-        if self.mode != "MANUAL":
+        if self.mode != "AUTO":
+            self.auto.reset()
+        if self.mode == "STOP":
             return
-        if cmd is None:                              # cutin이 할 일이 없음 → 추종
+        if self.mode == "AUTO":
+            self.wheels(self.auto.step(front.robot, self.views["rear"].robot))
+        elif cmd is None:                              # cutin이 할 일이 없음 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))
         else:
             self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi))
@@ -285,7 +296,7 @@ class Screen:
             f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
         mode = "--" if self.got_mode is None else self.got_mode["mode"]
         return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}  REAR {behind}",
-                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}  CUTIN {self.cut.state}  PPC {self.follow.why or '--'}")
+                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}  CUTIN {self.cut.state}  PPC {self.follow.why or '--'}  AUTO {self.auto.tracker.state}")
 
     @staticmethod
     def fit(img):
@@ -308,7 +319,7 @@ class Screen:
                 (pn, persons), (cn, cones) = self.person.boxes(name), self.cone_boxes(name)
                 key = (n, pn, cn, len(persons), len(cones))
                 if key != self.drawn[name][0]:       # 카메라 화면이나 네모칸이 바뀐 때만 다시 계산
-                    self.drawn[name] = key, self.fit(self.views[name].draw(frame, pn, persons, cones))
+                    self.drawn[name] = key, self.fit(self.views[name].draw(frame, pn, persons, cones, cn))
                 view = self.drawn[name][1].copy()
             cv2.putText(view, name.upper(), (10, 26), FONT, 0.8, (0, 0, 0), 4)
             cv2.putText(view, name.upper(), (10, 26), FONT, 0.8, (0, 255, 255), 2)

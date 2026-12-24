@@ -5,64 +5,30 @@
 # 12.21 문서 기반 검토 및 수정
 # 12.22 초음파 센서 + 칼만 필터 통한 작업자 추적 기능 구현
 # 12.24 옆 초음파 핀 수정, 옆 접근 경고 (LED + 정지)
+# 12.24 ZeroMQ로 값 받기 (step), 라바콘 피하기
 
 # 좌표: 차량 좌표계(coordinate.py), x = 앞쪽 +, y = 두 테이프의 가운데 0, 왼쪽 +
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프. 로봇·작업자는 그 오른쪽에 있음. 작업자-차선 거리 = 왼쪽 테이프 y - 작업자 y (테이프를 넘으면 음수)
-# 파일 구성: config(상수) · command(명령·입력 확인) · kalman(칼만) · tracker(작업자 추적) · ultrasonic(오른쪽 초음파) · warning(LED 경고) · cutin(상태 머신)
-# main에 추가할 코드:
-#     from manual.cutin.cutin import CutIn, motor_values   # 레포 루트 기준
-#     cut = CutIn()                          # 오른쪽 초음파는 cutin이 직접 켜고 읽음. 끝날 때 cut.close()
-#     cmd = cut.update(worker_x, worker_y, worker_d, robot_y, t, worker_id)   # 매 프레임, PPC가 잰 값
-#         끼어들기 중(cut.active)에는 작업자가 차선 20cm 밖으로 나가도 계속 넘김 (안 넘기면 놓친 것으로 봄)
-#         누구 값을 넘길지는 cut.pick(people, lane_y, robot_y)이 정함. people = {id: (x, y)} 보이는 작업자 전부, None이면 작업자 없음으로 넘김
-#         작업자를 전면 카메라에 다시 담으면 끝남. 5초 동안 못 찾아도 끝남. 바로 끝내려면 cut.release()
-#     if cmd is not None: PPC가 cmd(목표 x, 목표 y, 속도)로 주행   ← 정지(speed 0) 또는 끼어들기·방호·복귀
-#                         (목표 x가 음수면 뒤로. 0이면 앞으로 가지 않고 옆으로만, None이면 기본 전방 주시 거리로 목표 y 추종)
-#                         motor_values(cmd, cut.robot_y, psi) → 모터값 4개. 그대로 Ctrl_Muto(0~3, 값)에 넣으면 테스트와 똑같이 움직임
-#                         (cut.robot_y = 잰 값, 차선을 잠깐 놓친 동안은 추정값. psi는 놓친 동안 마지막 값을 씀)
-#     else:               PPC 작업자 추종 (cutin 해제 = PPC가 주도권)
+# 파일 구성: config(상수) · command(명령·입력 확인) · kalman(칼만) · tracker(작업자 추적) · ultrasonic(오른쪽 초음파) · warning(LED 경고)
+#            receive(ZeroMQ 수신) · avoid(라바콘 피하기) · wheels(모터값) · cutin(상태 머신)
+# 사용법과 상태 머신 설명: CUTIN.md
 
 import math
+import time
 from dataclasses import dataclass
 
+from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, RETURN_FRAMES, RETURN_MARGIN,
                      ARRIVE_TOL, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, HANDOFF_X,
                      SIDE_AWAY, BESIDE_X, BACK_TIME, BACK_MORE,
-                     MARK_DIST, MARK_SEEN, VIEW_DIST, SEEK_TIME, WAIT_FRAMES, LOOKAHEAD, PSI_GAIN, PSI_MAX, LOW_PWM, SIDE_PWM)
+                     MARK_DIST, MARK_SEEN, VIEW_DIST, SEEK_TIME, WAIT_FRAMES, LOOKAHEAD)
+from .receive import TOPICS, Receiver
 from .tracker import WorkerTracker
 from .ultrasonic import Ultrasonic
 from .warning import SideWarning
 
 
-# 끼어들기 상태 머신
-#   막는 줄 = 차선. 작업자가 차선에서 10cm보다 가까우면 작업자 왼쪽 10cm (차선 너머). 작업자 쪽으로는 붙지 않음
-#   IDLE ──작업자-차선 ≤ 20cm (카메라)──▶ CUTIN
-#   CUTIN: ① 옆 이동 — 앞으로 가지 않고 막는 줄까지 저속으로 (작업자가 잠깐 안 보여도 계속)
-#          ② 전진 — 막는 줄을 유지하며 작업자 옆까지. 바로 앞(x ≤ 0.5)에서 카메라에서 사라지면 천천히 전진
-#          작업자가 위험구역 밖이면 그 자리에서 기다림
-#   CUTIN ② ──오른쪽 초음파 ≤ 0.30 + 마지막 작업자 x ≤ 0.5·위험구역 안──▶ GUARD
-#   GUARD: 초음파 잡힘 → 옆에 멈춰서 막음 / 끊김 + 카메라 → 다시 전진 / 둘 다 없음 → 막는 줄을 따라 천천히 전진
-#   GUARD ──오른쪽 초음파 ≥ 10cm, 3프레임 연속──▶ BACK (카메라가 위험구역 안으로 보면 안 물러남. 뒤쪽은 확인 못 함)
-#   BACK: ① 오른쪽 뒤 대각선 1초 ② 작업자가 안 보이면 뒤로만 최대 2초 더
-#   마킹: 끼어든 작업자를 id + 위치로 기억. 전면 카메라에 3프레임 연속 안전하게 보여야 확인 끝 (id가 바뀌어도 위치가 가까우면 같은 사람)
-#   BACK ② 끝까지 안 보임 → SEARCH: 멈춰서 기다림
-#   BACK·FIND·SEARCH를 합쳐 5초 동안 못 찾음 → 그 마킹을 지움. 먼저 마킹한 사람이 남았으면 FIND(다시 5초), 없으면 RETURN
-#   BACK ②·FIND·SEARCH·RETURN 중 누구든 위험구역 → CUTIN. 다른 작업자면 마킹을 추가하고 그 사람부터 보호
-#   확인 끝 ──먼저 마킹한 작업자가 남음──▶ FIND: 차선 위로 가서 기억한 위치 50cm 뒤까지 앞이나 뒤로 → SEARCH
-#          ──남은 사람 없음──▶ RETURN
-#   CUTIN·GUARD ──작업자-차선 > 20cm (카메라), 3프레임 연속──▶ 확인 끝 (카메라가 위험구역 안으로 보면 복귀 안 함)
-#   CUTIN·GUARD 중 카메라·초음파 모두 놓침 30프레임 연속 → 앞에 있었으면 FIND, 아니면 BACK
-#   RETURN: 앞으로 가지 않고 옆으로만 차선에서 23cm까지. 오른쪽 초음파 20cm 이내에 무언가 있으면 멈춰서 기다림 (15프레임이면 BACK)
-#   RETURN ──작업자가 다시 위험구역──▶ CUTIN(카메라) / GUARD(초음파) (복귀 완료보다 먼저 검사)
-#   RETURN ──로봇-차선 ≥ 20cm + 작업자가 아직 보임(또는 찾기를 포기함)──▶ IDLE (해제 → PPC가 주도권). 안 보이면 BACK ②
-#   차선을 0.5초 이하로 놓침 → 끼어들기·방호·복귀 중이면 위치를 추정해 저속으로 하던 동작 계속, 보이면 바로 이어 감
-#       (추정 위치가 막는 줄·복귀 줄에 닿거나, 오른쪽 초음파에 작업자가 잡히면 멈춤. IDLE은 정지)
-#   오른쪽 초음파 ≤ 5cm → 빨간 LED 깜빡임 + 바퀴 정지 (IDLE 포함 모든 상태. state는 유지, 멀어지면 이어 감)
-#   0.5초 넘게 놓침 → 정지(state 유지, 카운트·마지막 작업자 초기화), 3프레임 연속 인식 후 재판단 — 모든 상태보다 우선
-#   작업자 추적: 끼어들기 시작 때 카메라 값으로 칼만 필터 시작·id 고정 → 카메라(x·y)·방호 중 초음파(y) 갱신,
-#               고정 id 아니거나(id 없음 포함) 예측과 너무 다른 측정은 걸러냄. 복귀·해제 때 지움(차선 유실 땐 유지).
-#               프레임 사이 1.5 s 초과면 필터만 지움 → 카메라로 고정 id를 다시 볼 때까지 초음파는 놓침
 @dataclass
 class Mark:
     """기억한 작업자. x = 끼어들기 시작 위치 기준 앞쪽 거리 (로봇이 움직인 거리는 명령으로 추정)."""
@@ -73,11 +39,15 @@ class Mark:
 
 
 class CutIn:
-    def __init__(self, read_side=None, set_led=None):
+    TOPICS = TOPICS               # MQ를 만들 때 넘길 토픽
+
+    def __init__(self, read_side=None, set_led=None, mq=None):
         """read_side: 오른쪽 거리 [m]를 돌려주는 함수, set_led: LED를 켜고 끄는 함수 (PC 테스트용).
-        read_side가 없으면 로봇의 초음파와 LED를 직접 씀."""
-        self._sensor = Ultrasonic() if read_side is None else None
-        self._read_side = read_side or self._sensor.read
+        read_side가 없으면 로봇의 초음파와 LED를 직접 씀.
+        mq: step()에서 값을 받을 MQ. 있으면 초음파는 직접 켜지 않고 받은 값을 씀 (LED는 직접 씀)."""
+        self._rx = None if mq is None else Receiver(mq)
+        self._sensor = Ultrasonic() if read_side is None and mq is None else None
+        self._read_side = read_side or (self._sensor.read if mq is None else lambda: self._rx.side_d)
         self._warning = SideWarning(set_led or (None if read_side is None else lambda on: None))
         self.side_d = None        # 이번 프레임 초음파 거리 [m]
         self.near = False         # 오른쪽 5cm 이내 경고 중 (LED 깜빡임 + 정지)
@@ -100,6 +70,7 @@ class CutIn:
         self._lane_y = 0.0        # 차선 y (작업자 y + 작업자-차선 거리, 마지막 값)
         self._arrived = False     # 끼어들기: 막는 줄에 도착했는지 (옆 이동 끝)
         self._last_danger = False # 그때 작업자가 위험구역(차선 20cm 이내) 안이었는지
+        self._avoid = ConeAvoider()  # 라바콘 피하기
         self._trk = WorkerTracker()  # 작업자 추적 (id 고정·칼만·걸러내기)
 
     def close(self):
@@ -128,6 +99,7 @@ class CutIn:
         self.state = "IDLE"
         self._forget()
         self._marks, self._done = [], set()
+        self._avoid.clear()
         return None
 
     def _is_mark(self, m, wid, x, y):
@@ -242,12 +214,31 @@ class CutIn:
             return Command(None, None, 0.0)
         return Command(0.0, self._lane_y - LANE_MARGIN - RETURN_MARGIN, NORMAL_SPEED)
 
-    def update(self, worker_x, worker_y, worker_d, robot_y, t, worker_id):
+    def step(self):
+        """매 프레임 호출. ZeroMQ로 최신 값을 받아 update()로 판단. 반환은 update()와 같음 (MANUAL이 아니면 정지)."""
+        r = self._rx
+        r.read()
+        if not r.manual:                             # 다른 모드이거나 모드를 모름 → 끼어들기 끝, 정지
+            self.release()
+            self._warning.close()
+            self._cmd = Command(None, None, 0.0)
+            return self._cmd
+        if r.new:
+            wid = None if r.robot_y is None else self.pick(r.people, r.lane_y, r.robot_y)
+            wx, wy = r.people.get(wid, (None, None))
+            self.update(wx, wy, None if wy is None else r.lane_y - wy, r.robot_y, time.monotonic(),
+                        None if wx is None else wid, r.cones)
+        if not r.side_ok:                            # 초음파 메시지가 끊김 → 옆을 확인할 수 없어 정지
+            self._cmd = Command(None, None, 0.0)
+        return self._cmd
+
+    def update(self, worker_x, worker_y, worker_d, robot_y, t, worker_id, cones=None):
         """매 프레임 호출. 오른쪽 초음파(side_d)는 여기서 직접 읽음. PPC가 잰 값 [m]:
         worker_x, worker_y  작업자 위치 (카메라)      worker_d 작업자-왼쪽 테이프 거리 (None = 카메라에 작업자 없음)
         robot_y  로봇 y (None = 차선 유실)
         t        프레임 시간 [s] (None·NaN·거꾸로 → 그 프레임 예측 건너뜀)
         worker_id 카메라 작업자의 추적 id. 끼어들기 시작 때 target_id로 고정, 이후 다른 id·None은 작업자 없음
+        cones    이번에 본 라바콘 [(앞 x, 차선 기준 y)] (None = 새 값 없음)
         추적: 칼만 필터로 작업자 위치·속도를 예측해, 예측과 너무 다른 카메라·초음파 값은 없던 것으로 처리.
         None·NaN·무한대·숫자 아닌 값·True/False, 음수 side_d·worker_x는 못 잰 값으로 본다.
         반환: Command 또는 None (해제 상태 → PPC 작업자 추종)."""
@@ -260,17 +251,32 @@ class CutIn:
                 tx, dy = LOOKAHEAD if c.target_x is None else c.target_x, c.target_y - (self.robot_y or 0.0)
                 self._ox += c.speed * min(t - self._t, 0.5) * tx / max(math.hypot(tx, dy), 1e-6)
             self._clock = t
+        if self.state == "IDLE":                     # 끼어들기 전에는 지금 보이는 라바콘만 (로봇이 움직인 거리를 모름)
+            self._ox = 0.0
+            if cones is not None:
+                self._avoid.clear()
+        self._avoid.see(cones, self._ox, self._clock)
         cmd = None if valid(robot_y) else self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
         if cmd is None:
             self.robot_y = robot_y if valid(robot_y) else None
             cmd = self._judge(worker_x, worker_y, worker_d, robot_y, t, worker_id)
             if self.robot_y is not None:
                 self._seen_t = t if valid(t) else None
+        cmd = self._around_cones(cmd)
         if self.near:                                # 옆에 너무 가까움 → 바퀴 정지
             cmd = Command(None, None, 0.0)
         self._t = t if valid(t) else None
         self._cmd = cmd
         return cmd
+
+    def _around_cones(self, cmd):
+        """명령대로 가면 라바콘에 부딪힐 때 피하는 명령으로 바꿈."""
+        if self.state == "IDLE" or self.robot_y is None:
+            return cmd
+        m = self._marks[-1] if self._marks else None
+        goal = None if m is None or self.state in ("RETURN", "BACK") else m.x - self._ox - (VIEW_DIST if self.state == "FIND" else 0.0)
+        return self._avoid.plan(cmd, self._ox, self.robot_y, self._lane_y, goal, m and (m.x - self._ox, m.y),
+                                forward=self.state != "GUARD" or cmd.target_x != 0)
 
     def _coast(self, t):
         """차선을 놓친 프레임: LANE_COAST까지는 로봇 y를 추정하며 하던 동작을 저속으로. 더 오래면 None (정지)."""
@@ -315,7 +321,8 @@ class CutIn:
             self.lane_stop = False
 
         cam = valid(worker_d) and valid(worker_y) and valid(worker_x) and worker_x >= 0
-        beside = valid(side_d) and 0 <= side_d <= SIDE_DETECT   # 오른쪽에 무언가 있음
+        beside = valid(side_d) and 0 <= side_d <= SIDE_DETECT \
+            and not self._avoid.beside(self._trk.side_y(robot_y, side_d), self._ox)      # 오른쪽에 무언가 있음 (라바콘 빼고)
         cam, beside = self._trk.check(cam, beside, robot_y, worker_x, worker_y, side_d, worker_id,
                                       self.state in ("CUTIN", "GUARD"))
         if cam:
@@ -398,33 +405,3 @@ class CutIn:
         if self._lost >= WORKER_LOST_FRAMES:
             return self._start_find(t) if self._marks[-1].x - self._ox > VIEW_DIST else self._start_back(t)
         return cmd
-
-
-def wheel_speeds(tx, dy, speed, psi):
-    """차선 기준 목표 방향(앞 tx, 왼쪽 dy)과 속도 → 바퀴 속도 [m/s] (좌전, 좌후, 우전, 우후)."""
-    dist = math.hypot(tx, dy)
-    if speed == 0 or dist < 1e-6:
-        return [0.0] * 4
-    lx, ly = speed * tx / dist, speed * dy / dist
-    vx = math.cos(psi) * lx + math.sin(psi) * ly          # 차선 기준 → 로봇 기준
-    vy = -math.sin(psi) * lx + math.cos(psi) * ly
-    w = max(-PSI_MAX, min(PSI_MAX, -PSI_GAIN * psi))
-    return [vx - vy - w, vx + vy - w, vx + vy + w, vx - vy + w]
-
-
-def wheel_pwm(speeds):
-    """바퀴 속도 [m/s] 4개 → 모터값 4개 (-255~255, Ctrl_Muto 순서). 옆걸음은 SIDE_PWM, 나머지는 LOW_PWM 기준."""
-    fl, rl, fr, rr = speeds
-    sideways = abs(-fl + rl + fr - rr) > 0.8 * abs(fl + rl + fr + rr)      # 45도 대각선도 옆걸음으로 봄
-    pwm = [v / NORMAL_SPEED * (SIDE_PWM if sideways else LOW_PWM) for v in speeds]
-    k = min(1.0, 255 / max(1.0, *map(abs, pwm)))          # 255를 넘으면 네 바퀴를 같은 비율로 줄임 (방향 유지)
-    return [int(v * k) for v in pwm]
-
-
-def motor_values(cmd, robot_y, psi=0.0):
-    """update()의 명령 → 모터값 4개 (좌전, 좌후, 우전, 우후). psi = 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad].
-    목표 x가 0이면 옆으로만, 음수면 뒤로, 양수면 앞으로 가면서 막는 줄을 유지. 정지 명령이면 모두 0."""
-    if cmd.speed == 0 or cmd.target_y is None or not valid(robot_y):
-        return [0] * 4
-    tx = LOOKAHEAD if cmd.target_x is None else cmd.target_x
-    return wheel_pwm(wheel_speeds(tx, cmd.target_y - robot_y, cmd.speed, psi))

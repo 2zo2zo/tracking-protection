@@ -33,7 +33,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
 from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
                                  SIDE_BODY, WARN_DIST)
-from manual.cutin.cutin import CutIn, wheel_pwm, wheel_speeds
+from manual.cutin.cutin import CutIn
+from manual.cutin.wheels import wheel_pwm, wheel_speeds
 
 PERSON_FAR = 2.5     # 이보다 먼 사람은 무시 [m]
 # 차선 색: 빨간 테이프 (coordinate.py의 노란색 조건 대신 씀). OpenCV HSV, 빨간색은 색상 0 근처와 179 근처 두 곳
@@ -179,7 +180,7 @@ class Robot:
             return ""
 
     def wheels(self, speeds):
-        values = wheel_pwm(speeds)                        # cutin.py와 같은 계산 (속도 조절은 manual/cutin/config.py)
+        values = wheel_pwm(speeds)                        # wheels.py와 같은 계산 (속도 조절은 manual/cutin/config.py)
         self.pwm = max(map(abs, values))                  # 화면 표시용
         for m, v in enumerate(values):
             self.bot.Ctrl_Muto(m, v)

@@ -27,7 +27,7 @@ from manual.cutin.ultrasonic import Ultrasonic
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
-CALIB = {"front": ROOT / "manual" / "mode1_team" / "calib_pan90_tilt10.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
+CALIB = {"front": ROOT / "coordinate" / "calib_pan90_tilt10.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
 PERSON_SCORE = 0.5   # 이보다 확신이 낮은 사람은 무시
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]

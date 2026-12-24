@@ -44,7 +44,7 @@ RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 �
 WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 봄. 바닥이 흰색이 아니면 False
 WHITE_S, WHITE_V = 100, 80   # 흰 바닥으로 보는 범위: 색 진하기 100 이하, 밝기 80 이상 (0~255). 그래도 못 찾으면 WHITE_S를 올리고 WHITE_V를 낮춤
 PAN, TILT = 90, 10   # 카메라 받침 각도 (고정). 아래 보정 파일은 이 각도에서만 맞음
-CALIB = Path(__file__).resolve().parent.parent / "manual" / "mode1_team" / "calib_pan90_tilt10.npz"      # 화면 위치 → 바닥 위치
+CALIB = Path(__file__).resolve().parent.parent / "coordinate" / "calib_pan90_tilt10.npz"      # 화면 위치 → 바닥 위치
 
 
 def red_mask(bgr):

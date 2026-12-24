@@ -34,10 +34,11 @@ from pathlib import Path
 if __name__ == "__main__":
     print("[test_real_robot] Starting; loading project modules...", flush=True)
 
-# test_code is a sibling of avoidance_side in the Git repository.
+# test_code is a sibling of auto/ (which holds avoidance_side) in the Git repository.
 HERE = Path(__file__).resolve().parent
-ALGORITHM_DIR = HERE if (HERE / "config.py").is_file() else HERE.parent / "avoidance_side"
-sys.path.insert(0, str(ALGORITHM_DIR.parent))
+ALGORITHM_DIR = HERE if (HERE / "config.py").is_file() else HERE.parent / "auto" / "avoidance_side"
+REPO_ROOT = HERE.parent
+sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(ALGORITHM_DIR))
 
 import config as cfg
@@ -580,9 +581,7 @@ def camera_view(args):
 
 
 # Resolve from the repository, independent of the TigerVNC terminal cwd.
-# The screenshot shows a manual/mode1_team (font may read as model_team)
-# folder. Support both spellings, and the previous coordinate/ location.
-REPO_ROOT = ALGORITHM_DIR.parent
+# Both calibration files live in coordinate/.
 
 
 def resolve_test_calibration(which, override=None):
@@ -594,11 +593,9 @@ def resolve_test_calibration(which, override=None):
         path = Path(override).expanduser()
         candidates = [path] if path.is_absolute() else [REPO_ROOT / path, Path.cwd() / path]
         if not path.is_absolute() and len(path.parts) == 1:
-            candidates.extend([REPO_ROOT / "manual" / "mode1_team" / path,
-                               REPO_ROOT / "manual" / "model_team" / path,
-                               REPO_ROOT / "coordinate" / path, ALGORITHM_DIR / path])
+            candidates.extend([REPO_ROOT / "coordinate" / path, ALGORITHM_DIR / path])
             if which == "rear":
-                candidates.append(REPO_ROOT / "avoidance_rear" / path)
+                candidates.append(REPO_ROOT / "auto" / "avoidance_rear" / path)
     else:
         name = Path(filename)
         if name.is_absolute():
@@ -607,13 +604,11 @@ def resolve_test_calibration(which, override=None):
             candidates = [REPO_ROOT / name]
         else:
             candidates = [
-                REPO_ROOT / "manual" / "mode1_team" / name,
-                REPO_ROOT / "manual" / "model_team" / name,
                 REPO_ROOT / "coordinate" / name,
                 ALGORITHM_DIR / name,
             ]
             if which == "rear":
-                candidates.append(REPO_ROOT / "avoidance_rear" / name)
+                candidates.append(REPO_ROOT / "auto" / "avoidance_rear" / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -1250,7 +1245,7 @@ def mq_replay(args):
 
 
 # ---------- 옵션 없이 실행: 카메라로 보고 스스로 끼어들기 (cutin.py) ----------
-REAR_CALIB = ALGORITHM_DIR.parent / "coordinate" / "calib_rear.npz"      # 후면 카메라 보정 파일 (1280x720)
+REAR_CALIB = REPO_ROOT / "coordinate" / "calib_rear.npz"      # 후면 카메라 보정 파일 (1280x720)
 REAR_EVERY = 3       # 전방 화면 이만큼마다 후면을 한 번 봄 (사람 찾기를 앞뒤가 번갈아 씀)
 
 
@@ -1405,7 +1400,7 @@ def main():
     p.add_argument('--rear-calib',help='Rear calibration override; default calib_rear.npz')
     p.add_argument('--width',type=int,default=cfg.COORDINATE_IMAGE_SIZE[0])
     p.add_argument('--height',type=int,default=cfg.COORDINATE_IMAGE_SIZE[1])
-    p.add_argument('--coordinate-calib',help='Front calibration path override; searches manual/mode1_team first')
+    p.add_argument('--coordinate-calib',help='Front calibration path override; searches coordinate/ first')
     p.add_argument('--lane-only',action='store_true',help='Preview red tape lane without YOLO')
     p.add_argument('--front-only',action='store_true',help='Front calibration/preview only; skip rear file and camera')
     p.add_argument('--manual-world-x',action='store_true',help='Supervised camera-drive: independently measure chassis X before each pulse')

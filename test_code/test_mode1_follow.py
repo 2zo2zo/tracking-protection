@@ -1,7 +1,10 @@
 import math
+import sys
 import unittest
+from pathlib import Path
 
-from avoidance_rear.mode1_follow import Config, Mode1Controller
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위 (F5로 실행해도 auto를 찾게)
+from auto.avoidance_rear.mode1_follow import Config, Mode1Controller
 
 
 def frame(t=0., x=.5, y=0., **changes):
@@ -96,3 +99,7 @@ class Mode1Tests(unittest.TestCase):
             y_robot += r.vy * .05
         self.assertAlmostEqual(x, .5, places=3)
         self.assertAlmostEqual(y_robot, .1, places=3)
+
+
+if __name__ == "__main__":
+    unittest.main()

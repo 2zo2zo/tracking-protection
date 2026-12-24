@@ -1,6 +1,6 @@
 # 모드 1 추종 제어기 연동
 
-프로젝트 루트에서 `python3 -B -m unittest discover -s tests -v`로 모의 입력을 검증한다.
+프로젝트 루트에서 `python3 -B -m unittest discover -s test_code -p "test_mode1*.py" -v`로 모의 입력을 검증한다.
 통합 테스트에는 NumPy와 OpenCV가 필요하다. 합성 영상과 가상 보정 행렬을 사용한다.
 실차 설정과 끼어들기 모듈의 신호 규약은 팀 검증 전이다.
 

@@ -2,6 +2,7 @@
 
 실행: python -m detector
 """
+import os
 import signal
 import sys
 import time
@@ -14,7 +15,7 @@ import messages
 from bus import Publisher, Subscriber
 from config import load_config
 from detector import yolo
-from detector.ground import Ground
+from detector.ground import make_ground
 
 
 def to_message(camera, found, ground, t):
@@ -27,12 +28,18 @@ def to_message(camera, found, ground, t):
 
 
 def run(cfg, going=lambda: True):
+    virtual = bool(os.environ.get("VIRTUAL_CAMERA"))      # 시뮬레이터의 실행 파일로 켜면 있다 (sim/board.py)
+    size = cfg["CAMERA"]["WIDTH"], cfg["CAMERA"]["HEIGHT"]
+    grounds = {(c, *size): make_ground(cfg, c, *size, virtual) for c in ("front", "rear")}      # 보정 파일이 없으면 여기서 알린다
+    calib = cfg["DETECTOR"]["FRONT_CALIB"]
+    print("[detector] 전방 바닥 위치: " + ("가상 카메라 값 (config.yaml)" if virtual else f"실물 보정값 ({calib})" if calib
+                                    else "config.yaml의 카메라 값 (보정 파일을 쓰지 않음)"), flush=True)
     net, on_pc = yolo.load(cfg["DETECTOR"])
     pub, sub = Publisher(cfg, "detector"), Subscriber(cfg, ("frame_front", "frame_rear"))
     # PC는 칩보다 빠르거나 늦지 않게, 정해 둔 Pi의 처리량과 지연에 맞춘다
     period = 1 / cfg["PI"]["DETECTOR_FPS"] if on_pc else 0.0
     delay = cfg["PI"]["DETECT_LATENCY"] if on_pc else 0.0
-    frames, grounds, waiting = {}, {}, deque()
+    frames, waiting = {}, deque()
     camera, due, warned = "rear", time.monotonic(), time.monotonic()
     print("[detector] 영상을 기다립니다", flush=True)
     try:
@@ -58,7 +65,9 @@ def run(cfg, going=lambda: True):
             if image is None:
                 continue
             h, w = image.shape[:2]
-            ground = grounds.setdefault((camera, w, h), Ground(cfg, camera, w, h))
+            if (camera, w, h) not in grounds:
+                grounds[camera, w, h] = make_ground(cfg, camera, w, h, virtual)
+            ground = grounds[camera, w, h]
             waiting.append(to_message(camera, net(image), ground, t))
     finally:
         pub.close()

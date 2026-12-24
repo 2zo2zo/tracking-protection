@@ -10,6 +10,7 @@ import messages
 from bus import Publisher, Subscriber
 from sim.board import Board
 from sim.crowd import Crowd
+from sim.traffic import Traffic, kmh
 from sim.world import World
 
 PROGRAMS = ("detector", "line_follow", "sensors", "motor")
@@ -28,6 +29,7 @@ class Sim:
         self.risk_level = 0
         self.world = World(cfg)
         self.crowd = Crowd(self.world)
+        self.traffic = Traffic(self.world)
         self.pubs = {}
         try:
             for p in (*PROGRAMS, *(["vehicle_risk"] if self.risk_test else [])):
@@ -41,10 +43,14 @@ class Sim:
         self.boxes = {}     # 카메라: (받은 시각, 실제 detector가 보낸 objects). 화면 표시용
         self.sub = Subscriber(cfg, ("cmd", "state", *(["detections"] if "detector" in real else []),
                                     *(["vehicle_risk"] if "vehicle_risk" in real else []),
-                                    *(["workers", "follow_goal"] if "follower" in real else [])))
+                                    *(["follow_goal"] if "follower" in real else []),
+                                    *(["workers"] if {"follower", "worker_tracker"} & set(real) else [])))
+        self.tracking = "worker_tracker" in real    # 추적 결과를 화면에 띄운다
+        self.poses = deque(maxlen=cfg["SIM"]["LOOP_HZ"])    # (시각, x, y, yaw). 메시지 시각의 로봇 위치를 찾는 데 쓴다
         self.auto = "behavior_manager" in real      # 로봇이 스스로 움직인다
         self.plans = "follower" in real             # 2모드의 follow_goal이 나온다
-        self.shown = {}     # 화면 표시용. "state", "follow_goal": (받은 시각, 메시지), "goal"과 "target": (받은 시각, 트랙 좌표)
+        self.shown = {}     # 화면 표시용. "state", "follow_goal": (받은 시각, 메시지), "goal"과 "target": (받은 시각, 트랙 좌표),
+                            # "tracks": (받은 시각, 추적 목록 [(worker, 트랙 좌표)])
         self.risk = None    # 실제 vehicle_risk가 보낸 마지막 (받은 시각, 메시지). 화면 표시용
         self.cmd = (0.0, 0.0, 0.0)
         self.cmd_time = -math.inf
@@ -92,10 +98,16 @@ class Sim:
         """화면에 보일 상태, 따라가는 작업자, 목표 위치. 좌표는 받은 순간의 로봇 위치로 바꿔 둔다."""
         now = time.monotonic()
         if channel == "workers":
+            if messages.validate("workers", msg):       # 형식이 틀리면 "추적 끊김"으로 보이게 둔다
+                return
+            pose = self._pose_at(msg["t"])
+            lens = self.cfg["FRONT_CAM_X"]      # workers의 x는 로봇 중심이 아니라 전방 카메라 렌즈 아래에서 잰다
+            tracks = [(w, self.world.to_track(w["x"] + lens, w["y"], pose)) for w in msg["workers"]]
+            self.shown["tracks"] = now, tracks
             target = self.latest("follow_goal", {}).get("target_id")
-            for w in msg.get("workers") or []:
+            for w, spot in tracks:
                 if target is not None and w["id"] == target:
-                    self.shown["target"] = now, self.world.to_track(w["x"], w["y"])
+                    self.shown["target"] = now, spot
             return
         self.shown[channel] = now, msg
         if channel == "follow_goal":
@@ -104,6 +116,10 @@ class Sim:
                 self.shown.pop("target", None)
             else:
                 self.shown["goal"] = now, self.world.to_track(*msg["goal"])
+
+    def _pose_at(self, t):
+        """시각 t에 가장 가까운 때의 로봇 (x, y, yaw). 기록이 없으면 지금 위치."""
+        return min(self.poses, key=lambda p: abs(p[0] - t))[1:] if self.poses else None
 
     def latest(self, name, default=None):
         """shown의 값. 끊겼으면 default."""
@@ -121,8 +137,21 @@ class Sim:
                          else f"대상 {goal['target_id']}번 {goal.get('reason')}")
         return "  ".join(parts)
 
-    def risk_text(self):
-        """화면에 쓸 차량 경고 단계와 남은 시간."""
+    def block_target(self):
+        """behavior_manager가 고른 막을 작업자의 번호(state.target_id). 없거나 끊겼으면 None."""
+        return self.latest("state", {}).get("target_id")
+
+    def track_text(self):
+        """화면에 쓸 추적 요약."""
+        tracks, target = self.latest("tracks"), self.block_target()
+        if tracks is None:
+            return "추적 끊김"
+        lost = sum(not w["visible"] for w, _ in tracks)
+        return (f"추적 {len(tracks)}명" + (f" (예측 {lost}명)" if lost else "")
+                + ("" if target is None else f"  대상 {target}번"))
+
+    def risk_text(self, gap="  "):
+        """화면에 쓸 차량 경고 단계, 남은 시간, 접근 속도(실제 도로로 환산). gap은 참값 앞에 넣을 글자."""
         if self.risk_test:
             return f"차량 경고 시험 {self.risk_level}단계"
         if self.risk is None:
@@ -130,9 +159,11 @@ class Sim:
         t, msg = self.risk
         if time.monotonic() - t > self.cfg["MSG_MAX_AGE"]:
             return "차량 경고 끊김"
-        ttc, true = msg.get("ttc"), self.world.vehicle_ttc()
+        ttc, distance, true = msg.get("ttc"), msg.get("distance"), self.world.vehicle_ttc()
+        speed = distance / ttc if ttc and distance else None      # 바로 옆이면 둘 다 0이라 뺀다
         return (f"차량 경고 {msg.get('level')}단계" + (f"  TTC {ttc:.1f}초" if ttc is not None else "")
-                + (f"  (실제 {true:.1f}초)" if true is not None else ""))
+                + ("  " + kmh(self.cfg, speed) if speed else "")
+                + (f"{gap}(실제 {true:.1f}초)" if true is not None else ""))
 
     def _due(self, name):
         """이번 주기에 보낼 개수."""
@@ -147,9 +178,13 @@ class Sim:
         if not self.cmd_alive:
             self.cmd = (0.0, 0.0, 0.0)
         self.world.move_robot(*(self.board.velocity() if self.parts_drive else self.cmd), dt)
+        while self.board and self.board.servos:
+            self.world.set_servo(*self.board.servos.popleft())
+        self.world.move_camera(dt)
         self.crowd.step(dt)
-        self.world.move_vehicle(dt)
+        self.traffic.step(dt)
         t, w = time.time(), self.world
+        self.poses.append((t, w.x, w.y, w.yaw))
         if self.board:
             us = w.ultrasonic(t)
             self.board.steps += 1

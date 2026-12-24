@@ -33,6 +33,7 @@ def view():
     cfg["PORTS"] = {k: v + 7000 for k, v in cfg["PORTS"].items()}
     cfg["SIM"]["PARTS"].update(PORT=12560, BUZZER_SOUND=False)
     cfg["SIM"]["CROWD"]["MOVE"] = False
+    cfg["DETECTOR"]["FRONT_CALIB"] = None       # 가상 카메라
     sim.board.connect_to(cfg)
     vars(sim.board._local).clear()
     s = Sim(cfg, ("camera", "detector"))
@@ -154,6 +155,11 @@ def test_photos_to_detections(view):
     cfg, going = view.cfg, threading.Event()
     going.set()
     errors = []
+    w = view.sim.world
+    w.x = 0.75      # 앞뒤 카메라에 두 명씩 보이게 세운다
+    spots = [(1.45, -0.15), (1.55, -0.32), (0.10, -0.15), (0.05, -0.38)] + [(0.75, -0.50)] * 3
+    for o, (x, y) in zip(w.workers, spots):
+        o.x, o.y = x, y
 
     def start(run):
         def body():
@@ -190,12 +196,13 @@ def test_photos_to_detections(view):
         assert 40 <= sum(c == "frame_" + camera for c, _ in sizes) <= 66        # 30 Hz x 2초
         assert 22 <= sum(m["camera"] == camera for _, m in got) <= 33           # 15 Hz x 2초
     assert 0.09 < np.median([d for d, _ in got]) < 0.16
-    w, near = view.sim.world, []
+    near = {"front": [], "rear": []}
     people = [w.to_robot(o.x, o.y) for o in w.workers]
     for _, m in got:
         assert messages.validate("detections", m) == []
-        near += [min(math.dist(o["ground"], p) for p in people) for o in m["objects"] if o["cls"] == "person"]
-    assert len(near) >= 2 * len(got) / 2 and np.median(near) < 0.06
+        near[m["camera"]] += [min(math.dist(o["ground"], p) for p in people) for o in m["objects"] if o["cls"] == "person"]
+    for camera, d in near.items():
+        assert len(d) >= sum(m["camera"] == camera for _, m in got) and np.median(d) < 0.06, camera
 
 
 def test_empty_picture_finds_nothing():

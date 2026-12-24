@@ -8,6 +8,7 @@ import math
 import os
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,7 @@ LF, LB, RF, RB = range(4)       # 모터 번호: 왼쪽 앞, 왼쪽 뒤, 오른�
 def parts_env(env=None):
     """이 환경 변수로 실행한 파이썬은 실물 라이브러리 대신 가상 부품을 쓴다."""
     env = dict(os.environ if env is None else env)
+    env["VIRTUAL_CAMERA"] = "1"     # detector가 실물 카메라의 보정값을 쓰지 않게
     env["PYTHONPATH"] = os.pathsep.join([str(PARTS), str(ROOT), *filter(None, [env.get("PYTHONPATH")])])
     return env
 
@@ -38,6 +40,7 @@ class Board:
         self.pwm = [0, 0, 0, 0]                                 # -255~255
         self.leds = [(0, 0, 0)] * cfg["BOARD"]["LED_COUNT"]
         self.beep = self.front_on = False
+        self.servos = deque()   # 아직 반영하지 않은 (서보 번호, 각도)
         self.steps = 0          # 시뮬레이터가 지금까지 돈 주기 수
         self.ranges = {"front": None, "right": None}            # m. 시뮬레이터가 매 주기 채운다
         self.frames = {}        # 카메라: (번호, 높이, 폭, BGR 바이트). 3D 화면이 채운다
@@ -97,6 +100,8 @@ class Board:
                 self.leds[a["n"] - 1] = rgb
         elif op == "beep":
             self.beep = bool(a["on"])
+        elif op == "servo":
+            self.servos.append((int(a["id"]), max(0, min(180, int(a["angle"])))))
         elif op == "front_us":
             self.front_on = bool(a["on"])
         elif op == "read":

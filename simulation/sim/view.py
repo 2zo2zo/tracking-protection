@@ -4,7 +4,8 @@ import math
 import pygame
 
 from sim.sound import Buzzer
-from sim.world import line_strips
+from sim.traffic import kmh
+from sim.world import Vehicle, line_strips
 
 PANEL_H = 120
 WHITE, BLACK, GRAY = (250, 250, 250), (30, 30, 30), (130, 130, 130)
@@ -39,8 +40,11 @@ class View:
         for o in w.workers:
             if math.hypot(o.x - x, o.y - y) <= self.cfg["SIM"]["WORKER_RADIUS"] * 1.3:
                 return o
-        x1, x2, y1, y2 = w.vehicle.box
-        return w.vehicle if w.vehicle.on and x1 <= x <= x2 and y1 <= y <= y2 else None
+        for v in w.vehicles:
+            x1, x2, y1, y2 = v.box
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return v
+        return None
 
     def handle_events(self):
         """창을 닫거나 Esc를 누르면 False."""
@@ -54,7 +58,17 @@ class View:
             if e.type == pygame.KEYDOWN and e.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
                 self.sim.crowd.remove()
             if e.type == pygame.KEYDOWN and e.key == pygame.K_v:
-                self.sim.world.drive_vehicle()
+                self.sim.traffic.add()
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_n:
+                self.sim.traffic.toggle_auto()
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_b:
+                self.sim.traffic.toggle_moving()
+            if e.type == pygame.KEYDOWN and e.key in (pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET):
+                self.sim.traffic.change_speed(1 if e.key == pygame.K_RIGHTBRACKET else -1)
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_m:
+                self.sim.traffic.random_speed()
+            if e.type == pygame.MOUSEWHEEL and e.y and self.drag and isinstance(self.drag[0], Vehicle):
+                self.sim.traffic.change_car(self.drag[0], 1 if e.y > 0 else -1)
             if e.type == pygame.KEYDOWN and e.key == pygame.K_SPACE:
                 self.sim.crowd.moving = not self.sim.crowd.moving
             if e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
@@ -95,12 +109,13 @@ class View:
 
         # 카메라 화각
         self.overlay.fill((0, 0, 0, 0))
-        for cam_x, sign, half in w.cameras.values():
+        for name, (_, _, half) in w.cameras.items():
+            cam_x, cam_y, _, heading, _ = w.camera_pose(name)
             reach = c["TRACK_LENGTH"]
-            pts = [w.to_track(cam_x, 0)]
+            pts = [w.to_track(cam_x, cam_y)]
             for i in range(-6, 7):
-                a = half * i / 6
-                pts.append(w.to_track(cam_x + sign * reach * math.cos(a), reach * math.sin(a)))
+                a = heading + half * i / 6
+                pts.append(w.to_track(cam_x + reach * math.cos(a), cam_y + reach * math.sin(a)))
             pygame.draw.polygon(self.overlay, CONE_COLOR, [self.px(*p) for p in pts])
         scr.blit(self.overlay, (0, 0))
 
@@ -114,10 +129,11 @@ class View:
             pygame.draw.line(scr, BLACK, self.px(o.x, o.y),
                              self.px(o.x + reach * math.cos(o.heading), o.y + reach * math.sin(o.heading)), 2)
 
-        if w.vehicle.on:        # 차량 (밝은 쪽 = 앞 유리)
-            x1, x2, y1, y2 = w.vehicle.box
+        for v in w.vehicles:        # 차량 (밝은 쪽 = 앞 유리)
+            x1, x2, y1, y2 = v.box
             pygame.draw.rect(scr, (70, 90, 140), self._rect(x1, y1, x2, y2), border_radius=12)
             pygame.draw.rect(scr, (170, 200, 230), self._rect(x2 - (x2 - x1) * .4, y1 + .03, x2 - (x2 - x1) * .25, y2 - .03))
+            self._text("차속 " + kmh(c, v.speed) if v.held else kmh(c, v.now), *self.px(x1 + .03, v.y + .02), WHITE)
 
         # 로봇 (노란 삼각형 = 앞)
         hl, hw = c["ROBOT_LENGTH"] / 2, c["ROBOT_WIDTH"] / 2
@@ -150,9 +166,10 @@ class View:
                    f"초음파 앞 {num(us['front'])}  우측 {num(us['right'])}", 12, top + 60)
         if sim.board:
             self._text(f"부저 {'켜짐' if sim.board.beep else '꺼짐'}"
-                       + (" (0~3 키)" if sim.risk_test else ""), 520, top + 8)
-            self._text(sim.risk_text(), 520, top + 34)
-        self._text(f"스페이스: 작업자 움직임 {'끄기' if sim.crowd.moving else '켜기'} / +/-: 인원 / V: 차량 / 마우스로 끌기 / Esc 종료 / 테두리: 초록 보임, 주황 가려짐, 회색 화각 밖", 12, top + 88, GRAY)
+                       + (" (0~3 키)" if sim.risk_test else ""), 480, top + 8)
+            self._text(sim.risk_text(), 480, top + 34)
+        speed = "무작위" if sim.traffic.speed is None else kmh(self.cfg, sim.traffic.speed)
+        self._text(f"스페이스: 작업자 움직임 {'끄기' if sim.crowd.moving else '켜기'} / +/-: 인원 / V/N/B: 차량 추가/연속/멈춤 / [ ]: 차속, M: 무작위 (지금 {speed})", 12, top + 88, GRAY)
 
     def close(self):
         self.buzzer.close()

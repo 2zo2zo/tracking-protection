@@ -5,7 +5,9 @@ import random
 import pytest
 
 import messages
-from fake import car_detection, events, line, vehicle_config
+from detector.ground import Ground
+from fake import (IMAGE_H, IMAGE_W, VEHICLE_LENGTH, VEHICLE_WIDTH, car_detection, events, line,
+                  vehicle_config)
 from vehicle_risk.core import VehicleRiskCore
 
 ROBOT = (1.6, -0.123)
@@ -15,7 +17,7 @@ LANE1 = 0.29                            # 1차로 가운데
 
 @pytest.fixture(scope="module")
 def cfg():
-    return vehicle_config()
+    return vehicle_config(CAR_LENGTH=VEHICLE_LENGTH, CAR_WIDTH=VEHICLE_WIDTH)      # car_detection의 차 크기
 
 
 def run(cfg, vehicles, duration, **options):
@@ -187,14 +189,19 @@ def test_no_output_when_input_stops(cfg):
 
 # ---------- 화면에 잘린 박스 ----------
 def drive(cfg, speed, distance=1.4, noise=0.0, seed=0, extra=lambda obj: [], stop=None, duration=None,
-          core=None):
-    """실물처럼 박스에서 위치를 구한 탐지로 본 접근. [(실제 거리, vehicle_risk)]. stop = 멈추는 거리."""
+          core=None, fps=15, miss=0.0):
+    """실물처럼 박스에서 위치를 구한 탐지로 본 접근. [(실제 거리, vehicle_risk)].
+
+    stop = 멈추는 거리, fps = 초당 탐지 횟수, miss = 탐지 누락 확률.
+    """
     core, rng, out = core or VehicleRiskCore(cfg), random.Random(seed), []
-    for i in range(round((duration or (distance + 0.8) / speed) * 15)):
-        t = i / 15
+    for i in range(round((duration or (distance + 0.8) / speed) * fps)):
+        t = i / fps
         gap = distance - speed * t if stop is None else max(stop, distance - speed * t)
         obj = car_detection((-gap - core.half_length, LANE1 - ROBOT[1]), cfg)
         core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=t), t)
+        if miss and rng.random() < miss:
+            obj = None
         if obj:
             obj["ground"] = [v + rng.gauss(0, noise) for v in obj["ground"]]
         core.on_detections(messages.make_detections("rear", [obj, *extra(obj)] if obj else [], t=t), t)
@@ -257,3 +264,127 @@ def test_car_stopping_near_robot_is_cleared(cfg):
     stopped = (1.4 - 0.35) / 0.3
     limit = stopped + cfg["VEHICLE_RISK"]["PREDICT_MAX"] + cfg["VEHICLE_RISK"]["HOLD"] + 0.2
     assert all(m["level"] == 0 for i, (_, m) in enumerate(out) if i / 15 > limit)
+
+
+# ---------- 느린 탐지 ----------
+@pytest.mark.parametrize("fps", [5, 7.5, 10, 30])
+@pytest.mark.parametrize("speed", [0.3, 0.5])
+def test_danger_is_reached_at_any_detection_rate(cfg, fps, speed):
+    """탐지가 느려 AVG_FRAMES를 다 못 모아도, 빨라서 MIN_TIME 전에 다 모아도 3단계가 제때 켜진다."""
+    first = first_ttc(drive(cfg, speed, distance=1.2, fps=fps), speed)
+    assert first.get(3, 0) == pytest.approx(1.0, abs=0.35)
+
+
+def test_danger_is_reached_with_slow_and_missed_detections(cfg):
+    """초당 5번에 20%를 놓치면 차가 보이는 동안 네 번을 못 볼 때도 있어, 열에 아홉 번 이상인지 본다."""
+    outs = [drive(cfg, 0.3, distance=1.2, noise=0.015, seed=seed, fps=5, miss=0.2) for seed in range(50)]
+    assert sum(first_ttc(out, 0.3).get(3, 0) > 0.5 for out in outs) >= 45
+
+
+@pytest.mark.parametrize("fps, frames", [(5, 4), (7.5, 6), (15, 10), (30, 10)])
+def test_frames_needed_for_speed(cfg, fps, frames):
+    """AVG_FRAMES가 모이거나, MIN_FRAMES 이상이 MIN_TIME 넘게 모이면 속도를 구한다."""
+    core = VehicleRiskCore(cfg)
+    core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=0.0), 0.0)
+    speeds = []
+    for i in range(12):
+        t = i / fps
+        vehicle = messages.make_object("car", 0.8, [300, 100, 500, 300], [-1.2 + 0.3 * t, 0.413])
+        core.on_detections(messages.make_detections("rear", [vehicle], t=t), t)
+        speeds.append(core._speed(core.tracks[0]))
+    assert speeds[:frames - 1] == [0.0] * (frames - 1)
+    assert speeds[frames - 1:] == pytest.approx([0.3] * (13 - frames))
+
+
+@pytest.mark.parametrize("fps", [5, 7.5, 15])
+def test_standing_car_with_noise_is_ignored(cfg, fps):
+    """막 나타난 서 있는 차의 위치가 떨려도 경고하지 않는다."""
+    for seed in range(30):
+        out = drive(cfg, 0.3, distance=0.8, stop=0.8, noise=0.015, seed=seed, fps=fps, duration=4)
+        assert all(m["level"] == 0 for _, m in out), seed
+
+
+# ---------- 이어서 오는 차량 ----------
+def follow(cfg, speeds, gap, merge=lambda t: True, stop=None, duration=None, noise=0.01, seed=0):
+    """앞차와 gap만큼 뒤의 차가 함께 온다. [(시각, 뒤차까지 거리, 단계)]. stop = 뒤차가 멈추는 거리.
+
+    merge(t)가 참이면 실제 YOLO처럼 두 차를 한 박스로 묶고, 아니면 뒤차는 앞차에 가려지지 않은 띠만 보인다.
+    """
+    core, rng, out = VehicleRiskCore(cfg), random.Random(seed), []
+    ground = Ground(cfg, "rear", IMAGE_W, IMAGE_H)
+    focal = IMAGE_W / 2 / math.tan(math.radians(cfg["REAR_FOV_DEG"] / 2))
+    y, second = LANE1 - ROBOT[1], 1.2 + VEHICLE_LENGTH + gap
+    for i in range(round((duration or second / speeds[1]) * 15)):
+        t = i / 15
+        d1, d2 = 1.2 - speeds[0] * t, max(stop or -9, second - speeds[1] * t)
+        front = car_detection((-d1 - core.half_length, y), cfg) if d1 > -0.7 else None
+        back = car_detection((-d2 - core.half_length, y), cfg)
+        boxes = [front["bbox"]] if front else []
+        if back:
+            x1, y1, x2, y2 = back["bbox"]
+            if d1 + VEHICLE_LENGTH > 0:         # 앞차 뒤쪽 모서리부터 오른쪽은 가려진다
+                x2 = min(x2, IMAGE_W / 2 + focal * (y - VEHICLE_WIDTH / 2) / (d1 + VEHICLE_LENGTH))
+            if front and merge(t):
+                boxes = [[min(a, b) for a, b in zip((x1, y1), front["bbox"])] + front["bbox"][2:]]
+            elif x2 - x1 >= 12:
+                boxes.append([x1, y1, x2, y2])
+        objects = [messages.make_object("car", 0.8, b, [v + rng.gauss(0, noise) for v in
+                   ground.locate((b[0] + b[2]) / 2, b[3])]) for b in boxes]
+        core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=t), t)
+        core.on_detections(messages.make_detections("rear", objects, t=t), t)
+        out.append((t, d2, core.update(t)["level"]))
+    return out
+
+
+@pytest.mark.parametrize("merge", [lambda t: True, lambda t: False, lambda t: int(t * 15) % 5 < 3],
+                         ids=["merged", "separate", "flicker"])
+@pytest.mark.parametrize("speeds, gap", [((0.3, 0.3), 0.1), ((0.5, 0.5), 0.1), ((0.3, 0.35), 0.1), ((0.5, 0.5), 0.3)])
+def test_following_car_is_warned(cfg, speeds, gap, merge):
+    """YOLO가 두 차를 한 박스로 묶어도, 따로 봐도, 둘을 오가도 0.5초 전부터 닿을 때까지 3단계다."""
+    for seed in range(8):
+        out = follow(cfg, speeds, gap, merge, seed=seed)
+        assert all(level == 3 for _, distance, level in out if 0 < distance / speeds[1] < 0.5), seed
+
+
+def test_warning_drops_between_cars(cfg):
+    """앞차가 지나간 뒤 뒤차가 아직 멀면 3단계를 유지하지 않는다."""
+    for seed in range(8):
+        out = follow(cfg, (0.3, 0.3), 0.6, seed=seed)
+        passed = (1.2 + VehicleRiskCore(cfg).half_length) / 0.3 + cfg["VEHICLE_RISK"]["HOLD"] + 0.2
+        assert all(level < 3 for t, d, level in out if t > passed and d / 0.3 > 1.6), seed
+
+
+def test_following_car_that_stops_is_cleared(cfg):
+    """뒤차가 멈추면 꼬리로 멈춘 것을 알 수 있으므로, 앞차가 지나간 뒤 경고가 꺼진다."""
+    for seed in range(8):
+        out = follow(cfg, (0.3, 0.3), 0.1, stop=0.6, duration=12, seed=seed)
+        assert all(level == 0 for t, _, level in out if t > 9.5), seed
+
+
+def test_partly_boxed_following_car_is_not_used(cfg):
+    """박스가 뒤차를 일부만 담으면 꼬리가 앞차와 겹치는 곳을 가리킨다. 그 위치로 새 차를 만들지 않는다."""
+    core = VehicleRiskCore(cfg)
+    core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=0.0), 0.0)
+    for i in range(20):
+        t = i / 15
+        obj = car_detection((-1.0 + 0.2 * t, LANE1 - ROBOT[1]), cfg)
+        obj["bbox"][0] -= 15        # 왼쪽으로 조금 넓은 박스
+        core.on_detections(messages.make_detections("rear", [obj], t=t), t)
+    assert [track.by_tail for track in core.tracks] == [False]
+
+
+def test_tail_gives_front_of_car(cfg):
+    """박스 왼쪽 끝과 차 길이로 구한 앞면 위치. 앞면이 화면을 벗어나도, 로봇이 틀어져 있어도 맞는다."""
+    core = VehicleRiskCore(cfg)
+    for offset in (0.04, 0.1):
+        core.on_line_state(messages.make_line_state(True, "front", offset, 0.0, t=0.0), 0.0)
+        for x in (-1.2, -0.6, -0.3):
+            obj = car_detection((x, core._line_y_at(x) + core.lane_width / 2), cfg)
+            assert core._x_from_tail(obj) == pytest.approx(x, abs=0.05)
+    yaw = 0.05
+    core.on_line_state(messages.make_line_state(True, "front", 0.04, yaw, t=1.0), 1.0)
+    tail = -1.6             # 기울어진 1차로의 차 옆면 위에 있는 꼬리
+    side = core._line_y_at(tail) + (core.lane_width - VEHICLE_WIDTH) / 2
+    u = IMAGE_W / 2 * (1 + side / (core.cam_x - tail) / core.cam_tan)
+    box = messages.make_object("car", 0.8, [u, 90, 640, 200], [-0.8, 0.4])
+    assert core._x_from_tail(box) == pytest.approx(tail + VEHICLE_LENGTH, abs=0.03)

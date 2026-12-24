@@ -24,7 +24,8 @@ class Raspbot:
         ask("motor", id=int(motor_id), speed=int(motor_speed))
 
     def Ctrl_Servo(self, servo_id, angle):
-        """카메라 받침 서보. 시뮬레이터의 카메라는 고정이라 아무 일도 하지 않는다."""
+        """전방 카메라 받침 서보. 1 = 좌우, 2 = 위아래. angle 0~180, 90이 처음 각도."""
+        ask("servo", id=int(servo_id), angle=int(angle))
 
     # LED 바
     def Ctrl_WQ2812_ALL(self, state, color):

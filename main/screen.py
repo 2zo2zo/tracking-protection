@@ -301,7 +301,7 @@ class Screen:
                 now = time.monotonic()
                 if now >= next_send:
                     next_send, self.side_d = now + 1 / SEND_HZ, self.read_side()
-                    send(self.mq, ULTRASONICS, side_d=self.side_d)
+                    send(self.mq, ULTRASONICS, side_f=None, side_d=self.side_d)
                     send(self.mq, MODE, mode=self.mode)
                 if not window:
                     time.sleep(0.02)

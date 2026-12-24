@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최�
 from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
                                  SIDE_BODY, WARN_DIST)
 from manual.cutin.cutin import CutIn
+from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import wheel_pwm, wheel_speeds
 
 PERSON_FAR = 2.5     # 이보다 먼 사람은 무시 [m]
@@ -67,8 +68,8 @@ def aim(bot):
 
 
 class Robot:
-    """실제 로봇: 카메라 + coordinate.py + 모터 (초음파와 LED는 cutin이 직접 씀)."""
-    side = None
+    """실제 로봇: 카메라 + coordinate.py + 모터 + 초음파 (LED는 cutin이 씀)."""
+    led = None                                            # 로봇의 LED
     pwm = 0
 
     def __init__(self, source, tracing):
@@ -103,7 +104,12 @@ class Robot:
         if self.cam.cap is not None:
             self.cam.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 밀린 옛날 프레임을 쓰지 않게
         self.bot = Raspbot()
+        self.sonar = Ultrasonic()
         aim(self.bot)
+
+    def side(self):
+        """오른쪽 초음파 거리 [m]."""
+        return self.sonar.read()
 
     def read(self):
         """(시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). 영상이 끊기면 None."""
@@ -188,6 +194,7 @@ class Robot:
     def close(self):
         self.wheels([0] * 4)
         self.cam.release()
+        self.sonar.close()
         if self.yolo is not None:
             self.yolo.close()
 
@@ -196,6 +203,7 @@ class Sim:
     """PC 가상 로봇: 작업자 2명. 2번은 더 가깝지만 안전, 1번이 차선으로 다가왔다가(2초~) 다시 멀어짐(13초~)."""
     DT = 1 / 15
     lane_y = 0.29                                         # 왼쪽 테이프 y
+    led = staticmethod(lambda on: None)
     pwm = 0
 
     def __init__(self, walk, seconds=26):
@@ -243,21 +251,31 @@ class Sim:
         pass
 
 
+def pick(people, lane_y, robot_y, target_id):
+    """TARGET을 보내는 쪽 대신, 막을 사람의 번호를 고름: 끼어드는 중인 사람 → 위험한 사람 → 가장 가까운 사람."""
+    if target_id is not None:
+        return target_id
+    ahead = {i: math.hypot(x, y - robot_y) for i, (x, y) in people.items() if x >= 0}
+    danger = [i for i in ahead if lane_y - people[i][1] <= LANE_MARGIN]
+    return min(danger or ahead, key=ahead.get, default=None)
+
+
 def run(dev):
     """매 프레임: 측정 → cutin 판단 → 주행. 지나간 상태 목록을 돌려줌."""
     home_y, states, shown, next_log, cut = None, [], None, 0.0, None      # home_y: 끼어든 뒤 돌아갈 줄 (None = 가만히)
     last_psi = 0.0
     limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
     try:
-        cut = CutIn(dev.side)
+        cut = CutIn(set_led=dev.led)
         while (m := dev.read()) is not None:
             t, y, psi, workers = m
-            wid = None if y is None else cut.pick(workers, dev.lane_y, y)      # 볼 사람은 cutin이 고름
+            wid = None if y is None else pick(workers, dev.lane_y, y, cut.target_id)      # TARGET 대신: 막을 사람 고르기
             wx, wy = workers.get(wid, (None, None))
             robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
             worker_d = None if wy is None else dev.lane_y - wy
             was_active = cut.active
-            cmd = cut.update(wx, wy, worker_d, y, t, wid if wx is not None else None)
+            danger = worker_d is not None and worker_d <= LANE_MARGIN      # PPC 대신: 위험한 사람만 cutin에 넘김
+            cmd = cut.update(wx if danger else None, wy if danger else None, dev.lane_y, y, t, wid if danger else None, dev.side())
 
             seen, last_psi = y is not None, last_psi if y is None else psi
             if cut.active:                                # 끼어들기: cutin 명령대로
@@ -286,8 +304,6 @@ def run(dev):
                 why, why_ko = dev.why_none()
             elif cut.lane_stop:
                 why, why_ko = "TAPE JUST FOUND: checking", "테이프를 막 찾음: 3프레임 확인 중"
-            elif cut.state == "FIND":
-                why, why_ko = "FIND: going to marked worker", "먼저 기억해 둔 작업자를 찾아가는 중"
             elif cut.state == "SEARCH":
                 why, why_ko = "SEARCH: waiting for worker (r = release)", "작업자가 전면 카메라에 보이길 기다림 (통틀어 5초, 화면에서 r = 바로 풀기)"
             elif cut.state == "BACK":

@@ -77,7 +77,7 @@ class WorkerTracker:
     @staticmethod
     def _cam_r(wx):
         """카메라 측정 분산 (앞 x, 옆 y)."""
-        d = max(0.2, wx)
+        d = max(0.2, abs(wx))
         return (KF_CAM_R_FWD[0] + KF_CAM_R_FWD[1] * d * d) ** 2, (KF_CAM_R_LAT[0] + KF_CAM_R_LAT[1] * d) ** 2
 
     @staticmethod

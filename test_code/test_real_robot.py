@@ -1258,13 +1258,15 @@ class MqRobot:
     """카메라와 초음파 값은 main.py가 보내는 것을 recv로 받고, 바퀴만 직접 움직임."""
     led = None                                        # 로봇의 LED
     pwm = 0
+    rear = True                                       # 후면 카메라도 씀 (coordinate/calib_rear.npz)
     lane_y = cfg.LEFT_TAPE_CENTER_Y                   # 왼쪽 테이프 y (가운데가 0)
 
     def __init__(self):
         from Raspbot_Lib import Raspbot
         from communication.MQ import MQ
-        from communication.topics import LANE, ULTRASONICS, WORKERS
-        self.topics = WORKERS, LANE, ULTRASONICS
+        from communication.topics import LANE, REAR_WORKERS, ULTRASONICS, WORKERS
+        self.topics = WORKERS, LANE, ULTRASONICS, REAR_WORKERS
+        self.rear_stamp = self.behind = None          # 마지막으로 쓴 후면 메시지의 시간, 새로 받은 뒤쪽 사람 (None = 새 값 없음)
         self.bot, self.mq, self.cache, self.main = Raspbot(), MQ(self.topics), {}, None
         self.stamp = self.side_d = None               # 마지막으로 쓴 차선 메시지의 시간, 오른쪽 초음파 거리 [m]
         self.t0 = time.monotonic()
@@ -1288,7 +1290,7 @@ class MqRobot:
         """새 차선 값이 올 때까지 기다려 (시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). main.py가 꺼졌으면 None."""
         warn = time.monotonic() + 2.0
         while True:
-            workers, lane, sonar = self.receive()
+            workers, lane, sonar, rear = self.receive()
             if lane is None or sonar is None:         # 값이 안 들어옴 → 정지하고 기다림
                 self.wheels([0.0]*4)
                 if self.main is not None and self.main.poll() is not None:
@@ -1302,9 +1304,20 @@ class MqRobot:
             time.sleep(0.005)
         self.stamp, self.side_d = self.cache[self.topics[1]]["timestamp"], sonar["side_d"]
         t, y = self.stamp - self.t0, lane["robot_y"] if lane["lane_detected"] else None
-        people = {w["id"]: (w["x"], w["y"]) for w in (workers or {"workers": []})["workers"]
-                  if None not in (w["id"], w["x"], w["y"]) and w["x"] <= 2.5 and abs(w["y"]) <= cfg.BOARD_WIDTH/2}
+        from cutin_test import REAR_ID
+        self.behind, seen = None, [(0, w) for w in (workers or {"workers": []})["workers"]]
+        if rear is not None:
+            if self.cache[self.topics[3]]["timestamp"] != self.rear_stamp:
+                self.rear_stamp = self.cache[self.topics[3]]["timestamp"]
+                self.behind = [(w["x"], w["y"]) for w in rear["workers"]]
+            if rear["lane_detected"]:                 # 후면에서 차선을 못 찾으면 막을 사람으로는 안 씀 (후진 확인에는 씀)
+                seen += [(REAR_ID, w) for w in rear["workers"]]
+        people = {add + w["id"]: (w["x"], w["y"]) for add, w in seen
+                  if None not in (w["id"], w["x"], w["y"]) and abs(w["x"]) <= 2.5 and abs(w["y"]) <= cfg.BOARD_WIDTH/2}
         return t, y, 0.0, {} if y is None else people      # LANE에 로봇 각도가 없어서 0으로 둠
+
+    def rear_people(self):
+        return self.behind
 
     def side(self):
         return self.side_d
@@ -1340,8 +1353,13 @@ def auto_cutin():
     import cutin_test
     if importlib.util.find_spec("Raspbot_Lib") is None:
         print("로봇이 아님 → 가상 실행 (바퀴 안 움직임)")
-        print("상태 순서:", " → ".join(cutin_test.run(cutin_test.Sim(0.05))))
-        return 0
+        ok = True
+        for rear in (False, True):
+            states = cutin_test.run(cutin_test.Sim(0.05, rear=rear))
+            print("작업자가 뒤에 있을 때:" if rear else "작업자가 앞에 있을 때:", " → ".join(states), flush=True)
+            ok &= states[:3] == ["IDLE", "CUTIN", "GUARD"] and states[-1] == "IDLE"
+        print("결과:", "정상" if ok else "예상과 다름")
+        return 0 if ok else 1
     for name in ("SIGTERM", "SIGHUP"):                # 터미널 창을 닫아도 정지하게
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
@@ -1351,7 +1369,7 @@ def auto_cutin():
     except BaseException:
         dev.close()
         raise
-    print("시작: 작업자가 왼쪽 차선 20cm 이내로 들어오면 끼어듦 (정지: Ctrl+C)", flush=True)
+    print("시작: 앞이나 뒤의 작업자가 왼쪽 차선 20cm 이내로 들어오면 끼어듦 (정지: Ctrl+C)", flush=True)
     cutin_test.run(dev)
     return 0
 

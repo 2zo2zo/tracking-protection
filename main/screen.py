@@ -7,7 +7,9 @@
 #   보정 파일이 있는 카메라: 분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
 #   보정 파일이 없는 카메라: 빨간 테이프로 보이는 곳만 분홍색으로 칠함 (거리 없음)
 # 받는 값 (recv): topics.py의 모든 토픽. 아래 칸에 표시하고, 라바콘은 전방 화면에도 그림
+# MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
 # 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
+import math
 import os
 import sys
 import threading
@@ -23,11 +25,16 @@ import coordinate as coord
 from communication.interface import recv, send
 from communication.MQ import MQ
 from communication.topics import CAR, CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKERS
+from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
+from manual.cutin.wheels import motor_values
+from manual.driving import receive
+from manual.driving.follow import Follow
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
 CALIB = {"front": ROOT / "coordinate" / "calib_pan90_tilt10.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
+coord.BOARD_COLOR.update(s_max=100, v_min=80)      # 어두운 흰 바닥에서도 테이프를 찾게 (cutin_test.py와 같은 값)
 PERSON_SCORE = 0.5   # 이보다 확신이 낮은 사람은 무시
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
@@ -143,6 +150,8 @@ class View:
 
     def __init__(self, name, mq=None):
         self.name, self.proc, self.seen, self.feet = name, None, 0, {}
+        self.data = None                             # 사람을 새로 찾은 화면의 좌표 결과 (PPC에 넘김)
+        self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
         if CALIB[name].exists():
             self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq, rear=name == "rear")
         else:
@@ -153,19 +162,23 @@ class View:
         img = frame.copy()
         k = frame.shape[1] / 640                     # 큰 화면은 줄여서 보여 주므로 글자와 선을 그만큼 크게
         thick = round(2 * k)
+        cut = max(0, (frame.shape[1] - frame.shape[0] * 4 // 3) // 2)      # 4:3으로 보이게 좌우에서 자를 폭 (계산은 원래 화면으로)
         boxes = [b for _, _, b in persons]
         if self.proc is None:
             img[self.red_tape(frame, boxes + [b for _, _, b in cones])] = (255, 0, 255)
         else:
             res = self.proc.process(frame, [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
             coord.draw_on_image(img, res.lane, self.proc.H)
+            if res.lane.ok:
+                self.psi = math.radians(res.robot["psi_deg"] or 0.0)
             if n != self.seen:                       # 발 위치로 네모칸과 작업자를 짝지음
                 self.seen, self.feet = n, {}
+                self.data = {**res.to_dict(), "t": res.t}      # to_dict()는 시간을 반올림하므로 원래 값으로
                 if res.lane.ok:
                     side = 1 if self.name == "front" else -1     # 위험한 차선(로봇 왼쪽)이 후방 화면에서는 오른쪽
                     self.feet = {(round(w.u), round(w.v)): coord.LANE_WIDTH / 2 - side * w.y for w in res.workers if w.u is not None}
             if not res.lane.ok:
-                cv2.putText(img, "NO LANE", (round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
+                cv2.putText(img, "NO LANE", (cut + round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
         for found, color in ((persons, (0, 220, 0)), (cones, (0, 140, 255))):
             for label, score, b in found:
                 x1, y1, x2, y2 = map(int, b)
@@ -175,7 +188,7 @@ class View:
             d = self.feet.get((round((b[0] + b[2]) / 2), round(b[3])))
             if d is not None:
                 cv2.putText(img, f"{d * 100:.0f}cm", (int(b[0]), min(int(b[3] + 24 * k), img.shape[0] - 8)), FONT, 0.8 * k, (0, 0, 255), thick)
-        return img
+        return img[:, cut:img.shape[1] - cut]
 
     @staticmethod
     def red_tape(frame, boxes):
@@ -202,6 +215,10 @@ class Screen:
         self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE)), {}
         self.workers = self.rear_workers = self.lane = self.car = self.cones = None     # 받은 값 (None = 안 들어옴)
         self.ultrasonics = self.target = self.got_mode = None
+        self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
+        self.cut_mq = MQ(CutIn.TOPICS)
+        self.cut = CutIn(self.cut_mq, use_rear=True)                 # 끼어들기
+        self.follow = Follow()                                       # 작업자 추종
         self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
         self.drawn = {name: (None, None) for name in self.cams}      # 카메라: (그린 재료의 번호, 그린 화면)
         w = 2 * VIEW_W
@@ -210,9 +227,24 @@ class Screen:
     def set_mode(self, mode):
         self.mode = mode
         print(f"[screen] 모드: {mode}", flush=True)
-        if mode == "STOP":
-            for m in range(4):
-                self.bot.Ctrl_Muto(m, 0)
+        self.wheels([0] * 4)                         # 모드가 바뀌면 일단 정지
+
+    def wheels(self, values):
+        for m, v in enumerate(values):
+            self.bot.Ctrl_Muto(m, v)
+
+    def drive(self):
+        """PPC 추종 → cutin 끼어들기 → PPC 추종. 바퀴는 MANUAL일 때만 움직임."""
+        self.link.update()
+        cmd, front = self.cut.step(), self.views["front"]
+        if self.mode != "MANUAL" or self.cut.active:
+            self.follow.reset()
+        if self.mode != "MANUAL":
+            return
+        if cmd is None:                              # cutin이 할 일이 없음 → 추종
+            self.wheels(self.follow.step(front.data, self.cut.side_d))
+        else:
+            self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi))
 
     def click(self, event, x, y, *_):
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -253,7 +285,7 @@ class Screen:
             f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
         mode = "--" if self.got_mode is None else self.got_mode["mode"]
         return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}  REAR {behind}",
-                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}")
+                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}  CUTIN {self.cut.state}  PPC {self.follow.why or '--'}")
 
     @staticmethod
     def fit(img):
@@ -316,6 +348,7 @@ class Screen:
                     next_send, self.side_d = now + 1 / SEND_HZ, self.read_side()
                     send(self.mq, ULTRASONICS, side_f=None, side_d=self.side_d)
                     send(self.mq, MODE, mode=self.mode)
+                self.drive()
                 if not window:
                     time.sleep(0.02)
                     continue
@@ -326,11 +359,13 @@ class Screen:
                 if chr(key) in "123":
                     self.set_mode(MODES[int(chr(key)) - 1])
         finally:
+            self.set_mode("STOP")                    # 바퀴부터 정지
             for w in reversed(threads):              # 물체 찾기를 먼저 끄고 카메라를 닫음
                 w.stop()
-            self.set_mode("STOP")
+            self.cut.close()
             if self.side is not None:
                 self.side.close()
-            self.mq.close()
+            for mq in (self.mq, self.link.mq, self.cut_mq):
+                mq.close()
             if window:
                 cv2.destroyAllWindows()

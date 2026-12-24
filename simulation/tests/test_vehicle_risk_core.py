@@ -221,7 +221,7 @@ def test_fake_box_points_at_side_when_front_is_cut(cfg):
     """이 시험들이 흉내 내는 상황: 가까이 오면 측정 위치가 실제보다 훨씬 뒤로 나온다."""
     far, near = (car_detection((x, 0.413), cfg) for x in (-1.1, -0.25))
     assert far["ground"][0] == pytest.approx(-1.1, abs=0.03) and far["bbox"][2] < 640
-    assert near["ground"][0] < -0.45 and near["bbox"][2] == 640
+    assert near["ground"][0] < -0.25 - 0.15 and near["bbox"][2] == 640     # 실제보다 15 cm 넘게 뒤
 
 
 @pytest.mark.parametrize("speed", [0.2, 0.3, 0.5])

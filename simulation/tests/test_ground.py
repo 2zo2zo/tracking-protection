@@ -9,6 +9,9 @@ from detector.ground import ROOT, CalibGround, Ground, make_ground
 from sim.board import parts_env
 
 
+ORIGIN = 0.132, -0.012      # 렌즈 바로 아래에서 본 보정값의 원점 (앞, 왼쪽) m. 행렬에서 거꾸로 구한 추정값
+
+
 @pytest.fixture
 def cfg():
     return load_config()
@@ -47,20 +50,23 @@ def test_calibrated_horizon(cfg):
     for u in (0, 320, 639):
         got = [g.locate(u, v) for v in range(479, -1, -1)]
         floor = [p for p in got if p]
-        assert 100 < len(floor) < 300 and not any(got[len(floor):])
+        assert 300 < len(floor) < 400 and not any(got[len(floor):])
         far = [p[0] for p in floor]
         assert far == sorted(far) and far[0] > cfg["FRONT_CAM_X"]
 
 
-@pytest.mark.parametrize("low, high, most", [(0.4, 1.2, 0.07), (1.2, 1.7, 0.20)])
+@pytest.mark.parametrize("low, high, most", [(0.3, 1.2, 0.03), (1.2, 1.7, 0.06)])
 def test_virtual_camera_is_close_to_real(cfg, low, high, most):
-    """같은 픽셀을 가상 카메라 값과 실물 보정값으로 바꾼 바닥 위치의 차이."""
+    """같은 픽셀을 가상 카메라 값과 실물 보정값으로 바꾼 바닥 위치의 차이. 보정값의 원점은 렌즈보다 앞이라 옮겨서 비교한다."""
     grounds = [make_ground(cfg, "front", 640, 480, virtual) for virtual in (True, False)]
     errors = []
-    for v in range(240, 480, 2):
+    for v in range(100, 480, 2):
         for u in range(0, 640, 8):
             spots = [g.locate(u, v) for g in grounds]
-            if all(spots) and any(low <= x - cfg["FRONT_CAM_X"] <= high and abs(y) <= 0.45 for x, y in spots):
+            if not all(spots):
+                continue
+            spots[1] = spots[1][0] + ORIGIN[0], spots[1][1] + ORIGIN[1]
+            if any(low <= x - cfg["FRONT_CAM_X"] <= high and abs(y) <= 0.45 for x, y in spots):
                 errors.append(math.dist(*spots))
     assert len(errors) > 200 and max(errors) < most
 

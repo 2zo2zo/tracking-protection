@@ -300,6 +300,9 @@ class FloorControl(ABC):
         self.command = (0, 0, 0)
         self.status = "SPACE to arm"
 
+    def in_follow_range(self, x, y):
+        return (.30 if self.allow_reverse else .40) <= x <= 1.0 and abs(y) <= .25
+
     @property
     def rechecking(self):
         return self.started and self.count < 3 and not self.switching
@@ -370,7 +373,7 @@ class FloorControl(ABC):
             reason = "STALE"
         elif position is None:
             reason = "NO TARGET"
-        elif not ((.30 if self.allow_reverse else .40) <= x <= 1.0 and abs(y) <= .25):
+        elif not self.in_follow_range(x, y):
             reason = "RANGE"
         elif self.lane_yaw and (yaw_error is None or not isfinite(yaw_error)):
             reason = "NO LANE"
@@ -408,9 +411,9 @@ class FloorControl(ABC):
             return self.status, self.command
 
         self.extra_miss = False
-        # 유실 후에는 기존 위치 검사를 우선하고, 추종 중 대상 변경은 정지 후 재확인한다.
+        # 자동 재출발 중에도 ID가 바뀌면 새 위치에서 3프레임 확인을 다시 시작한다.
         if switched and not reason:
-            if self.started and not tracking and not self.switching:
+            if self.started and not tracking and not self.switching and not self.auto_resume:
                 reason = "TARGET SHIFT"
             else:
                 if tracking:

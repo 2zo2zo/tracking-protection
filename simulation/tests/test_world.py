@@ -36,7 +36,7 @@ def test_rotated_transform_round_trip(world):
     assert world.to_robot(*world.to_track(0.3, -0.2)) == (near(0.3), near(-0.2))
 
 
-@pytest.mark.parametrize("yaw", [0.3, -0.3])
+@pytest.mark.parametrize("yaw", [0.3, -0.1])      # 오른쪽으로 더 틀어지면 전방 카메라에서 라인이 벗어난다
 def test_design_line_control_converges(world, yaw):
     """설계서 제어식 vy = KP(offset - margin), wz = -KA*angle이 이 부호로 안정적인가."""
     world.yaw = yaw
@@ -77,9 +77,9 @@ def test_ultrasonic(world):
     assert u["front"] == near(0.10) and u["right"] == near(0.08)
 
 
-@pytest.mark.parametrize("camera, sign, low, high, gap", [("front", 1, 10.35 - 30.55, 10.35 + 30.55, 2), ("rear", -1, -33, 33, 1)])
+@pytest.mark.parametrize("camera, sign, low, high, gap", [("front", 1, -1.6 - 24.9, -1.6 + 24.9, 2), ("rear", -1, -33, 33, 1)])
 def test_fov_edges(world, camera, sign, low, high, gap):
-    """전방은 왼쪽으로 10.35도 틀어져 달려 있어 왼쪽이 더 넓게 보인다."""
+    """전방은 오른쪽으로 1.6도 틀어져 달려 있어 오른쪽이 조금 더 넓게 보인다."""
     for deg, seen in ((high - gap, True), (high + gap, False), (low + gap, True), (low - gap, False)):
         a = math.radians(deg)
         p = world.to_track(world.cameras[camera][0] + sign * 0.5 * math.cos(a), 0.5 * math.sin(a))
@@ -150,7 +150,7 @@ def test_side_by_side_and_outside(world):
 
 
 def test_person_just_outside_view_can_hide(world):
-    put(world, "front", (0.3, 38), (0.6, 35))
+    put(world, "front", (0.3, 26), (0.6, 22.5))
     assert world.sight("front") == [None, pytest.approx(0)]
 
 

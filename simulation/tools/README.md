@@ -58,7 +58,7 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 
 ### 전방 카메라 각도
 영상, 로봇 모형, 바닥의 파란 화각 표시, 시뮬레이터가 보내는 `detections`와 `line_state`가 함께 바뀐다. 좌우는 왼쪽 +, 위아래는 위 +. 후방 카메라는 고정이다.
-- 로봇 코드에서는 `Ctrl_Servo(1, 각도)` = 좌우, `Ctrl_Servo(2, 각도)` = 위아래. 90이 처음 각도다. `mecanum.servo`도 같다.
+- 로봇 코드에서는 `Ctrl_Servo(1, 각도)` = 좌우, `Ctrl_Servo(2, 각도)` = 위아래. 1번은 90, 2번은 10이 처음 각도다(실물 보정과 같은 값, `PAN_HOME`, `TILT_HOME`). `mecanum.servo`도 같다.
 - 회전 범위, 속도, 서보 번호, 도는 방향은 `config.yaml`의 `SIM: CAMERA_MOUNT`에 있다. **가정값이므로 실물에서 확인할 것.** 실물에서 반대로 돌면 `PAN_SIGN`이나 `TILT_SIGN`을 -1로 바꾼다.
 - `거리 계산과 각도 다름`: `detector`나 `coordinate.py`는 카메라가 `config.yaml`의 각도로 고정됐다고 보고 거리를 계산한다. 카메라를 돌린 동안에는 그 거리가 틀린다.
 - 작업자는 도로 방향으로 세운 납작한 사진이라, 카메라를 옆으로 돌리면 바로 옆 사람이 얇게 보인다. 인쇄물을 쓰는 실물 시연도 같다.
@@ -126,12 +126,12 @@ python tools/launch.py --code "C:\받은폴더\coordinate\coordinate.py" tune --
 | `Raspbot_Lib`의 `Ctrl_Car`, `Ctrl_Muto` | 바퀴가 돌아 로봇이 움직인다 |
 | `mecanum`의 `drive`, `stop`, `bot`, `MOTOR`, `read_dist_mm` 등 | 교수님 자료(`raspbot_setup`)의 `mecanum.py`와 같게 움직인다 |
 | `Ctrl_WQ2812_ALL`, `_Alone`, `_brightness_ALL`, `_brightness_Alone` | 로봇 뒤 LED 바의 색이 바뀐다 |
-| `Ctrl_Servo`, `mecanum.servo` | 전방 카메라가 돈다 (1번 좌우, 2번 위아래, 90이 처음 각도) |
+| `Ctrl_Servo`, `mecanum.servo` | 전방 카메라가 돈다 (1번 좌우 90, 2번 위아래 10이 처음 각도) |
 | `Ctrl_BEEP_Switch` | PC 스피커로 부저 소리가 난다 |
 | `Ctrl_Ulatist_Switch`, `read_data_array(0x1b / 0x1a, 1)` | 앞 초음파 거리(mm)의 위 / 아래 바이트 |
 | `gpiozero.DistanceSensor` | 우측 초음파 거리(m) |
 | `cv2.VideoCapture(0)` | 전방 카메라 영상. 2번은 후방 (`config.yaml`의 `SIM: PARTS: REAR_VIDEO`) |
-| `np.load("calib.npz")`, `calib_rear.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
+| `np.load("calib.npz")`, `calib_pan90_tilt10.npz`, `calib_rear.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
 | `picamera2.Picamera2` | 후방 카메라 영상 (`capture_array`) |
 
 - `Raspbot_Lib`이나 `mecanum`을 쓰는 코드는 바퀴를 직접 돌리므로 `motor`, `sensors`, `alarm`을 켜지 않는다. 방향키도 듣지 않는다.
@@ -145,7 +145,7 @@ python tools/launch.py --code "C:\받은폴더\coordinate\coordinate.py" tune --
 2. 로봇을 마우스로 끌어 카메라가 보는 쪽에 라인이 길게 남게 한다. 전방은 트랙 왼쪽 끝, 후방은 오른쪽 끝에 둔다. `coordinate.py`는 카메라 앞에 라인이 약 0.65 m 넘게 보여야 찾으므로, 시작 위치에서는 전방 카메라로 찾지 못한다. 트랙 끝이 가까워 라인이 짧게 보이면(시험에서는 로봇 x = 0.8) 왼쪽 라인을 오른쪽 라인으로 잘못 볼 수 있다. 작업자 사진의 노란 장비가 라인 옆에 있어도 위치와 각도가 틀어진다.
 3. 로봇을 잡은 채 휠을 돌리면 로봇이 5도씩 돈다.
 
-- 전방 카메라의 화각(61.1도), 높이(8.7 cm), 각도(위로 6.25도, 왼쪽으로 10.35도, 옆으로 -2.63도)는 실물 보정값(`detector/calib_front.npz`)에 맞춘 근사값이다. 약 28 cm보다 가까운 바닥은 보이지 않는다.
+- 전방 카메라의 화각(49.8도), 높이(11.4 cm), 각도(아래로 10.4도, 오른쪽으로 1.6도, 옆으로 -1.0도)는 실물 보정값(`detector/calib_front.npz`)에 맞춘 값이다. 렌즈 앞 약 20 cm보다 가까운 바닥은 보이지 않는다.
 - 보정값은 `config.yaml`의 카메라 위치와 각도로 계산한다. 실물 로봇에는 쓸 수 없다. `calibrate` 명령을 돌려도 `calib.npz`를 저장하지 않는다 (로봇용 파일 보호).
 - 파일이나 폴더 이름이 설계서의 프로그램 이름(`worker_tracker` 등)이면 그 프로그램 자리에 넣고 나머지와 함께 켠다.
 - 실물처럼 바퀴는 마지막 명령을 계속 유지한다. 코드가 멈추라고 하지 않고 끝나면 로봇이 계속 간다.

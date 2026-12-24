@@ -1,6 +1,6 @@
 """worker_tracker: 탐지·위치·초음파·라인을 받아 작업자와 라바콘 목록(workers)을 보낸다.
 
-같은 내용을 팀 통신의 TRACKING, PREDICTION 토픽으로도 보낸다 (team.py).
+보이는 작업자의 번호와 위치는 팀 통신의 WORKERS 토픽으로도 보낸다 (team.py).
 
 실행: python -m worker_tracker.node [--config 다른_설정.yaml]
 """
@@ -45,7 +45,7 @@ def run(cfg, going=lambda: True):
             out = core.update(time.time())
             if out is not None:
                 pub.send("workers", out)
-                team.send(out)
+                team.send(out, core.tracks_at(out["t"]))
             if sending != (out is not None):
                 sending = out is not None
                 print("[worker_tracker] " + ("workers를 보냅니다" if sending else

@@ -1,7 +1,7 @@
-"""workers 메시지를 팀 통신(저장소 맨 위의 communication)의 TRACKING과 PREDICTION 토픽으로도 보낸다.
+"""추적 중인 작업자를 팀 통신(저장소 맨 위의 communication)의 WORKERS 토픽으로도 보낸다.
 
-recv는 토픽마다 마지막 메시지 하나만 남기므로 작업자를 한 메시지에 목록으로 묶는다.
-브로커(python -m communication.broker)가 꺼져 있으면 전달되지 않을 뿐, 추적은 계속된다.
+WORKERS의 형식은 communication/topics.py의 FIELDS에 있다. 거기에 없는 값(속도, 예측, 라바콘 등)은 보낼 수 없다.
+브로커(main/main.py 또는 python -m communication.broker)가 꺼져 있으면 전달되지 않을 뿐, 추적은 계속된다.
 """
 import sys
 from pathlib import Path
@@ -12,30 +12,32 @@ if ROOT not in sys.path:
 
 from communication.MQ import MQ  # noqa: E402
 from communication.interface import send  # noqa: E402
-from communication.topics import PREDICTION, TRACKING  # noqa: E402
+from communication.topics import WORKERS  # noqa: E402
 
 
-def tracking(msg):
-    """TRACKING의 내용. workers 메시지와 같고, 작업자 번호의 이름만 팀 토픽에 맞춘 worker_id다."""
-    return {"t": msg["t"], "cones": msg.get("cones", []),
-            "workers": [{"worker_id": w["id"], **{k: v for k, v in w.items() if k != "id"}} for w in msg["workers"]]}
+def lane_center(cfg):
+    """2차로 가운데의 트랙 좌표 y. 팀 통신의 y는 여기가 0이다."""
+    return -(cfg["LINE_INSET"] + cfg["LINE_WIDTH"] + cfg["LANE_WIDTH"] / 2)
 
 
-def prediction(msg, after):
-    """PREDICTION의 내용: 지금 속도로 after초 동안 걸은 위치. 원점은 지금의 전방 카메라 렌즈 아래다."""
-    return {"t": msg["t"], "after": after,
-            "workers": [{"worker_id": w["id"], "predicted_x": w["x"] + w["vx"] * after,
-                         "predicted_y": w["y"] + w["vy"] * after} for w in msg["workers"]]}
+def visible_workers(msg, tracks, center):
+    """WORKERS의 내용: 지금 보이는 작업자 전원.
+
+    x는 workers 메시지와 같다 (전방 카메라 렌즈 아래에서 로봇 앞쪽으로 잰 거리. 뒤에 있으면 음수).
+    y는 차선 가운데에서 왼쪽으로 잰 거리다. tracks = 같은 시각의 core.tracks_at(t).
+    예측 중인 작업자는 받는 쪽이 구별할 방법이 없어 보내지 않는다.
+    """
+    y = {track["id"]: track["y"] - center for track in tracks}
+    return [{"id": w["id"], "x": w["x"], "y": y[w["id"]]} for w in msg["workers"] if w["visible"]]
 
 
 class TeamSender:
     def __init__(self, cfg):
-        self.after = cfg["WORKER_TRACKER"]["FORECAST_TIME"]
+        self.center = lane_center(cfg)
         self.mq = MQ()
 
-    def send(self, msg):
-        send(self.mq, TRACKING, **tracking(msg))
-        send(self.mq, PREDICTION, **prediction(msg, self.after))
+    def send(self, msg, tracks):
+        send(self.mq, WORKERS, workers=visible_workers(msg, tracks, self.center))
 
     def close(self):
         self.mq.close()

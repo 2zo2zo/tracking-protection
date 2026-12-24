@@ -1,4 +1,5 @@
 """worker_tracker가 팀 통신(communication)으로 보내는 내용. 실제 브로커와 팀의 recv로 받는다."""
+import math
 import os
 import threading
 import time
@@ -6,13 +7,14 @@ import time
 import pytest
 
 import messages
-from fake import tracker_config
+from fake import detection, tracker_config
 from tools.fake_publisher import make_items, publish
 from worker_tracker import team
+from worker_tracker.core import WorkerTrackerCore
 from worker_tracker.node import run
 from communication import MQ, broker        # team이 찾는 곳을 더한 뒤에 부른다
 from communication.interface import recv
-from communication.topics import PREDICTION, TRACKING
+from communication.topics import WORKERS, check
 
 SHIFT = 17000 + os.getpid() // 4 % 100 * 100        # 켜져 있는 프로그램이나 동시에 도는 다른 시험과 겹치지 않게
 
@@ -27,26 +29,35 @@ def cfg(monkeypatch):
     return c
 
 
-def worker(id, x, y, vx, vy):
-    return messages.make_worker(id, x, y, vx, vy, 0.3, "observe", True)
+@pytest.mark.parametrize("yaw", [0.0, 0.3])
+def test_contents(cfg, yaw):
+    """x는 렌즈 아래에서 로봇 앞쪽, y는 차선 가운데(라인 가운데에서 0.30 m)에서 왼쪽. 로봇이 돌아가 있어도 y는 차선 기준이다."""
+    (rx, ry), (x, y), core = (0.3, -0.123), (1.2, -0.2), WorkerTrackerCore(cfg)
+    c, s = math.cos(yaw), math.sin(yaw)
+    ground = c * (x - rx) + s * (y - ry), -s * (x - rx) + c * (y - ry)
+    for i in range(30):
+        t, camera = i / 30, ("front", "rear")[i % 2]
+        core.on_odom(messages.make_odom(rx, ry, yaw, t=t), t)
+        seen = [detection("front", ground, 0.294, cfg)] if camera == "front" else []
+        core.on_detections(messages.make_detections(camera, seen, t=t), t)
+    msg, center = core.update(t), team.lane_center(cfg)
+    assert center == pytest.approx(-0.30)
+    out = team.visible_workers(msg, core.tracks_at(t), center)
+    assert check(WORKERS, {"workers": out}) == [] and [w["id"] for w in out] == [1]
+    assert (out[0]["x"], out[0]["y"]) == pytest.approx((ground[0] - cfg["FRONT_CAM_X"], 0.10), abs=0.005)
 
 
-def test_contents():
-    msg = messages.make_workers([worker(3, 0.6, -0.2, 0.1, 0.05), worker(7, 1.0, -0.4, 0, 0)], None, t=5.0,
-                                cones=[messages.make_cone(1, 0.5, -0.3, True)])
-    out = team.tracking(msg)
-    assert out["t"] == 5.0 and out["cones"] == msg["cones"]
-    assert [w["worker_id"] for w in out["workers"]] == [3, 7] and "id" not in out["workers"][0]
-    assert {"x", "y", "vx", "vy", "dist_to_line", "zone", "visible"} < set(out["workers"][0])
-    first, second = team.prediction(msg, 2.0)["workers"]
-    assert first == {"worker_id": 3, "predicted_x": pytest.approx(0.8), "predicted_y": pytest.approx(-0.1)}
-    assert (second["predicted_x"], second["predicted_y"]) == (1.0, -0.4)
+def test_predicted_worker_is_not_sent():
+    seen, hidden = (messages.make_worker(i, 0.6, -0.2, 0, 0, 0.3, "observe", v) for i, v in ((3, True), (7, False)))
+    tracks = [{"id": 3, "y": -0.3}, {"id": 7, "y": -0.3}]
+    out = team.visible_workers(messages.make_workers([seen, hidden], None, t=5.0), tracks, -0.3)
+    assert [w["id"] for w in out] == [3]
 
 
 def test_teammate_receives_every_worker(cfg):
-    """브로커를 거쳐 recv로 받으면 두 토픽 모두 작업자가 다 들어 있고, 보내는 것이 멈추면 None이 된다."""
+    """브로커를 거쳐 recv로 받으면 보이는 작업자가 다 들어 있고, 보내는 것이 멈추면 None이 된다."""
     broker.start()
-    stop, mq, cache, got = threading.Event(), MQ.MQ([TRACKING, PREDICTION]), {}, []
+    stop, mq, cache, got = threading.Event(), MQ.MQ([WORKERS]), {}, []
     node = threading.Thread(target=run, args=(cfg, lambda: not stop.is_set()))
     sender = threading.Thread(target=publish, args=(cfg, make_items(cfg, "crossing")))
     try:
@@ -55,17 +66,17 @@ def test_teammate_receives_every_worker(cfg):
         assert node.is_alive(), "worker_tracker가 켜지지 않았습니다"
         sender.start()
         while sender.is_alive():
-            got.append((recv(mq, cache, TRACKING), recv(mq, cache, PREDICTION)))
+            got.append(recv(mq, cache, WORKERS))
             time.sleep(0.02)
-        got = [(a, b) for a, b in got if a and b]
-        assert got and max(len(a["workers"]) for a, _ in got) == 2
-        pairs = [(a, b) for a, b in got if a["t"] == b["t"]]
-        assert pairs and all([w["worker_id"] for w in a["workers"]] == [w["worker_id"] for w in b["workers"]]
-                             for a, b in pairs)
+        got = [m["workers"] for m in got if m]
+        assert got and max(map(len, got)) == 2
+        assert {w["id"] for m in got for w in m} == {1, 2}
+        ys = {i: [w["y"] for m in got for w in m if w["id"] == i] for i in (1, 2)}      # 라인에서 0.2 m, 0.4 m
+        assert sorted(sum(y) / len(y) for y in ys.values()) == pytest.approx([-0.10, 0.10], abs=0.03)
         stop.set()
         node.join(5)
         time.sleep(0.4)
-        assert recv(mq, cache, TRACKING) is None
+        assert recv(mq, cache, WORKERS) is None
     finally:
         stop.set()
         if sender.ident:        # 켠 적이 있으면

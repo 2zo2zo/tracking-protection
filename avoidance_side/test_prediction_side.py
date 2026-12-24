@@ -8,7 +8,9 @@ from prediction_side import PredictionSide, CUTIN_DISTANCE, select_most_dangerou
 from target_position import calculate_target
 from cutin_side import CutinSide
 from coordinate_transform import (CoordinateResultBridge, adapt_coordinate_result,
-                                  resolve_front_calibration, load_front_calibration)
+                                  resolve_front_calibration, load_front_calibration,
+                                  load_rear_calibration, project_rear_pixel,
+                                  rear_display_to_calibration_pixel, rear_local_to_robot, MQGuardAdapter)
 
 
 # Synthetic geometry, matched to the offline simulator.
@@ -487,6 +489,324 @@ class TestFrontCalibration(unittest.TestCase):
             np.savez(p, H=np.zeros((3,3)), img_w=640, img_h=480)
             with self.assertRaises(ValueError):
                 load_front_calibration(p)
+
+
+class TestRearCalibration(unittest.TestCase):
+    def test_supplied_rear_both_matrices(self):
+        import numpy as np
+        r = load_rear_calibration()
+        self.assertEqual(r.path.name, "calib_rear.npz")
+        self.assertEqual(r.image_size, (1280, 720))
+        with np.load(r.path, allow_pickle=False) as data:
+            np.testing.assert_array_equal(r.H, data["H"])
+            np.testing.assert_array_equal(r.H_worker, data["H_worker"])
+        self.assertEqual(np.linalg.matrix_rank(r.H), 3)
+        self.assertEqual(np.linalg.matrix_rank(r.H_worker), 3)
+
+    def test_project_rear_uses_independent_worker_matrix(self):
+        import numpy as np
+        c = load_rear_calibration()
+        pixel = np.array([640.,600.,1.])
+        for worker, H in ((False,c.H),(True,c.H_worker)):
+            q = H @ pixel
+            np.testing.assert_allclose(project_rear_pixel(c,640,600,frame_size=(1280,720),worker=worker),q[:2]/q[2])
+
+    def test_rear_rejects_wrong_resolution(self):
+        c = load_rear_calibration()
+        with self.assertRaises(ValueError):
+            project_rear_pixel(c,320,300,frame_size=(640,480))
+        with self.assertRaises(ValueError):
+            project_rear_pixel(c,-1,300,frame_size=(1280,720))
+        with self.assertRaises((ValueError,KeyError)):
+            load_rear_calibration(resolve_front_calibration())
+
+    def test_rear_invalid_worker_matrix(self):
+        import tempfile
+        import numpy as np
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"bad.npz"
+            np.savez(p,H=np.eye(3),H_worker=np.zeros((3,3)),img_w=1280,img_h=720)
+            with self.assertRaises(ValueError):
+                load_rear_calibration(p)
+
+
+class TestMQIntegration(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.flag=patch.object(cfg,"MQ_REAR_COMMON_FRAME_VERIFIED",True)
+        self.flag.start()
+        self.addCleanup(self.flag.stop)
+        self.cache={}
+        self.sent=[]
+        self.bridge=CoordinateResultBridge(new_prediction(),new_cutin(),
+            max_alignment_deg=2.,frame_verified=True)
+        self.adapter=MQGuardAdapter(self.bridge,mq=None,cache=self.cache,
+            recv_fn=lambda mq,cache,topic:cache.get(topic),worker_topic="WORKER",
+            robot_topic="ROBOT_TEST",ultrasonic_topic="US_TEST")
+
+    def row(self,wid,x,d,*,camera="front",approach=False,t=1.):
+        return dict(worker_id=wid,worker_x=x,worker_y=LINE_Y-d,
+                    worker_d=d,dy=.1,confidence=.9,visible=True,camera=camera,
+                    coordinate_frame="lane",will_enter_20cm=approach,t=t)
+
+    def frame(self,t=1.,distance_cm=30.,workers=None):
+        if workers is None:
+            workers=[self.row(1,.45,.49,t=t)]
+        self.cache.update(WORKER=dict(t=t,workers=workers),
+            ROBOT_TEST=dict(t=t,ok=True,y=0.,psi_deg=0.,lane_width=cfg.LANE_WIDTH,lane_mode="both"),
+            US_TEST=dict(t=t,valid=True,side="right",distance_cm=distance_cm))
+        return self.adapter.step(now_ts=t,area_clear=True)
+
+    def test_upstream_common_frame_selects_rear_risk(self):
+        r=self.frame(workers=[self.row(1,.5,.49),
+                              self.row(2,-.5,.35,camera="rear",approach=True)])
+        self.assertEqual(r["worker_id"],2)
+        self.assertEqual(r["worker_x"],-.5)
+        self.assertTrue(r["proposal_only"])
+        self.assertFalse(r["motion_authorized"])
+
+    def test_normal_then_cutin(self):
+        self.assertEqual(self.frame()["mode"],"NORMAL")
+        r=self.frame(1.1,workers=[self.row(1,.45,.35,t=1.1,approach=True)])
+        self.assertEqual(r["mode"],"CUT_IN")
+        self.assertNotEqual((r["pwm_x"],r["pwm_y"],r["pwm_z"]),ZERO)
+
+    def test_ultrasonic_near_stops_and_warns(self):
+        r=self.frame(distance_cm=5.)
+        self.assertEqual(r["mode"],"STOP")
+        self.assertTrue(r["buzzer_on"] and r["red_led_on"])
+        self.assertEqual((r["pwm_x"],r["pwm_y"],r["pwm_z"]),ZERO)
+
+    def test_stale_sensor_blocks(self):
+        self.frame()
+        self.cache["US_TEST"]["t"]=0.
+        r=self.adapter.step(now_ts=1.1,area_clear=True)
+        self.assertEqual(r["mode"],"STOP")
+        self.assertFalse(r["right_sensor_valid"])
+
+    def test_flat_example_without_metadata_rejected(self):
+        self.cache.update(WORKER=dict(worker_id=1,worker_x=.5,worker_y=0.,
+             worker_d=.30,dy=.1,confidence=.9),
+             ROBOT_TEST=dict(t=1.,ok=True,y=0.,psi_deg=0.,lane_width=.59,lane_mode="both"),
+             US_TEST=dict(t=1.,valid=True,distance_cm=30.))
+        r=self.adapter.step(now_ts=1.,area_clear=True)
+        self.assertEqual(r["mode"],"STOP")
+        self.assertEqual(r["reason"],"complete_worker_batch_required")
+
+    def test_flat_complete_with_metadata_accepted(self):
+        self.frame()
+        w=self.row(1,.45,.49,t=1.1)
+        self.cache["WORKER"]=dict(w,complete=True)
+        self.cache["ROBOT_TEST"]["t"]=1.1
+        self.cache["US_TEST"]["t"]=1.1
+        self.assertEqual(self.adapter.step(now_ts=1.1,area_clear=True)["mode"],"NORMAL")
+
+    def test_duplicate_global_id_rejected(self):
+        r=self.frame(workers=[self.row(1,.5,.49),self.row(1,-.5,.40,camera="rear")])
+        self.assertEqual(r["mode"],"STOP")
+
+    def test_distance_mismatch_rejected(self):
+        w=self.row(1,.5,.49)
+        w["worker_d"] = .1
+        self.assertEqual(self.frame(workers=[w])["mode"],"STOP")
+
+    def test_unverified_rear_frame_blocked(self):
+        from unittest.mock import patch
+        with patch.object(cfg,"MQ_REAR_COMMON_FRAME_VERIFIED",False):
+            r=self.frame(workers=[self.row(1,-.5,.40,camera="rear")])
+            self.assertEqual(r["reason"],"upstream_rear_common_frame_unverified")
+            self.assertEqual(r["mode"],"STOP")
+
+    def test_explicit_combined_output_send(self):
+        self.adapter.publish=True
+        self.adapter.output_topic="OUTPUT_TEST"
+        self.adapter.send=lambda mq,topic,**data:self.sent.append((topic,data))
+        r=self.frame()
+        self.assertEqual(self.sent,[("OUTPUT_TEST",r)])
+
+    def test_separate_camera_topics(self):
+        self.adapter=MQGuardAdapter(self.bridge,mq=None,cache=self.cache,
+            recv_fn=lambda mq,c,topic:c.get(topic),
+            worker_topics={"front":"FRONT_TEST","rear":"REAR_TEST"},
+            robot_topic="ROBOT_TEST",ultrasonic_topic="US_TEST")
+        self.cache.update(FRONT_TEST=dict(t=1.,workers=[self.row(1,.5,.49)]),
+            REAR_TEST=dict(t=1.,workers=[self.row(2,-.5,.35,camera="rear",approach=True)]),
+            ROBOT_TEST=dict(t=1.,ok=True,y=0.,psi_deg=0.,lane_width=.59,lane_mode="both"),
+            US_TEST=dict(t=1.,valid=True,distance_cm=30.))
+        r=self.adapter.step(now_ts=1.,area_clear=True)
+        self.assertEqual(r["worker_id"],2)
+
+    def test_timestamp_not_replaced_by_receive_time(self):
+        self.frame()
+        self.cache["ROBOT_TEST"]["t"]=1.1
+        self.cache["US_TEST"]["t"]=1.1
+        r=self.adapter.step(now_ts=1.1,area_clear=True)
+        self.assertEqual(r["mode"],"STOP")
+
+
+class TestRearMountAndWarning(unittest.TestCase):
+    def test_raw_calibration_pixel_rotation(self):
+        self.assertEqual(rear_display_to_calibration_pixel(0,0,frame_size=(1280,720)),(1279.,719.))
+        self.assertEqual(rear_display_to_calibration_pixel(640,600,frame_size=(1280,720)),(639.,119.))
+
+    def test_unknown_offset_rejects_local_frame(self):
+        from unittest.mock import patch
+        with patch.object(cfg,"REAR_COORDINATE_FRAME_VERIFIED",False):
+            with self.assertRaises(ValueError):
+                rear_local_to_robot(.1,.3)
+
+    def test_verified_synthetic_rear_local_transform(self):
+        from unittest.mock import patch
+        # Synthetic X offset, not a measured hardware value.
+        with patch.object(cfg,"REAR_COORDINATE_FRAME_VERIFIED",True), patch.object(cfg,"REAR_CAMERA_OFFSET_X",-.08):
+            self.assertEqual(rear_local_to_robot(.1,.3),(-.38,.1))
+
+    def test_mq_ultrasonic_units_and_warning_timing(self):
+        c=new_cutin()
+        def us(t,d):
+            return c.update_right_warning_from_message(dict(t=t,valid=True,distance=d,unit="m"),now_ts=t)
+        self.assertTrue(us(1.,.05).buzzer_on)
+        self.assertFalse(us(1.5,.05).red_led_on)
+        self.assertFalse(us(2.5,.05).buzzer_on)
+        self.assertFalse(us(3.,.1).proximity_detected)
+
+
+class TestActualTeamMQContract(unittest.TestCase):
+    """Exercise the supplied recv/cache contract, without a ZeroMQ broker."""
+    @staticmethod
+    def recv(mq, cache, topic, timeout=.3):
+        cache.update(mq.receive_latest())
+        message = cache.get(topic)
+        if message is None or mq.now - message["timestamp"] > timeout:
+            return None
+        return message["data"]
+
+    class FakeMQ:
+        def __init__(self):
+            self.now = 10.
+            self.pending = {}
+        def receive_latest(self):
+            out, self.pending = self.pending, {}
+            return out
+
+    def test_publication_freshness_not_acquisition_time(self):
+        from coordinate_transform import TeamMQReader
+        mq=self.FakeMQ()
+        mq.pending["perception.worker"]={"timestamp":9.9,
+                                        "data":{"worker_id":1,"worker_x":.4}}
+        reader=TeamMQReader(mq,{},self.recv,clock=lambda:mq.now)
+        first=reader.read("perception.worker")
+        self.assertTrue(first["fresh"])
+        self.assertNotIn("t",first["data"])
+        mq.now=10.25
+        self.assertFalse(reader.read("perception.worker")["fresh"])
+
+    def test_interleaved_topics_preserved_by_shared_cache(self):
+        from coordinate_transform import TeamMQReader
+        mq=self.FakeMQ()
+        mq.pending={"perception.worker":{"timestamp":10.,"data":{"worker_id":1}},
+                    "sensor.ultrasonic":{"timestamp":10.,"data":{"side_d":5}}}
+        reader=TeamMQReader(mq,{},self.recv,clock=lambda:mq.now)
+        self.assertEqual(reader.read("perception.worker")["data"]["worker_id"],1)
+        self.assertEqual(reader.read("sensor.ultrasonic")["data"]["side_d"],5)
+
+    def test_future_publication_rejected(self):
+        from coordinate_transform import TeamMQReader
+        mq=self.FakeMQ()
+        mq.pending["sensor.ultrasonic"]={"timestamp":11.,"data":{"side_d":5}}
+        self.assertFalse(TeamMQReader(mq,{},self.recv,clock=lambda:mq.now)
+                         .read("sensor.ultrasonic")["fresh"])
+
+    def test_side_d_units(self):
+        from cutin_side import right_distance_from_message
+        from unittest.mock import patch
+        msg=dict(t=1.,valid=True,side="right",side_d=5)
+        with patch.object(cfg,"MQ_SIDE_D_UNIT",None):
+            self.assertIsNone(right_distance_from_message(msg,now_ts=1.,max_age=.25))
+        for unit, raw in (("cm",5),("m",.05),("mm",50)):
+            self.assertAlmostEqual(right_distance_from_message(
+                dict(msg,side_d=raw,unit=unit),now_ts=1.,max_age=.25),5.)
+        self.assertIsNone(right_distance_from_message(
+            dict(msg,unit="cm",valid=False),now_ts=1.,max_age=.25))
+
+    def test_actual_topic_names_and_publish_block(self):
+        import sys
+        import types
+        from unittest.mock import patch
+        from coordinate_transform import MQGuardAdapter
+        comm=types.ModuleType("communication")
+        comm.topics=types.SimpleNamespace(WORKERS="perception.workers",
+                 LANE="perception.lane",ULTRASONICS="sensor.ultrasonics",
+                 TARGET="tracking.target",MODE="decision.mode")
+        interface=types.ModuleType("communication.interface")
+        interface.recv=self.recv
+        bridge=CoordinateResultBridge(new_prediction(),new_cutin(),
+            max_alignment_deg=2.,frame_verified=True)
+        with patch.dict(sys.modules,{"communication":comm,
+                                    "communication.interface":interface}):
+            adapter=MQGuardAdapter.from_team(bridge,mq=self.FakeMQ(),cache={})
+            self.assertEqual(adapter.worker_topic,"perception.workers")
+            self.assertEqual(adapter.robot_topic,"perception.lane")
+            self.assertEqual(adapter.ultrasonic_topic,"sensor.ultrasonics")
+            self.assertIsNone(adapter.output_topic)
+            with self.assertRaises(ValueError):
+                MQGuardAdapter.from_team(bridge,mq=self.FakeMQ(),cache={},publish=True)
+
+
+class TestStrictFieldsPreview(unittest.TestCase):
+    def state(self, data):
+        return dict(fresh=True,schema_valid=True,data=data)
+
+    def test_work_list_and_target_remain_separate(self):
+        from coordinate_transform import team_payload_preview
+        states=dict(WORKERS=self.state({"workers":[
+            dict(id=1,x=.2,y=-.1),dict(id=2,x=.3,y=.15)]}),
+            TARGET=self.state(dict(target_id=1,target_x=.2,target_y=-.1,
+                                   target_vx=.1,target_vy=.2,target_src="meas")),
+            LANE=self.state(dict(robot_y=0.,robot_d=.295,lane_detected=True)),
+            ULTRASONICS=self.state(dict(side_f=.6,side_d=.05)))
+        p=team_payload_preview(states,line_y=LINE_Y,road_side=1)
+        self.assertEqual(p["nearest_by_signed_distance_id"],2)
+        self.assertTrue(p["workers"][1]["in_20cm_zone"])
+        self.assertEqual(p["target"]["target_id"],1)
+        self.assertEqual(p["right_reported_distance_cm"],5.)
+        self.assertTrue(p["reported_near_5cm"])
+        self.assertFalse(p["motion_authorized"])
+
+    def test_unknown_boundary_and_empty_batch(self):
+        from coordinate_transform import team_payload_preview
+        p=team_payload_preview(dict(WORKERS=self.state({"workers":[]})))
+        self.assertTrue(p["worker_batch_valid"])
+        self.assertIsNone(p["nearest_by_signed_distance_id"])
+        self.assertFalse(p["motion_authorized"])
+
+    def test_missing_and_duplicate_rejected(self):
+        from coordinate_transform import team_payload_preview
+        for rows in ([dict(id=1,x=.2,y=None)],
+                     [dict(id=1,x=.2,y=0.),dict(id=1,x=.4,y=0.)]):
+            p=team_payload_preview(dict(WORKERS=self.state({"workers":rows})))
+            self.assertFalse(p["worker_batch_valid"])
+            self.assertEqual(p["workers"],[])
+
+    def test_sonar_missing_stale_and_range_limit(self):
+        from coordinate_transform import team_payload_preview
+        for state in (self.state(dict(side_d=None)), self.state(dict(side_d=4)),
+                      dict(fresh=False,data=dict(side_d=.01))):
+            self.assertIsNone(team_payload_preview(dict(ULTRASONICS=state))["reported_near_5cm"])
+        self.assertFalse(team_payload_preview(dict(ULTRASONICS=self.state(
+            dict(side_d=.051))))["reported_near_5cm"])
+
+    def test_schema_rejection(self):
+        from coordinate_transform import TeamMQReader
+        mq=TestActualTeamMQContract.FakeMQ()
+        mq.pending["perception.workers"]=dict(timestamp=10.,data={"workers":[],"extra":1})
+        reader=TeamMQReader(mq,{},TestActualTeamMQContract.recv,
+            clock=lambda:mq.now,check_fn=lambda topic,data:["extra: unknown field"])
+        r=reader.read("perception.workers")
+        self.assertTrue(r["fresh"])
+        self.assertFalse(r["schema_valid"])
+        self.assertIsNone(r["data"])
 
 
 if __name__ == "__main__":

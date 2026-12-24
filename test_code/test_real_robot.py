@@ -1,8 +1,9 @@
-"""Raspbot V2 physical test runner (copy next to existing avoidance_side modules).
+"""Raspbot V2 physical test runner (install in test_code).
 
-Run in avoidance_side next to existing config/prediction/cutin modules.
+Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python test_real_robot.py --demo
-python test_real_robot.py --ultrasonic-test
+python3 test_code/test_real_robot.py --ultrasonic-test
+python3 test_code/test_real_robot.py --rear-camera --weights yolov8n.pt
 python test_real_robot.py --guard-drive --manual-world-x --guided-setup --weights <local.pt> --motor-ids <FL RL FR RR> --wheel-signs <FL RL FR RR>
 python test_real_robot.py --input frames.jsonl
 python test_real_robot.py --input -
@@ -28,11 +29,17 @@ import sys
 import time
 from pathlib import Path
 
-ALGORITHM_DIR = Path(__file__).resolve().parents[1] / "avoidance_side"
+# test_code is a sibling of avoidance_side in the Git repository.
+HERE = Path(__file__).resolve().parent
+ALGORITHM_DIR = HERE if (HERE / "config.py").is_file() else HERE.parent / "avoidance_side"
+sys.path.insert(0, str(ALGORITHM_DIR.parent))
 sys.path.insert(0, str(ALGORITHM_DIR))
+
 import config as cfg
 from coordinate_transform import (CoordinateResultBridge, resolve_front_calibration,
-                                  load_front_calibration, load_coordinate_provider)
+                                  load_front_calibration, load_coordinate_provider,
+                                  load_rear_calibration, project_rear_pixel,
+                                  rear_display_to_calibration_pixel, MQGuardAdapter, TeamMQReader, team_payload_preview)
 from prediction_side import PredictionSide, PredictionResult, CUTIN_DISTANCE
 from cutin_side import CutinSide
 
@@ -490,19 +497,20 @@ def manual_hardware(args):
 
 def open_camera(which, args):
     import cv2
+    width,height = (args.width,args.height) if which=='front' else (args.rear_width,args.rear_height)
     if which=='front' or args.rear_source!='picam':
         source=args.front_source if which=='front' else args.rear_source
         source=int(source) if str(source).isdigit() else source
         c=cv2.VideoCapture(source)
-        c.set(cv2.CAP_PROP_FRAME_WIDTH,args.width)
-        c.set(cv2.CAP_PROP_FRAME_HEIGHT,args.height)
+        c.set(cv2.CAP_PROP_FRAME_WIDTH,width)
+        c.set(cv2.CAP_PROP_FRAME_HEIGHT,height)
         c.set(cv2.CAP_PROP_BUFFERSIZE,1)
         if not c.isOpened():
             c.release(); raise RuntimeError(f'{which} USB camera unavailable')
         return c
     from picamera2 import Picamera2
     c=Picamera2()
-    c.configure(c.create_video_configuration(main={'size':(args.width,args.height),'format':'RGB888'}))
+    c.configure(c.create_video_configuration(main={'size':(width,height),'format':'RGB888'}))
     c.start(); return c
 
 
@@ -535,7 +543,9 @@ def camera_view(args):
         if not args.front_only: cams.append(open_camera('rear',args))
         while True:
             for name,c in zip(('front','rear'),cams):
-                frame,_=read_camera(c);cv2.imshow(name,frame)
+                frame,_=read_camera(c)
+                if name=='rear': frame=cv2.rotate(frame,cv2.ROTATE_180)
+                cv2.imshow(name,frame)
             if cv2.waitKey(1)&255 in (ord('q'),27): return 0
     finally:
         for c in cams: close_camera(c)
@@ -545,6 +555,84 @@ def camera_view(args):
 def calibration_inspect(path=None):
     """Inspect the active calibration (no camera or motor)."""
     return load_front_calibration(path)
+
+
+def inspect_calibrations(args):
+    path = resolve_front_calibration(args.coordinate_calib)
+    h, size = load_front_calibration(path)
+    print("FRONT:", path, size, h)
+    rear = load_rear_calibration(args.rear_calib)
+    print("REAR:", rear.path, rear.image_size)
+    print("H (ground):", rear.H)
+    print("H_worker (worker-foot diagnostic):", rear.H_worker)
+    print("Rear camera frame has not been registered to the guard frame.")
+
+
+def draw_rear_diagnostic(frame, calibration, model=None, args=None):
+    """Display rear-only calibration-local ground view. Never returns commands."""
+    import cv2
+    import numpy as np
+    size = (frame.shape[1], frame.shape[0])
+    if size != calibration.image_size:
+        raise ValueError(f"rear image {size} != calibration {calibration.image_size}")
+    # A diagnostic grid in the supplied H's local axes, not a road/global map.
+    scale = 200.0
+    x_min, x_max, y_min, y_max = -.6, .6, .10, 2.5
+    A = np.array([[scale, 0, -x_min*scale],
+                  [0, -scale, y_max*scale], [0, 0, 1]], dtype=float)
+    bev = cv2.warpPerspective(frame, A @ calibration.H,
+        (round((x_max-x_min)*scale), round((y_max-y_min)*scale)))
+    # Detection/display uses upright image; H and H_worker use original raw pixels.
+    image = cv2.rotate(frame, cv2.ROTATE_180)
+    if model is not None:
+        result = model.predict(image, classes=[args.person_class], conf=args.confidence,
+                               imgsz=320, verbose=False)[0]
+        boxes = result.boxes
+        if boxes is not None:
+            for x1,y1,x2,y2 in boxes.xyxy.cpu().numpy():
+                u, v = float((x1+x2)/2), float(y2)
+                cv2.rectangle(image,(int(x1),int(y1)),(int(x2),int(y2)),(0,255,0),2)
+                if v >= size[1]-2:
+                    continue  # clipped feet do not provide trustworthy ground point
+                try:
+                    raw_u,raw_v = rear_display_to_calibration_pixel(u,v,frame_size=size)
+                    a,b = project_rear_pixel(calibration,raw_u,raw_v,frame_size=size,worker=True)
+                    label=f"local ({a:.2f}, {b:.2f}) m"
+                    cv2.putText(image,label,(int(x1),max(20,int(y1)-8)),
+                                cv2.FONT_HERSHEY_SIMPLEX,.55,(0,255,0),2)
+                    print("REAR H_worker (local):",a,b,flush=True)
+                except ValueError:
+                    pass
+    cv2.putText(image,"REAR: LOCAL FRAME / NOT USED FOR CONTROL",(10,25),
+                cv2.FONT_HERSHEY_SIMPLEX,.65,(0,255,255),2)
+    cv2.imshow("Rear calibrated image",image)
+    cv2.imshow("Rear BEV (raw H, local axes)",bev)
+
+
+def rear_camera_test(args):
+    """Standalone rear calibrated preview, with optional local YOLO; no motors."""
+    import cv2
+    calibration = load_rear_calibration(args.rear_calib)
+    if (args.rear_width,args.rear_height) != calibration.image_size:
+        raise ValueError("rear capture must match 1280x720 calibration")
+    model = None
+    if args.weights:
+        from ultralytics import YOLO
+        if not Path(args.weights).is_file():
+            raise ValueError("provide local YOLO weights")
+        model = YOLO(args.weights)
+    camera = None
+    try:
+        camera = open_camera("rear",args)
+        while True:
+            frame,_ = read_camera(camera)
+            draw_rear_diagnostic(frame,calibration,model,args)
+            if cv2.waitKey(1)&255 in (ord("q"),27):
+                return 0
+    finally:
+        if camera is not None:
+            close_camera(camera)
+        cv2.destroyAllWindows()
 
 
 def guided_guard_setup():
@@ -592,8 +680,8 @@ def guided_guard_setup():
 def camera_run(args, drive=False):
     """Use the supplied FRONT CoordinateProcessor, raw rear preview only.
 
-    The new pan90/tilt10 NPZ is the active front calibration. Rear
-    must not be used as metric feedback until separately calibrated. No
+    The new pan90/tilt10 NPZ is the active front calibration. Rear has its
+    own calibration, but is diagnostic-only until frame registration. No
     absolute chassis X is available from coordinate.py. Supervised pulses
     optionally accept independently measured world X; no synthetic odometry.
     """
@@ -642,7 +730,13 @@ def camera_run(args, drive=False):
         offset=(0.,0.) if cfg.FRONT_ORIGIN_OFFSET_LANE is None else tuple(cfg.FRONT_ORIGIN_OFFSET_LANE)
         print('PREVIEW ONLY: front calibration camera-origin coordinates, synthetic clearance settings; no motor.')
     if size!=(args.width,args.height): raise ValueError('set --width 640 --height 480 to match active front calibration')
-    print(f'FRONT calibration: {path}; {size}; rear is IMAGE ONLY')
+    print(f'FRONT calibration: {path}; {size}')
+    rear_calibration = None
+    if not args.front_only:
+        rear_calibration = load_rear_calibration(args.rear_calib)
+        if (args.rear_width,args.rear_height) != rear_calibration.image_size:
+            raise ValueError('rear capture resolution does not match calibration')
+        print(f'REAR calibration: {rear_calibration.path}; {rear_calibration.image_size}; diagnostic only')
     front=rear=motor=sonar=None; rows=[]; active=False; locked_id=None; finished=False
     moved=False; held=False; right_warning=None
     try:
@@ -672,10 +766,14 @@ def camera_run(args, drive=False):
                     cut.fault=True
                     print('STOP: right ultrasonic near or unknown; no pulse')
                     break
+            # Process rear diagnostics before capturing the front control frame;
+            # never extend a stale front frame's permitted lifetime.
+            if rear is not None:
+                rear_frame,_=read_camera(rear)
+                # Extra rear YOLO only in diagnostic mode; no rear detections enter PWM.
+                draw_rear_diagnostic(rear_frame,rear_calibration,None if drive else model,args)
             frame,t=read_camera(front)
             if (frame.shape[1],frame.shape[0])!=size:raise ValueError('front image size not identical to calibration')
-            if rear is not None:
-                rear_frame,_=read_camera(rear);cv2.imshow('Rear (visual only, no calibration)',rear_frame)
             boxes=[]
             if model is not None:
                 result=model.predict(frame,classes=[args.person_class],conf=args.confidence,imgsz=320,verbose=False)[0]
@@ -783,6 +881,12 @@ def preflight(args):
             print(f'{name:32} OK {size}')
         except (OSError, ValueError, KeyError, ImportError) as exc:
             print(f'{name:32} NOT READY: {exc}')
+    try:
+        rear = load_rear_calibration()
+        print(f'{cfg.REAR_CALIBRATION:32} OK {rear.image_size} (H and H_worker)')
+    except (OSError, ValueError, KeyError, ImportError) as exc:
+        print(f'{cfg.REAR_CALIBRATION:32} NOT READY: {exc}')
+    print('Rear coordinate frame verified:',cfg.REAR_COORDINATE_FRAME_VERIFIED)
     print(f'Board: {cfg.STRAIGHT_TEST_LENGTH:.2f} x {cfg.AREA_WIDTH:.2f} m')
     print(f'Robot: {cfg.ROBOT_LENGTH:.5f} x {cfg.ROBOT_WIDTH:.5f} m')
     print('Risk: 0.20 m, early approach:',cfg.APPROACH_DISTANCE,'m')
@@ -850,6 +954,88 @@ def axis_check(args):
         motor.stop()
 
 
+def mq_interface_check():
+    """Inspect the installed team's API; no MQ connection or motor output."""
+    from communication.MQ import MQ
+    from communication import interface, topics
+    print("MQ class:", MQ)
+    print("recv callable:",callable(getattr(interface,"recv",None)))
+    print("send callable in interface:",callable(getattr(interface,"send",None)))
+    for key in ("MQ_WORKER_TOPIC_NAME","MQ_FRONT_WORKER_TOPIC_NAME",
+                "MQ_REAR_WORKER_TOPIC_NAME","MQ_ROBOT_TOPIC_NAME",
+                "MQ_ULTRASONIC_TOPIC_NAME","MQ_GUARD_OUTPUT_TOPIC_NAME"):
+        name=getattr(cfg,key,None)
+        print(key, name, "FOUND" if name is not None and hasattr(topics,name) else "UNCONFIRMED")
+    print("Schema check callable:",callable(getattr(topics,"check",None)))
+    print("No connection or output created. Current schema has no guard output topic.")
+    return 0
+
+
+def mq_monitor(args):
+    """Passive live subscriber using the supplied MQ/topics/interface modules."""
+    from communication.MQ import MQ
+    from communication.interface import recv
+    from communication import topics
+    names = cfg.MQ_MONITOR_TOPIC_NAMES
+    subscriptions = [getattr(topics, name) for name in names]
+    mq = MQ(topics=subscriptions)
+    reader = TeamMQReader(mq, {}, recv, check_fn=topics.check)
+    started = time.monotonic()
+    seen = set()
+    print("MQ receive only: existing broker required; no output or motor commands.")
+    try:
+        while time.monotonic() - started < args.mq_seconds:
+            states = {name: reader.read(topic)
+                      for name, topic in zip(names, subscriptions)}
+            seen.update(name for name, state in states.items()
+                        if state["fresh"] and state["schema_valid"] is True)
+            preview=team_payload_preview(states,line_y=cfg.ROAD_LINE,road_side=cfg.ROAD_SIDE)
+            print(json.dumps(dict(topics=states,preview=preview),
+                             ensure_ascii=False,allow_nan=False),flush=True)
+            time.sleep(.2)
+    finally:
+        mq.close()
+    print("Fresh, schema-valid topics observed:", ", ".join(sorted(seen)) or "NONE")
+    return 0 if seen else 1
+
+
+def mq_replay(args):
+    """Replay recorded snapshots using injected recv; never imports MQ/GPIO/motors.
+
+    JSONL: {now_ts, worker, robot, ultrasonic, area_clear}. Worker may be a
+    synchronized workers list envelope; robot and ultrasonic keep source t.
+    Use --demo-geometry only for synthetic offline examples.
+    """
+    bridge=StationaryGuardTest(demo=args.demo_geometry).bridge
+    cache={}
+    def recv_mock(mq,cache,topic):
+        return cache.get(topic)
+    adapter=MQGuardAdapter(bridge,mq=None,cache=cache,recv_fn=recv_mock,
+                          worker_topic="worker",robot_topic="robot",
+                          ultrasonic_topic="ultrasonic")
+    source=sys.stdin if args.mq_replay=="-" else open(args.mq_replay,encoding="utf-8")
+    rows=[]
+    try:
+        for line in source:
+            if not line.strip(): continue
+            frame=json.loads(line)
+            cache.clear()
+            cache.update(worker=frame.get("worker"),robot=frame.get("robot"),
+                         ultrasonic=frame.get("ultrasonic"))
+            output=adapter.step(now_ts=frame.get("now_ts"),area_clear=frame.get("area_clear"))
+            rows.append(output)
+            print(json.dumps(output,ensure_ascii=False,allow_nan=False),flush=True)
+            if output["mode"]=="STOP": break
+    finally:
+        if source is not sys.stdin: source.close()
+        if rows:
+            path=Path(args.csv);path.parent.mkdir(parents=True,exist_ok=True)
+            with path.open("w",newline="",encoding="utf-8") as f:
+                w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
+    print("MQ REPLAY: no live transport or motor output")
+    return 0 if rows and rows[-1]["mode"]!="STOP" else 1
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     group=p.add_mutually_exclusive_group()
@@ -859,16 +1045,25 @@ def main():
     group.add_argument('--motor-check',action='store_true',help='Supervised lifted-wheel direction check')
     group.add_argument('--hardware',action='store_true',help='Supervised manual measured-position pulse test')
     group.add_argument('--camera-view',action='store_true',help='Show dual camera video only, no motor')
+    group.add_argument('--rear-camera',action='store_true',help='Rear calibration diagnostic, optional YOLO, no motor')
     group.add_argument('--inspect-calib',action='store_true',help='Validate provided calibration files, no camera')
     group.add_argument('--camera',action='store_true',help='Front coordinate.py YOLO + rear visual monitoring, no motor')
     group.add_argument('--camera-drive','--guard-drive',dest='camera_drive',action='store_true',
                        help='Actual supervised camera-based guard pulse with independently measured chassis X')
     group.add_argument('--ultrasonic-test',action='store_true',help='BCM 23/24 sensor warning diagnostic, no motor')
+    group.add_argument('--mq-monitor',action='store_true',help='Passive live subscriber, no motor or publish')
+    p.add_argument('--mq-seconds',type=float,default=10.0,help='MQ monitor duration in seconds')
+    group.add_argument('--mq-check',action='store_true',help='Inspect installed team communication API without connecting')
+    group.add_argument('--mq-replay',help='Replay MQ-shaped JSONL snapshots (no motor)')
+    p.add_argument('--demo-geometry',action='store_true',help='Synthetic geometry for MQ replay only')
     p.add_argument('--guided-setup',action='store_true',help='Collect verified measurements for this camera drive trial only')
     p.add_argument('--right-ultrasonic',action='store_true',help='Read right sensor; in physical camera drive block pulses when near or invalid')
     p.add_argument('--axis',choices=('forward','left','right'),default='forward')
     p.add_argument('--front-source',default='0')
     p.add_argument('--rear-source',default='picam')
+    p.add_argument('--rear-width',type=int,default=cfg.REAR_COORDINATE_IMAGE_SIZE[0])
+    p.add_argument('--rear-height',type=int,default=cfg.REAR_COORDINATE_IMAGE_SIZE[1])
+    p.add_argument('--rear-calib',help='Rear calibration override; default calib_rear.npz')
     p.add_argument('--width',type=int,default=cfg.COORDINATE_IMAGE_SIZE[0])
     p.add_argument('--height',type=int,default=cfg.COORDINATE_IMAGE_SIZE[1])
     p.add_argument('--coordinate-calib',help='Front calibration override for preview; default: calib_pan90_tilt10.npz')
@@ -884,6 +1079,18 @@ def main():
     group.add_argument('--input',help='Recorded JSONL frames; - for stdin. Replay, no motor output.')
     p.add_argument('--csv',default='results/stationary_guard.csv')
     args=p.parse_args()
+    if args.demo_geometry and not args.mq_replay:
+        p.error("--demo-geometry applies only to --mq-replay")
+    if args.mq_check or args.mq_replay or args.mq_monitor:
+        try:
+            if args.mq_monitor:
+                if not math.isfinite(args.mq_seconds) or args.mq_seconds <= 0:
+                    raise ValueError("positive finite --mq-seconds required")
+                return mq_monitor(args)
+            return mq_interface_check() if args.mq_check else mq_replay(args)
+        except (ImportError,RuntimeError,OSError,ValueError,TypeError,KeyError) as exc:
+            print("MQ TEST STOP:",exc,file=sys.stderr)
+            return 2
     if args.guided_setup and not args.camera_drive:
         p.error("--guided-setup applies only to --guard-drive")
     if args.right_ultrasonic and not (args.camera or args.camera_drive):
@@ -895,15 +1102,15 @@ def main():
         except (ImportError, RuntimeError, OSError, ValueError) as exc:
             print("ULTRASONIC TEST STOP:", exc, file=sys.stderr)
             return 2
-    if args.preflight or not any((args.demo,args.motor_check,args.axis_check,args.hardware,args.camera_view,args.inspect_calib,args.camera,args.camera_drive,args.input)):
+    if args.preflight or not any((args.demo,args.motor_check,args.axis_check,args.hardware,args.camera_view,args.rear_camera,args.inspect_calib,args.camera,args.camera_drive,args.input)):
         return preflight(args)
-    if args.inspect_calib or args.camera_view or args.camera or args.camera_drive:
+    if args.inspect_calib or args.camera_view or args.rear_camera or args.camera or args.camera_drive:
         try:
             if args.inspect_calib:
-                path=resolve_front_calibration(args.coordinate_calib)
-                h,size=calibration_inspect(path);print(path,size,h)
+                inspect_calibrations(args)
                 return 0
             if args.camera_view: return camera_view(args)
+            if args.rear_camera: return rear_camera_test(args)
             return camera_run(args,drive=args.camera_drive)
         except (ValueError,TypeError,KeyError,ImportError,RuntimeError,OSError,KeyboardInterrupt,EOFError) as exc:
             print('CAMERA STOP:',exc,file=sys.stderr);return 2

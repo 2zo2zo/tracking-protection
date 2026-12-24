@@ -21,7 +21,7 @@ from communication.interface import send
 from communication.topics import CONES
 
 HEF = HERE / "best_cone.hef"
-CALIB = HERE.parent / "coordinate" / "calib_pan90_tilt10.npz"
+CALIB = HERE.parent / "coordinate" / "calib_front.npz"
 SCORE = 0.5     # 이보다 확신이 낮으면 무시
 PAD = 80        # 640x480 화면 위아래를 채워 640x640으로 만듦 (학습 때처럼 비율 유지) [px]
 

@@ -25,7 +25,7 @@ from coordinate.coordinate import CoordinateProcessor
 from manual.driving.mode1_pipeline import Mode1Pipeline
 
 # 시작할 때 실제 전방 카메라 보정 파일을 읽는다.
-pipeline = Mode1Pipeline(CoordinateProcessor(calib="coordinate/calib.npz"))
+pipeline = Mode1Pipeline(CoordinateProcessor(calib="coordinate/calib_front.npz"))
 
 def camera_tick(camera, detect_workers, ack_id=None, done_id=None):
     ok, frame = camera.read()
@@ -121,14 +121,14 @@ pi2의 640×480, 80/120 cm 기준점 보정 행렬과 정확히 일치할 때만
 카메라를 움직였거나 보정 파일을 교체했다면 프로그램을 재시작하고 새 측정으로 검증한다.
 
 `check_floor.py`의 노란 십자는 원래 클릭 위치, 초록 눈금은 보정한 거리다.
-`person_preview.py --floor calib.npz --show`는 차선 없이 기체 좌표만 표시한다.
+`person_preview.py --floor calib_front.npz --show`는 차선 없이 기체 좌표만 표시한다.
 두 스크립트를 단독 복사할 때는 같은 폴더에 `floor_offset.py`도 복사한다.
 `Mode1Pipeline`은 제어기에 전달할 primary.x에 한 번 적용한다.
 공용 coordinate.py와 Mode1Controller.update() 단독 호출은 원래 좌표를 유지한다.
 
 ### 일반 바닥에서 사람 추종 명령 확인
 
-`python3 person_preview.py --source 0 --show --floor calib.npz --follow-preview`
+`python3 person_preview.py --source 0 --show --floor calib_front.npz --follow-preview`
 
 같은 폴더에 `floor_offset.py`, `PPC.py`, `motor_command.py`가 필요하다.
 화면의 DRY RUN 명령은 (전진, 좌측, 회전) 순서이며 모터로 보내지 않는다.
@@ -148,7 +148,7 @@ COCO의 person만 사용하며 발 위치는 사람 박스 아래쪽 중앙으�
 `floor_trial.py`도 복사하고 기존 `mecanum.py`가 있는 폴더에서 실행한다.
 
 ```bash
-python3 person_preview.py --source 0 --show --floor calib.npz --run-trial
+python3 person_preview.py --source 0 --show --floor calib_front.npz --run-trial
 ```
 
 한 명이 전방 70 cm 중앙에 서고 화면에서 좌표를 확인한 후 SPACE를 누른다.
@@ -186,7 +186,7 @@ RUN 이후 FRAME TIMEOUT은 마지막 유효 명령 계산 후 250 ms 동안 새
 ### 일반 바닥에서 연속 추종
 
 ```bash
-python3 person_preview.py --source 0 --show --floor calib.npz --check-trial --continuous --retry-once
+python3 person_preview.py --source 0 --show --floor calib_front.npz --check-trial --continuous --retry-once
 ```
 
 실차에서는 `--check-trial`을 `--run-trial`로 바꾼다. `--continuous`는

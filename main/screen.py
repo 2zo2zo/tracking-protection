@@ -36,7 +36,7 @@ from manual.driving.follow import Follow
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
-CALIB = {"front": ROOT / "coordinate" / "calib_pan90_tilt10.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
+CALIB = {"front": ROOT / "coordinate" / "calib_front.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
 coord.BOARD_COLOR.update(s_max=100, v_min=80)      # 어두운 흰 바닥에서도 테이프를 찾게 (cutin_test.py와 같은 값)
 PERSON_SCORE = 0.5   # 이보다 확신이 낮은 사람은 무시
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]

@@ -4,7 +4,7 @@
 
 ## 1. 준비
 
-- [ ] 카메라 보정 파일: 전방 `coordinate/calib.npz`, 후방 `coordinate/calib_rear.npz`
+- [ ] 카메라 보정 파일: 전방 `coordinate/calib_front.npz`, 후방 `coordinate/calib_rear.npz`
 - [ ] `driving.py`에 `PWM_MIN`과 속도 계수 입력 ([test_pwm.md](test_pwm.md), [test_speed.md](test_speed.md))
 - [ ] 로봇에 `raspbot_setup`, `numpy`, `opencv-python` 설치
 - [ ] 모터나 카메라를 쓰는 다른 프로그램 종료

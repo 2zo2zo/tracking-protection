@@ -23,7 +23,7 @@
 #     res = proc.process(frame, detections, t=time.time())
 #     res.primary      # Worker(id, x, y, vx, vy, src, in_lane, ...) 또는 None
 #     res.robot        # {"ok", "y"(차선 중앙 기준 로봇 횡위치, 왼쪽 +), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
-#     res.to_dict()    # avoidance_rear / avoidance_side 로 넘길 dict (JSON 가능)
+#     res.to_dict()    # auto/avoidance_rear / auto/avoidance_side 로 넘길 dict (JSON 가능)
 #   ZeroMQ로 보내기: CoordinateProcessor(calib, mq=MQ()) → process()할 때마다 LANE, WORKERS를 보냄. 받는 쪽은 recv(mq, cache, LANE)
 #   한 줄로: coordinate.process(frame, detections, t)  (처음 부를 때 calib.npz로 자동 생성)
 #

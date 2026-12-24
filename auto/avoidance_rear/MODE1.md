@@ -1,10 +1,10 @@
 # 모드 1 추종 제어기 연동
 
-프로젝트 루트에서 `python3 -B -m unittest discover -s tests -v`로 모의 입력을 검증한다.
+프로젝트 루트에서 `python3 -B -m unittest discover -s test_code -p "test_mode1*.py" -v`로 모의 입력을 검증한다.
 실차 설정과 끼어들기 모듈의 신호 규약은 팀 검증 전이다.
 
 ```python
-from avoidance_rear.mode1_follow import Mode1Controller
+from auto.avoidance_rear.mode1_follow import Mode1Controller
 
 controller = Mode1Controller()  # 세션마다 한 번 생성
 

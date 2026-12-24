@@ -27,7 +27,7 @@ def resolve_front_calibration(path=None):
     elif path is not None and name.is_file():
         candidates = (name,)
     else:
-        candidates = (here.parent / "coordinate" / name, here / name)
+        candidates = (here.parents[1] / "coordinate" / name, here / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -70,7 +70,7 @@ def resolve_rear_calibration(path=None):
     elif path is not None and name.is_file():
         candidates = (name,)
     else:
-        candidates = (here.parent / "coordinate" / name, here / name)
+        candidates = (here.parents[1] / "coordinate" / name, here / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -151,7 +151,7 @@ def rear_local_to_robot(a, b):
 def load_coordinate_provider():
     """Use the team's coordinate/coordinate.py, or existing standalone copy."""
     here = Path(__file__).resolve().parent
-    paths = (here.parent / "coordinate" / "coordinate.py", here / "coordinate.py")
+    paths = (here.parents[1] / "coordinate" / "coordinate.py", here / "coordinate.py")
     filename = next((p for p in paths if p.is_file()), None)
     if filename is None:
         raise FileNotFoundError("coordinate.py missing (team coordinate folder or standalone copy)")

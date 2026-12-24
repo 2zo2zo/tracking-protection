@@ -2,7 +2,7 @@
 
 # 변수
 LANE_MARGIN = 0.20    # 복귀할 때 차선에서 떨어질 거리 [m]. 끼어들기 시작 판단은 PPC가 함
-NORMAL_SPEED = 0.334  # 모터값 50일 때 속도 [m/s]. avoidance_side/config.py의 앞으로 갈 때 실측값 (옆으로는 안 재 봄). LOW_PWM을 바꾸면 같이 바꿀 것
+NORMAL_SPEED = 0.334  # 모터값 50일 때 속도 [m/s]. auto/avoidance_side/config.py의 앞으로 갈 때 실측값 (옆으로는 안 재 봄). LOW_PWM을 바꾸면 같이 바꿀 것
 FAST_SPEED = NORMAL_SPEED      # 끼어들 때 앞으로 가는 속도 [m/s]. 더 빠르게 하려면 올림 (모터값도 같은 비율로 커짐)
 LANE_OK_FRAMES = 3    # 차선 유실 후 정지를 풀기 위한 연속 정상 인식 프레임 수
 LANE_COAST = 0.5      # 차선을 놓쳐도 이 시간까지는 위치를 추정해 저속으로 계속 감 [s]. 0이면 바로 정지

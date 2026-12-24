@@ -39,7 +39,7 @@ def draw(frame, data, fps):
         text = "too close?" if c["distance"] is None else f"{c['distance'] * 100:.0f}cm"
         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 140, 255), 2)
         cv2.putText(frame, f"{text} {c['score']:.2f}", (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-    cv2.putText(frame, f"FPS {fps:.1f}  count {data['count']}", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
+    cv2.putText(frame, f"FPS {fps:.1f}  count {len(data['cones'])}", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
 
 
 def main():

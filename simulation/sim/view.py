@@ -44,6 +44,10 @@ class View:
             x1, x2, y1, y2 = v.box
             if x1 <= x <= x2 and y1 <= y <= y2:
                 return v
+        half = self.cfg["SIM"]["CONE"]["BASE"] / 2
+        for o in reversed(w.cones):
+            if abs(o.x - x) <= half and abs(o.y - y) <= half:
+                return o
         return None
 
     def handle_events(self):
@@ -57,6 +61,10 @@ class View:
                 self.sim.crowd.add()
             if e.type == pygame.KEYDOWN and e.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
                 self.sim.crowd.remove()
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_o:
+                self.sim.cones.add()
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_p:
+                self.sim.cones.remove()
             if e.type == pygame.KEYDOWN and e.key == pygame.K_v:
                 self.sim.traffic.add()
             if e.type == pygame.KEYDOWN and e.key == pygame.K_n:
@@ -119,6 +127,13 @@ class View:
             pygame.draw.polygon(self.overlay, CONE_COLOR, [self.px(*p) for p in pts])
         scr.blit(self.overlay, (0, 0))
 
+        cone = c["SIM"]["CONE"]     # 라바콘: 판, 흰 띠, 꼭대기
+        half, paint = cone["BASE"] / 2, [round(v * 255) for v in cone["COLOR"]]
+        for o in w.cones:
+            pygame.draw.rect(scr, paint, self._rect(o.x - half, o.y - half, o.x + half, o.y + half))
+            pygame.draw.circle(scr, WHITE, self.px(o.x, o.y), round(cone["BOTTOM_DIAMETER"] / 2 * self.scale))
+            pygame.draw.circle(scr, paint, self.px(o.x, o.y), round(cone["TOP_DIAMETER"] * self.scale))
+
         # 테두리: 초록 = 카메라에 보임, 주황 = 앞사람에게 가려짐, 회색 = 화각 밖
         colors = {"seen": GREEN, "hidden": ORANGE, "out": GRAY}
         radius = round(c["SIM"]["WORKER_RADIUS"] * self.scale)
@@ -169,6 +184,7 @@ class View:
                        + (" (0~3 키)" if sim.risk_test else ""), 480, top + 8)
             self._text(sim.risk_text(), 480, top + 34)
         speed = "무작위" if sim.traffic.speed is None else kmh(self.cfg, sim.traffic.speed)
+        self._text(f"O/P: 라바콘 추가/빼기 ({len(w.cones)}개)", 670, top + 60, GRAY)
         self._text(f"스페이스: 작업자 움직임 {'끄기' if sim.crowd.moving else '켜기'} / +/-: 인원 / V/N/B: 차량 추가/연속/멈춤 / [ ]: 차속, M: 무작위 (지금 {speed})", 12, top + 88, GRAY)
 
     def close(self):

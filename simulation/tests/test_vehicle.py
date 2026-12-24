@@ -180,8 +180,8 @@ def test_rear_camera_reports_front_of_car(world):
 
 
 def test_front_camera_reports_back_after_passing(world):
-    v = place(world, world.x + 0.9 + world.cfg["SIM"]["VEHICLE"]["LENGTH"])     # 전방 카메라가 좁아 이만큼 멀어져야 보인다
-    assert world.detections("front", 1.0)["objects"][0]["ground"] == pytest.approx(world.to_robot(world.x + 0.9, v.y))
+    v = place(world, world.x + 1.2 + world.cfg["SIM"]["VEHICLE"]["LENGTH"])     # 전방 카메라가 좁아 이만큼 멀어져야 보인다
+    assert world.detections("front", 1.0)["objects"][0]["ground"] == pytest.approx(world.to_robot(world.x + 1.2, v.y))
 
 
 def test_worker_and_car_hide_each_other(world):

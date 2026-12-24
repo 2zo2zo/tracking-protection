@@ -95,6 +95,19 @@ def test_worker_optional_keys():
             m.make_worker(*base, **{**bad, "enter_prob": bad.get("enter_prob") or -1})
 
 
+def test_cones_are_optional():
+    cone = m.make_cone(1, .62, -.18, False)
+    assert cone == {"id": 1, "x": .62, "y": -.18, "visible": False}
+    assert "cones" not in m.make_workers([], None)
+    for cones in ([], [cone]):
+        msg = m.make_workers([], None, cones=cones)
+        assert msg["cones"] == cones and m.validate("workers", msg) == []
+    for bad in ({"id": 1.5}, {"x": None}, {"visible": 1}, {"zone": "block"}):
+        assert len(m.validate("workers", m.make_workers([], None, cones=[{**cone, **bad}]))) == 1
+    assert m.validate("workers", {**m.make_workers([], None), "cones": None})
+    assert m.validate("workers", m.make_workers([], None, cones=[{"id": 1, "x": 0, "y": 0}]))
+
+
 def test_validate_missing_key_and_non_object():
     assert m.validate("odom", {"t": 1, "x": 0, "y": 0}) == ["yaw: 키 없음"]
     assert m.validate("odom", None) and m.validate("odom", [1]) and m.validate("nope", {})

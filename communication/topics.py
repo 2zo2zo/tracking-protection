@@ -2,6 +2,7 @@
 WORKER = "perception.worker"        # worker_id, worker_x, worker_y
 LANE = "perception.lane"            # robot_d, lane_detected
 OBSTACLE = "perception.obstacle"    # obstacle_x, obstacle_y, distance
+CONE = "perception.cone"            # detected, count, t, cones [{distance, x, y [m], bbox, score}]
 ULTRASONIC = "sensor.ultrasonic"    # side_d
 
 # 작업자 추적 및 예측

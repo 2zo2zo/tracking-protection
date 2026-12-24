@@ -1,14 +1,159 @@
 """Predictive fixed-heading guard path, discrete measured-PWM model.
-Offline only: no motor output or validated braking model.
+No motor output or validated braking model. Right proximity alarm uses
+BCM 23/24 gpiozero sensor readings and optional hardware callbacks.
 """
 from dataclasses import dataclass
 import math
+import time
 from heapq import heappush, heappop
 from itertools import count
 
 import config as cfg
 from target_position import calculate_target
 from prediction_side import CUTIN_DISTANCE
+
+
+# Right ultrasonic distance is expressed in centimetres, not metres.
+RIGHT_ALERT_DISTANCE_CM = 5.0
+RIGHT_BUZZER_DURATION_S = 1.5
+RIGHT_RED_LED_PERIOD_S = 1.0
+RIGHT_RED_LED_ON_S = 0.5
+
+# BCM numbering (not the header pin numbers).
+RIGHT_ULTRASONIC_TRIGGER_GPIO = 23
+RIGHT_ULTRASONIC_ECHO_GPIO = 24
+RIGHT_ULTRASONIC_MAX_DISTANCE_M = 4.0
+RIGHT_ULTRASONIC_OUT_OF_RANGE_CM = 399.0
+
+
+class RightUltrasonicSensor:
+    """Own the additional right-side sensor; no GPIO access on module import.
+
+    The gpiozero distance property is in metres and may wait for its initial
+    measurement queue. Do not call it in a time-critical motor-control loop.
+    This adapter cannot guarantee echo freshness from a cached/filtered
+    gpiozero value. A 4 m saturation is unknown, not proof of a clear path.
+    """
+
+    def __init__(self, *, sensor_factory=None):
+        if sensor_factory is None:
+            from gpiozero import DistanceSensor
+            sensor_factory = DistanceSensor
+        self._sensor = sensor_factory(
+            echo=RIGHT_ULTRASONIC_ECHO_GPIO,
+            trigger=RIGHT_ULTRASONIC_TRIGGER_GPIO,
+            max_distance=RIGHT_ULTRASONIC_MAX_DISTANCE_M,
+        )
+
+    def read_cm(self):
+        """Return a valid finite positive distance in cm, otherwise None."""
+        if self._sensor is None:
+            return None
+        try:
+            cm = float(self._sensor.distance) * 100.0
+        except (OSError, RuntimeError, TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(cm) or not 0.0 < cm < RIGHT_ULTRASONIC_OUT_OF_RANGE_CM:
+            return None
+        return cm
+
+    def close(self):
+        if self._sensor is not None:
+            sensor, self._sensor = self._sensor, None
+            sensor.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+
+
+@dataclass(frozen=True)
+class RightWarningResult:
+    """Separate proximity-warning output; does not change guard mode or PWM."""
+    distance_cm: float | None
+    sensor_valid: bool
+    proximity_detected: bool  # Last valid near/far state; not human classification.
+    buzzer_on: bool
+    red_led_on: bool
+
+
+class RightProximityWarning:
+    """Non-blocking 5 cm proximity alert, updated each control cycle.
+
+    Buzzer: 1.5 s once per new near episode (even if target leaves early).
+    LED: 0.5 s on, 0.5 s off while near; off after a valid far reading.
+    None, NaN, zero and negative sensor values are invalid, not clear.
+    If input is invalid, preserve the last valid proximity state; report
+    sensor_valid=False so the caller can handle sensor loss independently.
+    """
+
+    def __init__(self):
+        self._near = False
+        self._near_since = None
+        self._buzzer_until = None
+        self._last_t = None
+        self._written_buzzer = None
+        self._written_led = None
+
+    def update(self, distance_cm, *, now_ts=None):
+        t = time.monotonic() if now_ts is None else float(now_ts)
+        if not math.isfinite(t) or (self._last_t is not None and t < self._last_t):
+            raise ValueError("invalid ultrasonic warning time")
+        self._last_t = t
+        try:
+            if isinstance(distance_cm, bool):
+                raise ValueError("invalid distance")
+            d = float(distance_cm)
+            valid = math.isfinite(d) and d > 0.0
+        except (TypeError, ValueError, OverflowError):
+            d, valid = None, False
+
+        if valid:
+            near = d <= RIGHT_ALERT_DISTANCE_CM
+            if near and not self._near:
+                self._near_since = t
+                self._buzzer_until = t + RIGHT_BUZZER_DURATION_S
+            if not near:
+                self._near_since = None
+            self._near = near
+
+        buzzer = self._buzzer_until is not None and t < self._buzzer_until
+        led = False
+        if self._near and self._near_since is not None:
+            phase = (t - self._near_since) % RIGHT_RED_LED_PERIOD_S
+            led = phase < RIGHT_RED_LED_ON_S
+        return RightWarningResult(d if valid else None, valid, self._near,
+                                  buzzer, led)
+
+    def apply(self, result, *, set_buzzer, set_red_led):
+        """Write boolean levels on changes only; use verified hardware APIs.
+
+        Callbacks must implement ON/OFF, not toggle. Do not pass a blocking
+        1.5-second buzzer function. The control loop owns the output timing.
+        A shared alarm output must be arbitrated by behavior_manager.
+        """
+        if not callable(set_buzzer) or not callable(set_red_led):
+            raise TypeError("both warning output callbacks must be callable")
+        if result.buzzer_on != self._written_buzzer:
+            set_buzzer(result.buzzer_on)
+            self._written_buzzer = result.buzzer_on
+        if result.red_led_on != self._written_led:
+            set_red_led(result.red_led_on)
+            self._written_led = result.red_led_on
+
+    def shutdown(self, *, set_buzzer, set_red_led):
+        """Request both outputs OFF on orderly shutdown."""
+        try:
+            set_buzzer(False)
+            self._written_buzzer = False
+        finally:
+            set_red_led(False)
+            self._written_led = False
+            self._near = False
+            self._near_since = self._buzzer_until = self._last_t = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +224,22 @@ class CutinSide:
         self.tolerance = tolerance
         self.dt = dt
         self.active = self.fault = False
+        self.right_warning = RightProximityWarning()
+
+    def update_right_warning(self, distance_cm, *, now_ts=None,
+                             set_buzzer=None, set_red_led=None):
+        """Call independently each control tick, also during NORMAL/STOP.
+
+        Without callbacks this returns a pure warning decision.
+        Physical GPIO/buzzer/LED access belongs to the verified hardware layer.
+        """
+        if (set_buzzer is None) != (set_red_led is None):
+            raise ValueError("provide both warning callbacks or neither")
+        result = self.right_warning.update(distance_cm, now_ts=now_ts)
+        if set_buzzer is not None:
+            self.right_warning.apply(result, set_buzzer=set_buzzer,
+                                     set_red_led=set_red_led)
+        return result
 
     def reset(self):
         """Explicit supervised reset only."""
@@ -321,3 +482,34 @@ class CutinSide:
 
         cmd, speed, eta = planned
         return result("CUT_IN", "guard_move", target, cmd, speed, eta)
+
+def test_right_ultrasonic():
+    """Standalone Raspberry Pi test: sensor + printed warnings, no motors/outputs."""
+    warning = RightProximityWarning()
+    print("RIGHT ULTRASONIC: TRIG BCM 23, ECHO BCM 24 (Ctrl+C to quit)")
+    print("Diagnostic only: buzzer/LED levels are printed, not physically driven.")
+    try:
+        with RightUltrasonicSensor() as sensor:
+            while True:
+                result = warning.update(sensor.read_cm())
+                distance = ("UNKNOWN / OUT OF RANGE" if not result.sensor_valid
+                            else f"{result.distance_cm:.2f} cm")
+                print(f"distance={distance} | near={result.proximity_detected} "
+                      f"| buzzer={'ON' if result.buzzer_on else 'OFF'} "
+                      f"| red_led={'ON' if result.red_led_on else 'OFF'}",
+                      flush=True)
+                time.sleep(0.1)
+    except KeyboardInterrupt:
+        print("\nUltrasonic test stopped.")
+    return 0
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Side protection diagnostics (no motor output)")
+    parser.add_argument("--ultrasonic-test", action="store_true",
+                        help="Read BCM 23/24 and print warning outputs")
+    args = parser.parse_args()
+    if args.ultrasonic_test:
+        raise SystemExit(test_right_ultrasonic())
+    parser.print_help()

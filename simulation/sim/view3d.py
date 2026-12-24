@@ -17,7 +17,7 @@ from panda3d.core import (AmbientLight, AntialiasAttrib, BitMask32, Camera, Card
                           Filename, FrameBufferProperties, GraphicsOutput, GraphicsPipe, KeyboardButton, LineSegs, PerspectiveLens, Plane, PlaneNode, Point3, SamplerState, TextNode,
                           Texture, TransparencyAttrib, Vec3, WindowProperties)
 
-from sim import car_model, robot_model, shapes  # noqa: E402
+from sim import car_model, cone_model, robot_model, shapes  # noqa: E402
 from sim.sound import Buzzer  # noqa: E402
 from sim.teleop import drive, screen_to_robot  # noqa: E402
 from sim.traffic import kmh  # noqa: E402
@@ -32,6 +32,7 @@ ORANGE = (1.0, 0.5, 0.0, 1)
 MOVE_NAMES = {"to_line": "라인 쪽", "away": "멀어짐", "along": "라인 따라", "still": "멈춤"}
 ZONE_COLORS = {"observe": (0.16, 0.42, 0.92), "approach": (0.98, 0.78, 0.10), "block": (0.88, 0.12, 0.12)}
 LABEL_Z, LABEL_SCALE = 0.33, 0.019      # 이름표의 높이(작업자 머리 위)와 글자 크기 (m)
+CONE_LABEL_Z = 0.15     # 라바콘 이름표의 높이
 MARKS = {"seen": GREEN, "hidden": ORANGE, "out": GRAY}
 VIEWS = {   # 이름: (보는 방향, 내려보는 각도, 거리, 로봇을 따라가는가)
     "전체": (90, 44, 2.95, False),
@@ -111,13 +112,14 @@ class View3D:
         v = self.cfg["SIM"]["VEHICLE"]
         self.car_size = v["LENGTH"], v["WIDTH"], v["HEIGHT"]
         self.cars = []      # [(모형, 속도 글자)]. 필요한 만큼 만들어 다시 쓴다
+        self.cone_nodes = []    # 라바콘의 모형. 필요한 만큼 만들어 다시 쓴다
         self.flat = None
         self._sensors()
         # 2모드의 follow_goal: 따라가는 작업자(굵은 고리)와 목표 위치(로봇 크기의 네모)
         self.target_mark = self._overlay(shapes.ring(0.075, 0.09), self.render, (0.10, 0.35, 0.95, 0.9), 0.008)
         self.goal_mark = self._overlay(shapes.box(self.cfg["ROBOT_LENGTH"], self.cfg["ROBOT_WIDTH"], 0.0004), self.render,
                                        (0.10, 0.35, 0.95, 0.35), 0.008)
-        self.show_tracks, self.track_nodes = True, []       # worker_tracker의 추적 결과
+        self.show_tracks, self.track_nodes, self.cone_marks = True, [], []      # worker_tracker가 추적한 작업자와 라바콘
         self._leds()
         self.buzzer = Buzzer(sim.board is not None and not offscreen and self.cfg["SIM"]["PARTS"]["BUZZER_SOUND"])
         self._robot_cameras()
@@ -493,15 +495,18 @@ class View3D:
             lines = LineSegs(name)
             lines.setThickness(2)
             for o in objects:
-                lines.setColor(*(GREEN if o["cls"] == "person" else RED))
+                lines.setColor(*{"person": GREEN, "cone": ORANGE}.get(o["cls"], RED))
                 x1, y1, x2, y2 = o["bbox"]
                 for i, (u, v) in enumerate(((x1, y1), (x2, y1), (x2, y2), (x1, y2), (x1, y1))):
                     p = (2 * (left + (right - left) * u / c["WIDTH"]) - 1, 0, 2 * (top - (top - bottom) * v / c["HEIGHT"]) - 1)
                     lines.drawTo(*p) if i else lines.moveTo(*p)
             self.box_nodes[name] = self.base.render2d.attachNewNode(lines.create())
             people = sum(o["cls"] == "person" for o in objects)
-            cars = len(objects) - people
-            self.pip_text[name].setText(f"{title}  YOLO {people}명" + (f" 차량 {cars}" if cars else ""))
+            cones = sum(o["cls"] == "cone" for o in objects)
+            cars = len(objects) - people - cones
+            short = title.rsplit(" ", 1)[0]     # 화각까지 쓰면 창을 넘칠 수 있다
+            self.pip_text[name].setText(f"{short}  YOLO {people}명" + (f" 차량 {cars}" if cars else "")
+                                        + (f" 라바콘 {cones}" if cones else ""))
 
     # ---------- 글자와 버튼 ----------
     def _text(self, parent, x, y, scale=0.042, align=TextNode.ALeft, color=(0.1, 0.1, 0.12, 1)):
@@ -529,8 +534,9 @@ class View3D:
         cars = [("차량 출발", traffic.add, []), ("차량 연속", traffic.toggle_auto, []), ("차량 멈춤", traffic.toggle_moving, []),
                 ("차속 -", traffic.change_speed, [-1]), ("차속 +", traffic.change_speed, [1]), ("차속 무작위", traffic.random_speed, [])]
         kw = {"text_font": self.font} if self.font else {}
-        for row, z in ((names, 0.245), (cars, 0.135)):      # 위 줄 = 시점과 작업자, 아래 줄 = 차량
-            x = 0.035
+        cones = [("라바콘 -", self.sim.cones.remove, []), ("라바콘 +", self.sim.cones.add, [])]
+        # 위 줄 = 시점과 작업자, 아래 줄 = 차량(차속 글자)과 라바콘
+        for row, x, z in ((names, 0.035, 0.245), (cars, 0.035, 0.135), (cones, 2.10, 0.135)):
             for name, call, args in row:
                 half = max(0.10, 0.02 + 0.0225 * len(name))     # 글자가 길면 버튼도 넓게
                 self.buttons.append(DirectButton(
@@ -538,15 +544,18 @@ class View3D:
                     pos=(x + half, 0, z), frameSize=(-half, half, -0.035, 0.055), relief=DGG.FLAT,
                     frameColor=BUTTON, text_fg=(1, 1, 1, 1), **kw))
                 x += 2 * half + 0.02
-        self.speed_text = self._text(b.a2dBottomLeft, x + 0.01, 0.135, 0.045)
-        self.button = {n[0]: b for n, b in zip(names + cars, self.buttons)}
+            if row is cars:
+                self.speed_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
+        self.cone_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
+        self.button = {n[0]: b for n, b in zip(names + cars + cones, self.buttons)}
         self.track_button = self.button["추적 표시"]
         self.track_info = [self._text(b.a2dTopLeft, 0.04, -0.075, 0.05), self._text(b.a2dTopLeft, 0.04, -0.13, 0.036)]
         self.track_info[1].setText("마름모·이름표 = 추적 결과 (번호, 카메라 렌즈 아래에서 앞 x·왼쪽 y, 라인까지 거리, 움직임별 가능성, 1초 뒤 라인 근처 진입)\n"
-                                   "파랑 관찰 · 노랑 접근 · 빨강 차단 · 흐림 예측   |   발밑 고리 = 정답   초록 보임 · 주황 가려짐 · 회색 화각 밖")
+                                   "파랑 관찰 · 노랑 접근 · 빨강 차단 · 흐림 예측 · 주황 라바콘   |   발밑 고리 = 정답   초록 보임 · 주황 가려짐 · 회색 화각 밖")
         self._show_crowd()
-        self._text(b.a2dBottomLeft, 0.04, 0.035, 0.038).setText(
-            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 작업자 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · L: 라인 색 · T: 추적 · 왼쪽 드래그: 옮기기 · 오른쪽 드래그: 시점 · 휠: 확대"
+        self.help_text = self._text(b.a2dBottomLeft, 0.04, 0.035, 0.038)
+        self.help_text.setText(
+            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · O/P: 라바콘 +/- · L: 라인 색 · T: 추적 · 왼쪽 드래그: 옮기기 · 오른쪽: 시점 · 휠: 확대"
             + (" · 0~3: 경고 시험" if self.sim.risk_test else ""))
 
     def _mark_dirty(self):
@@ -638,6 +647,24 @@ class View3D:
             if button["frameColor"] != color:
                 button["frameColor"] = color
 
+    def _show_cones(self):
+        cones = self.sim.world.cones
+        while len(self.cone_nodes) < len(cones):
+            self.cone_nodes.append(cone_model.build(self.cfg, self.render))
+        for i, node in enumerate(self.cone_nodes):
+            if i < len(cones):
+                node.setPos(cones[i].x, cones[i].y, 0)
+                node.show()
+            else:
+                node.hide()
+        text = f"{len(cones)}개"
+        if self.cone_text.getText() != text:
+            self.cone_text.setText(text)
+        for name, on in (("라바콘 -", cones), ("라바콘 +", not self.sim.cones.full)):
+            color = BUTTON if on else BUTTON_OFF
+            if self.button[name]["frameColor"] != color:
+                self.button[name]["frameColor"] = color
+
     def change_crowd(self, by):
         crowd = self.sim.crowd
         crowd.add() if by > 0 else crowd.remove()
@@ -659,9 +686,10 @@ class View3D:
     def toggle_tracks(self):
         self.show_tracks = not self.show_tracks
 
-    def _track_node(self):
-        """추적된 사람 한 명의 표시: 바닥의 마름모, 막을 대상의 테두리, 이름표까지 세운 선, 이름표."""
+    def _track_node(self, z=LABEL_Z):
+        """추적된 사람이나 라바콘 하나의 표시: 바닥의 마름모, 막을 대상의 테두리, 이름표까지 세운 선, 이름표."""
         root = self.render.attachNewNode("track-mark")
+        root.setPythonTag("z", z)
         spot = self._overlay(shapes.lathe([(0.05, 0), (0, 0)], seg=4), root, (1, 1, 1, 1), 0.010)
         edge = self._overlay(shapes.lathe([(0.115, 0), (0.09, 0)], seg=4), root, (1, 1, 1, 1), 0.010)
         line = LineSegs("pole")
@@ -670,7 +698,7 @@ class View3D:
         line.drawTo(0, 0, LABEL_Z)
         pole = root.attachNewNode(line.create())
         label = self._label(root)
-        label.setBin("fixed", 10 + len(self.track_nodes))     # 겹치면 하나가 통째로 위에 보인다
+        label.setBin("fixed", 10 + len(self.track_nodes) + len(self.cone_marks))     # 겹치면 하나가 통째로 위에 보인다
         self._as_mark(root)
         return root, spot, edge, pole, label
 
@@ -727,14 +755,37 @@ class View3D:
             text.setTextColor(*((0.1, 0.1, 0.12) if dark else (1, 1, 1)), 1)
             text.setCardColor(*color, 0.92 if w["visible"] else 0.5)
             label.setScale(LABEL_SCALE * (1.15 if chosen else 1))
-        self._spread_labels(self.track_nodes[:len(tracks)])
+        cones = (on and self.sim.latest("cones")) or []
+        self._show_cone_tracks(cones)
+        self._spread_labels(self.track_nodes[:len(tracks)] + self.cone_marks[:len(cones)])
+
+    def _show_cone_tracks(self, cones):
+        """추적된 라바콘: 바닥판을 두르는 주황 테두리와 이름표."""
+        while len(self.cone_marks) < len(cones):
+            self.cone_marks.append(self._track_node(CONE_LABEL_Z))
+            self.cone_marks[-1][1].hide()       # 가운데 마름모는 라바콘을 가린다
+        for i, (root, _, edge, pole, label) in enumerate(self.cone_marks):
+            if i >= len(cones):
+                root.hide()
+                continue
+            c, (x, y) = cones[i]
+            root.show()
+            root.setPos(x, y, 0)
+            for node in (edge, pole):
+                node.setColor(*ORANGE[:3], 0.9 if c["visible"] else 0.4)
+            text = label.node()
+            row = f"라바콘 {c['id']}번" + ("" if c["visible"] else " 예측") + f"\nx {c['x']:+.2f}  y {c['y']:+.2f}"
+            if text.getText() != row:
+                text.setText(row)
+            text.setTextColor(0.1, 0.1, 0.12, 1)
+            text.setCardColor(*ORANGE[:3], 0.92 if c["visible"] else 0.5)
 
     def _spread_labels(self, nodes):
         """화면에서 겹치는 이름표는 뒤쪽 것을 위로 올린다. 가까운 사람의 이름표가 제자리에 남는다."""
         cam, placed, step = self.base.cam, [], 2 * LABEL_SCALE
         for root, _, _, pole, label in sorted(nodes, key=lambda n: n[0].getDistance(cam)):
             text, k = label.node(), label.getSx()
-            base = LABEL_Z - text.getBottom() * k       # 모든 줄이 선 위로 올라가게
+            base = root.getPythonTag("z") - text.getBottom() * k       # 모든 줄이 선 위로 올라가게
             for i in range(20):
                 p = cam.getRelativePoint(root, (0, 0, base + i * step))
                 if p.y <= 0:
@@ -803,6 +854,8 @@ class View3D:
         for key, by in (("[", -1), ("]", 1)):
             b.accept(key, self.sim.traffic.change_speed, [by])
         b.accept("m", self.sim.traffic.random_speed)
+        b.accept("o", self.sim.cones.add)
+        b.accept("p", self.sim.cones.remove)
         b.accept("l", self.next_line_color)
         b.accept("t", self.toggle_tracks)
         step = self.cfg["SIM"]["CAMERA_MOUNT"]["KEY_STEP_DEG"]
@@ -858,7 +911,7 @@ class View3D:
         return tuple(a), tuple(d)
 
     def pick(self, mx, my):
-        """마우스가 가리키는 작업자, 차량, 로봇(World)의 (대상, 잡은 높이). 없으면 None."""
+        """마우스가 가리키는 작업자, 차량, 라바콘, 로봇(World)의 (대상, 잡은 높이). 없으면 None."""
         origin, ray = self.ray(mx, my)
         best = None
         for o, node in zip(self.sim.world.workers, self.workers):
@@ -872,6 +925,12 @@ class View3D:
             along = ray_box(origin, ray, (*car.box, 0, self.car_size[2]))
             if along is not None and (best is None or along < best[0]):
                 best = (along, car, origin[2] + along * ray[2])
+        c = self.cfg["SIM"]["CONE"]
+        for cone in self.sim.world.cones:
+            for half, top in ((c["BASE"] / 2, c["BASE_THICKNESS"]), (c["BOTTOM_DIAMETER"] / 2, c["HEIGHT"])):
+                along = ray_box(origin, ray, (cone.x - half, cone.x + half, cone.y - half, cone.y + half, 0, top))
+                if along is not None and (best is None or along < best[0]):
+                    best = (along, cone, origin[2] + along * ray[2])
         if self.sim.movable:
             w, c = self.sim.world, self.cfg
             cos, sin = math.cos(w.yaw), math.sin(w.yaw)
@@ -970,6 +1029,7 @@ class View3D:
             node.getPythonTag("mark").setColor(*MARKS[mark])
         self._aim_camera()
         self._show_vehicles()
+        self._show_cones()
         self._show_plan()
         self._show_tracks()
         us = w.ultrasonic(0)

@@ -9,6 +9,7 @@ from collections import deque
 import messages
 from bus import Publisher, Subscriber
 from sim.board import Board
+from sim.cones import Cones
 from sim.crowd import Crowd
 from sim.traffic import Traffic, kmh
 from sim.world import World
@@ -29,6 +30,7 @@ class Sim:
         self.risk_level = 0
         self.world = World(cfg)
         self.crowd = Crowd(self.world)
+        self.cones = Cones(self.crowd)
         self.traffic = Traffic(self.world)
         self.pubs = {}
         try:
@@ -50,7 +52,7 @@ class Sim:
         self.auto = "behavior_manager" in real      # 로봇이 스스로 움직인다
         self.plans = "follower" in real             # 2모드의 follow_goal이 나온다
         self.shown = {}     # 화면 표시용. "state", "follow_goal": (받은 시각, 메시지), "goal"과 "target": (받은 시각, 트랙 좌표),
-                            # "tracks": (받은 시각, 추적 목록 [(worker, 트랙 좌표)])
+                            # "tracks"와 "cones": (받은 시각, 추적 목록 [(worker나 cone, 트랙 좌표)])
         self.risk = None    # 실제 vehicle_risk가 보낸 마지막 (받은 시각, 메시지). 화면 표시용
         self.cmd = (0.0, 0.0, 0.0)
         self.cmd_time = -math.inf
@@ -104,6 +106,7 @@ class Sim:
             lens = self.cfg["FRONT_CAM_X"]      # workers의 x는 로봇 중심이 아니라 전방 카메라 렌즈 아래에서 잰다
             tracks = [(w, self.world.to_track(w["x"] + lens, w["y"], pose)) for w in msg["workers"]]
             self.shown["tracks"] = now, tracks
+            self.shown["cones"] = now, [(c, self.world.to_track(c["x"] + lens, c["y"], pose)) for c in msg.get("cones", [])]
             target = self.latest("follow_goal", {}).get("target_id")
             for w, spot in tracks:
                 if target is not None and w["id"] == target:

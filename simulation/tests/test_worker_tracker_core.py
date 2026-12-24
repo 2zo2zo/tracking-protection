@@ -164,13 +164,25 @@ def test_distance_noise_does_not_multiply_people(cfg):
     assert worst > 4
 
 
-def test_passing_robot_with_real_camera_and_noise():
-    """실물 카메라와 오차로도 로봇 옆을 지나간 뒤 대부분 같은 ID다."""
-    cfg, good = tracker_config(real_camera=True), 0
+def hidden_length(core, side):
+    """로봇에서 오른쪽으로 side만큼 떨어져 뒤로 걷는 사람이 전방에서 사라져 후방에 나타날 때까지 걷는 거리."""
+    def seen(camera, x):
+        depth, across = camera.view(x, -side)
+        return depth > camera.near and abs(across) < depth * camera.tan
+    xs = [i / 200 for i in range(-400, 401)]
+    return min(x for x in xs if seen(core.cameras["front"], x)) - max(x for x in xs if seen(core.cameras["rear"], x))
+
+
+@pytest.mark.parametrize("hidden, same", [(0.7, True), (1.5, False)])
+def test_passing_robot_with_real_camera_and_noise(hidden, same):
+    """실물 카메라와 오차로 로봇 옆을 지나간 사람: 안 보인 시간이 PREDICT_MAX보다 짧으면 대부분 같은 ID, 길면 새 ID."""
+    cfg, side, start, good = tracker_config(real_camera=True), 0.18, 0.9, 0
+    length = hidden_length(WorkerTrackerCore(cfg), side)
+    speed = length / (hidden * cfg["WORKER_TRACKER"]["PREDICT_MAX"])
     for seed in range(20):
-        core, ids = play(cfg, [line((1.8, -0.45), (-0.25, 0))], 7, robot=lambda t: (1.0, -0.123),
-                         noise="distance", seed=seed)
-        good += len(ids[0]) == 1
+        core, ids = play(cfg, [line((1.0 + start, -0.123 - side), (-speed, 0))], (2 * start + 0.2) / speed,
+                         robot=lambda t: (1.0, -0.123), noise="distance", seed=seed)
+        good += len(ids[0]) == 1 if same else len(ids[0]) > 1
     assert good >= 16, good
 
 
@@ -182,22 +194,32 @@ def test_far_detection_is_trusted_less(cfg):
     assert far[0, 0] ** 0.5 == pytest.approx(0.05 + 0.06 * (1.5 - cfg["FRONT_CAM_X"]) ** 2)
 
 
-def test_blind_spot_follows_camera_direction():
-    """전방 카메라가 왼쪽으로 틀어져 달렸으면 오른쪽이 더 안 보인다."""
+@pytest.mark.parametrize("yaw", [None, 10, -10])
+def test_blind_spot_follows_camera_direction(yaw):
+    """안 보이는 곳은 카메라가 틀어져 달린 각도를 따라간다. None = 실물 값."""
     cfg = tracker_config(real_camera=True)
-    assert cfg["FRONT_CAM_YAW_DEG"] > 0
-    core = WorkerTrackerCore(cfg)
-    assert not core._in_blind_spot(1.0, 0.35) and core._in_blind_spot(1.0, -0.35)
-    assert core._in_blind_spot(0.35, 0.036)     # 카메라 정면이라도 너무 가까우면 발이 안 보인다
+    if yaw is not None:
+        cfg["FRONT_CAM_YAW_DEG"] = yaw
+    core, yaw, half = WorkerTrackerCore(cfg), cfg["FRONT_CAM_YAW_DEG"], cfg["FRONT_FOV_DEG"] / 2
+
+    def blind(distance, degrees):
+        angle = math.radians(degrees)
+        return core._in_blind_spot(cfg["FRONT_CAM_X"] + distance * math.cos(angle), distance * math.sin(angle))
+
+    for side in (1, -1):
+        assert not blind(1.2, yaw + side * (half - 10)) and blind(1.2, yaw + side * (half + 5))
+    assert blind(core.cameras["front"].near * 0.9, yaw)     # 카메라 정면이라도 너무 가까우면 발이 안 보인다
 
 
 def test_cut_feet_are_between_camera_and_image_edge():
-    """발이 화면 아래로 잘린 사람은 화면 끝의 바닥(0.27m)이 아니라 그보다 가까이 있는 것으로 본다."""
+    """발이 화면 아래로 잘린 사람은 화면 끝의 바닥이 아니라 그보다 가까이 있는 것으로 본다."""
     cfg = tracker_config(real_camera=True)
-    core, true_x = WorkerTrackerCore(cfg), cfg["FRONT_CAM_X"] + 0.15
+    core = WorkerTrackerCore(cfg)
+    near = core.cameras["front"].near       # 렌즈에서 화면 끝의 바닥까지
+    true_x = cfg["FRONT_CAM_X"] + 0.55 * near
     for t, channel, msg in events([line((0.3 + true_x, -0.123), (0, 0))], 2, cfg):
         if channel == "detections" and msg["camera"] == "front":
-            assert msg["objects"][0]["ground"][0] - true_x > 0.1
+            assert msg["objects"][0]["ground"][0] - true_x > 0.35 * near
         getattr(core, "on_" + channel)(msg, t)
     assert core.next_id == 2
     assert core.tracks_at(2)[0]["x"] - 0.3 == pytest.approx(true_x, abs=0.05)

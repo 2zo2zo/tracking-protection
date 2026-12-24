@@ -159,7 +159,7 @@ class World:
         c = self.cfg
         x, z = c[name.upper() + "_CAM_X"], c[name.upper() + "_CAM_Z"]
         if name == "rear":
-            return x, 0.0, z, math.pi, math.radians(c["REAR_CAM_PITCH_DEG"])
+            return x, 0.0, z, math.pi + math.radians(c.get("REAR_CAM_YAW_DEG", 0)), math.radians(c["REAR_CAM_PITCH_DEG"])
         # 처음 각도일 때 렌즈가 도면의 위치(x, 0)에 오게, 처음 각도에서 돈 만큼만 렌즈가 움직인다
         arm, side, up = x - self.mount["PIVOT_X"], self.pan - self.home_pan, self.tilt - self.home_tilt
         out = arm * math.cos(up)

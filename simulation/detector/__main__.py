@@ -21,7 +21,7 @@ from detector.ground import make_ground
 def to_message(camera, found, ground, t):
     objects = []
     for cls, conf, box in found:
-        spot = ground.locate((box[0] + box[2]) / 2, box[3])
+        spot = ground.locate((box[0] + box[2]) / 2, box[3], cls)
         if spot:                # 바닥에 닿는 곳을 알 수 없는 박스는 보내지 않는다
             objects.append(messages.make_object(cls, conf, [round(v) for v in box], spot))
     return messages.make_detections(camera, objects, t)
@@ -31,9 +31,10 @@ def run(cfg, going=lambda: True):
     virtual = bool(os.environ.get("VIRTUAL_CAMERA"))      # 시뮬레이터의 실행 파일로 켜면 있다 (sim/board.py)
     size = cfg["CAMERA"]["WIDTH"], cfg["CAMERA"]["HEIGHT"]
     grounds = {(c, *size): make_ground(cfg, c, *size, virtual) for c in ("front", "rear")}      # 보정 파일이 없으면 여기서 알린다
-    calib = cfg["DETECTOR"]["FRONT_CALIB"]
-    print("[detector] 전방 바닥 위치: " + ("가상 카메라 값 (config.yaml)" if virtual else f"실물 보정값 ({calib})" if calib
-                                    else "config.yaml의 카메라 값 (보정 파일을 쓰지 않음)"), flush=True)
+    for label, key in (("전방", "FRONT_CALIB"), ("후방", "REAR_CALIB")):
+        calib = cfg["DETECTOR"][key]
+        print(f"[detector] {label} 바닥 위치: " + ("가상 카메라 값 (config.yaml)" if virtual else f"실물 보정값 ({calib})" if calib
+                                             else "config.yaml의 카메라 값 (보정 파일을 쓰지 않음)"), flush=True)
     net, on_pc = yolo.load(cfg["DETECTOR"])
     pub, sub = Publisher(cfg, "detector"), Subscriber(cfg, ("frame_front", "frame_rear"))
     # PC는 칩보다 빠르거나 늦지 않게, 정해 둔 Pi의 처리량과 지연에 맞춘다

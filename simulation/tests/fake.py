@@ -118,26 +118,27 @@ def car_detection(front, cfg, cls="car", conf=0.8):
     detector처럼 화면에 보이는 부분의 박스에서 아랫변 가운데로 ground를 구한다.
     그래서 앞면이 화면 밖으로 나가면 옆면을 가리킨다.
     """
-    box = _car_box(*front, *(cfg["REAR_" + k] for k in ("CAM_X", "CAM_Z", "CAM_PITCH_DEG", "FOV_DEG")))
+    box = _car_box(*front, *(cfg["REAR_" + k] for k in ("CAM_X", "CAM_Z", "CAM_PITCH_DEG", "FOV_DEG", "CAM_YAW_DEG")))
     spot = box and Ground(cfg, "rear", IMAGE_W, IMAGE_H).locate((box[0] + box[2]) / 2, box[3])
     return spot and messages.make_object(cls, conf, list(box), spot)
 
 
 @functools.lru_cache(maxsize=None)
-def _car_box(x0, y0, cam_x, cam_z, pitch_deg, fov_deg):
+def _car_box(x0, y0, cam_x, cam_z, pitch_deg, fov_deg, yaw_deg):
     """차량 표면의 점들 중 화면에 보이는 것을 감싸는 박스"""
-    pitch, half = math.radians(pitch_deg), VEHICLE_WIDTH / 2
+    pitch, yaw, half = math.radians(pitch_deg), math.radians(yaw_deg), VEHICLE_WIDTH / 2
     focal = IMAGE_W / 2 / math.tan(math.radians(fov_deg / 2))
     near = y0 - math.copysign(half, y0)         # 로봇 쪽 옆면
     surface = [(x0, y, z) for y in _grid(y0 - half, y0 + half, 60) for z in _grid(0, VEHICLE_HEIGHT, 10)]
     surface += [(x, near, z) for x in _grid(x0 - VEHICLE_LENGTH, x0, 300) for z in _grid(0, VEHICLE_HEIGHT, 10)]
     seen = []
     for x, y, z in surface:
-        d, h = cam_x - x, z - cam_z
+        d, h = (cam_x - x) * math.cos(yaw) - y * math.sin(yaw), z - cam_z
+        right = y * math.cos(yaw) + (cam_x - x) * math.sin(yaw)
         depth = d * math.cos(pitch) + h * math.sin(pitch)
         if depth <= 0:
             continue
-        u = IMAGE_W / 2 + focal * y / depth
+        u = IMAGE_W / 2 + focal * right / depth
         v = IMAGE_H / 2 - focal * (h * math.cos(pitch) - d * math.sin(pitch)) / depth
         if 0 <= u <= IMAGE_W and 0 <= v <= IMAGE_H:
             seen.append((u, v))

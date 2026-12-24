@@ -18,7 +18,7 @@ class VehicleTrack:
     last_seen: float
     last_expected: float    # 마지막으로 탐지됐거나 화각 밖에 있던 시각
     history: deque = field(default_factory=deque)       # 최근 (t, 로봇 뒤 끝까지 거리)
-    by_tail: bool = False   # 앞차와 한 박스로 묶여 꼬리로 위치를 재는 차인지
+    by_tail: bool = False   # 앞차와 한 박스로 묶이거나 옆이 잘려 꼬리로 위치를 재는 차인지
 
 
 class VehicleRiskCore:
@@ -29,7 +29,9 @@ class VehicleRiskCore:
         self.half_width, self.half_length = cfg["ROBOT_WIDTH"] / 2, cfg["ROBOT_LENGTH"] / 2
         self.ttc_limits = cfg["TTC_CAUTION"], cfg["TTC_WARN"], cfg["TTC_DANGER"]
         self.cam_x = cfg["REAR_CAM_X"]
-        self.cam_tan = math.tan(math.radians(cfg["REAR_FOV_DEG"] / 2))
+        half, self.cam_yaw = math.radians(cfg["REAR_FOV_DEG"] / 2), math.radians(cfg["REAR_CAM_YAW_DEG"])
+        self.cam_tan = math.tan(half)
+        self.lane_tan = math.tan(half - self.cam_yaw)       # 1차로 쪽 화면 끝 방향의 y / 거리
         self.last_column = cfg["CAMERA"]["WIDTH"] - 1
         self.center_column = cfg["CAMERA"]["WIDTH"] / 2
         self.line = None            # 마지막으로 본 라인의 (offset, angle)
@@ -94,7 +96,7 @@ class VehicleRiskCore:
 
         YOLO는 이어서 오는 차들을 한 박스로 묶기도 한다. 아랫변은 맨 앞 차를, 왼쪽 끝은 맨 뒤 차의 꼬리를 가리킨다.
         뒤차를 일부만 담은 박스의 꼬리는 앞차와 겹치는 곳을 가리키므로, 앞차보다 차 길이 이상 뒤일 때만 쓴다.
-        앞차가 지나간 뒤에도 꼬리로 잡은 차는 꼬리로 계속 잰다. 앞면이 화면을 벗어나도 잴 수 있다.
+        앞차가 지나간 뒤에도 꼬리로 잡은 차는 꼬리로 계속 잰다. 앞면이 화면을 벗어나 옆이 잘린 차도 꼬리로 잰다.
         """
         front, x = (*obj["ground"], self._cut(obj), False), self._x_from_tail(obj)
         if x is None:
@@ -107,15 +109,15 @@ class VehicleRiskCore:
         alone = front[0] - x <= self.p["MATCH_DIST"]        # 박스에 한 대만 있다
         # 앞면이 화면을 벗어난 맨 뒤 차는 아랫변으로 잴 수 없으므로, 예측이 어긋났어도 꼬리를 믿는다
         known = (any(abs(a - x) <= self.p["MATCH_DIST"] for a in tails)
-                 or tails and last and alone and self._out_of_view(x, rear[1]))
+                 or (tails or front[2]) and last and alone and self._out_of_view(x, rear[1]))
         if not known or any(a - x > self.p["MATCH_DIST"] for a in ahead):
             return [front]
         return [rear] if alone else [front, rear]
 
     def _x_from_tail(self, obj):
         """박스 왼쪽 끝을 1차로 가운데로 오는 차의 꼬리로 보고, 차 길이를 더해 구한 앞면의 x."""
-        slope = (obj["bbox"][0] - self.center_column) / self.center_column * self.cam_tan   # 왼쪽 끝 방향의 y / 거리
-        slope -= math.tan(self.line[1])
+        column = (obj["bbox"][0] - self.center_column) / self.center_column * self.cam_tan
+        slope = math.tan(math.atan(column) - self.cam_yaw) - math.tan(self.line[1])     # 라인에서 본 왼쪽 끝 방향의 y / 거리
         side = self._line_y_at(self.cam_x) + (self.lane_width - self.p["CAR_WIDTH"]) / 2    # 카메라 옆에서 차 옆면의 y
         return self.cam_x - side / slope + self.p["CAR_LENGTH"] if slope > 0 else None
 
@@ -203,7 +205,7 @@ class VehicleRiskCore:
 
     def _out_of_view(self, x, y, margin=0.0):
         """로봇 좌표 (x, y)가 후방 화각 밖인지. margin만큼 화각을 좁게 본다."""
-        return abs(y) > (self.cam_x - x - margin) * self.cam_tan
+        return abs(y) > (self.cam_x - x - margin) * self.lane_tan
 
     def _see(self, track, point, t):
         track.x, track.y = point

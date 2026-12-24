@@ -189,17 +189,17 @@ def test_no_output_when_input_stops(cfg):
 
 # ---------- 화면에 잘린 박스 ----------
 def drive(cfg, speed, distance=1.4, noise=0.0, seed=0, extra=lambda obj: [], stop=None, duration=None,
-          core=None, fps=15, miss=0.0):
+          core=None, fps=15, miss=0.0, offset=0.04):
     """실물처럼 박스에서 위치를 구한 탐지로 본 접근. [(실제 거리, vehicle_risk)].
 
-    stop = 멈추는 거리, fps = 초당 탐지 횟수, miss = 탐지 누락 확률.
+    stop = 멈추는 거리, fps = 초당 탐지 횟수, miss = 탐지 누락 확률, offset = 로봇에서 라인까지 거리.
     """
     core, rng, out = core or VehicleRiskCore(cfg), random.Random(seed), []
     for i in range(round((duration or (distance + 0.8) / speed) * fps)):
         t = i / fps
         gap = distance - speed * t if stop is None else max(stop, distance - speed * t)
-        obj = car_detection((-gap - core.half_length, LANE1 - ROBOT[1]), cfg)
-        core.on_line_state(messages.make_line_state(True, "front", 0.04, 0.0, t=t), t)
+        obj = car_detection((-gap - core.half_length, LANE1 - ROBOT[1] + offset - 0.04), cfg)
+        core.on_line_state(messages.make_line_state(True, "front", offset, 0.0, t=t), t)
         if miss and rng.random() < miss:
             obj = None
         if obj:
@@ -228,6 +228,16 @@ def test_fake_box_points_at_side_when_front_is_cut(cfg):
 def test_danger_is_reached_when_front_leaves_the_view(cfg, speed):
     first = first_ttc(drive(cfg, speed), speed)
     assert first[2] == pytest.approx(2.0, abs=0.35) and first[3] == pytest.approx(1.0, abs=0.35)
+
+
+@pytest.mark.parametrize("speed", [0.15, 0.3, 0.5])
+@pytest.mark.parametrize("offset", [0.12, 0.2])
+def test_danger_is_reached_away_from_line(cfg, offset, speed):
+    """라인에서 멀어 차 앞면이 일찍 화면을 벗어나도 3단계가 제때 켜지고 닿을 때까지 유지된다."""
+    for seed in range(8):
+        out = drive(cfg, speed, distance=1.1, noise=0.01, seed=seed, offset=offset)
+        assert first_ttc(out, speed)[3] == pytest.approx(1.0, abs=0.35), seed
+        assert all(m["level"] == 3 for gap, m in out if 0 < gap / speed < 0.6), seed
 
 
 def test_danger_is_reached_with_noise(cfg):
@@ -313,6 +323,7 @@ def follow(cfg, speeds, gap, merge=lambda t: True, stop=None, duration=None, noi
     core, rng, out = VehicleRiskCore(cfg), random.Random(seed), []
     ground = Ground(cfg, "rear", IMAGE_W, IMAGE_H)
     focal = IMAGE_W / 2 / math.tan(math.radians(cfg["REAR_FOV_DEG"] / 2))
+    yaw = math.radians(cfg["REAR_CAM_YAW_DEG"])
     y, second = LANE1 - ROBOT[1], 1.2 + VEHICLE_LENGTH + gap
     for i in range(round((duration or second / speeds[1]) * 15)):
         t = i / 15
@@ -323,7 +334,8 @@ def follow(cfg, speeds, gap, merge=lambda t: True, stop=None, duration=None, noi
         if back:
             x1, y1, x2, y2 = back["bbox"]
             if d1 + VEHICLE_LENGTH > 0:         # 앞차 뒤쪽 모서리부터 오른쪽은 가려진다
-                x2 = min(x2, IMAGE_W / 2 + focal * (y - VEHICLE_WIDTH / 2) / (d1 + VEHICLE_LENGTH))
+                corner = math.atan((y - VEHICLE_WIDTH / 2) / (d1 + VEHICLE_LENGTH))
+                x2 = min(x2, IMAGE_W / 2 + focal * math.tan(corner + yaw))
             if front and merge(t):
                 boxes = [[min(a, b) for a, b in zip((x1, y1), front["bbox"])] + front["bbox"][2:]]
             elif x2 - x1 >= 12:
@@ -373,8 +385,10 @@ def test_partly_boxed_following_car_is_not_used(cfg):
     assert [track.by_tail for track in core.tracks] == [False]
 
 
-def test_tail_gives_front_of_car(cfg):
-    """박스 왼쪽 끝과 차 길이로 구한 앞면 위치. 앞면이 화면을 벗어나도, 로봇이 틀어져 있어도 맞는다."""
+@pytest.mark.parametrize("cam_yaw", [-3, 0, 1.6, 3])
+def test_tail_gives_front_of_car(cfg, cam_yaw):
+    """박스 왼쪽 끝과 차 길이로 구한 앞면 위치. 앞면이 화면을 벗어나도, 로봇이나 카메라가 틀어져 있어도 맞는다."""
+    cfg = {**cfg, "REAR_CAM_YAW_DEG": cam_yaw}
     core = VehicleRiskCore(cfg)
     for offset in (0.04, 0.1):
         core.on_line_state(messages.make_line_state(True, "front", offset, 0.0, t=0.0), 0.0)
@@ -385,6 +399,7 @@ def test_tail_gives_front_of_car(cfg):
     core.on_line_state(messages.make_line_state(True, "front", 0.04, yaw, t=1.0), 1.0)
     tail = -1.6             # 기울어진 1차로의 차 옆면 위에 있는 꼬리
     side = core._line_y_at(tail) + (core.lane_width - VEHICLE_WIDTH) / 2
-    u = IMAGE_W / 2 * (1 + side / (core.cam_x - tail) / core.cam_tan)
+    direction = math.atan(side / (core.cam_x - tail)) + math.radians(cam_yaw)
+    u = IMAGE_W / 2 * (1 + math.tan(direction) / core.cam_tan)
     box = messages.make_object("car", 0.8, [u, 90, 640, 200], [-0.8, 0.4])
     assert core._x_from_tail(box) == pytest.approx(tail + VEHICLE_LENGTH, abs=0.03)

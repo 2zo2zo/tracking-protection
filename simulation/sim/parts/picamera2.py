@@ -8,6 +8,8 @@ _ORDER = {"RGB888": (0, 1, 2), "BGR888": (2, 1, 0), "XRGB8888": (0, 1, 2, 3), "X
 
 
 class Picamera2:
+    virtual = True      # 영상이 이미 바로 서 있다는 표시. 실물에는 없다 (camera가 본다)
+
     def __init__(self, camera_num=0, tuning=None):
         self._camera, self._main, self._on = Camera("rear"), {"size": (640, 480), "format": "XBGR8888"}, False
 

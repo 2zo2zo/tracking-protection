@@ -13,6 +13,7 @@ REIDENT = "reident.worker"          # worker_id, confidence
 CUTIN = "decision.cutin"            # active, target_x, target_y, speed
 AVOIDANCE = "decision.avoidance"    # active, target_x, target_y, speed
 MODE = "decision.mode"              # mode
+VEHICLE_RISK = "decision.vehicle_risk"  # level, ttc, distance, track_id, t
 
 # 제어 데이터
 DRIVE = "control.drive"             # target_x, target_y, speed

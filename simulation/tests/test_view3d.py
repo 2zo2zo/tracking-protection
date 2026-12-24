@@ -7,7 +7,7 @@ import yaml
 from panda3d.core import Point2, Point3
 
 import messages
-from config import load_config
+from config import blank_rows, load_config
 from sim.core import Sim
 from sim.teleop import screen_to_robot
 from sim.calib import homography
@@ -154,8 +154,8 @@ def test_robot_camera_view_matches_detections_fov(view, name, sign):
     for off, seen in ((-gap, True), (gap, False)):
         for side in (1, -1):
             a = half + off
-            turn = w.home_pan if name == "front" else 0.0       # 틀어져 달린 각도
-            rx, ry = cam_x + sign * 0.5 * math.cos(turn + side * a), 0.5 * math.sin(turn + side * a)
+            turn = math.radians(view.cfg[name.upper() + "_CAM_YAW_DEG"])       # 틀어져 달린 각도
+            rx, ry = cam_x + sign * 0.5 * math.cos(turn + side * a), sign * 0.5 * math.sin(turn + side * a)
             x, y = w.to_track(rx, ry)
             assert w.in_view(name, rx, ry) is seen
             # 카메라가 기울어도 광축 높이에서는 좌우 끝이 같다
@@ -201,7 +201,7 @@ def test_robot_model_size_and_pose(view):
     c = view.cfg
     assert hi.x - lo.x == pytest.approx(c["ROBOT_LENGTH"], abs=0.0015)
     assert hi.y - lo.y == pytest.approx(c["ROBOT_WIDTH"], abs=0.0015)
-    top = max(view.v["ROBOT_HEIGHT"], c["REAR_CAM_Z"] + 0.012)      # 후방 카메라 기판의 위쪽 끝
+    top = max(view.v["ROBOT_HEIGHT"], c["REAR_CAM_Z"] + 0.012, c["FRONT_CAM_Z"] + 0.0175)      # 두 카메라 기판의 위쪽 끝
     assert hi.z == pytest.approx(top, abs=0.001) and lo.z == pytest.approx(0, abs=0.0015)
 
 
@@ -447,7 +447,8 @@ def test_calibration_matches_camera(view, name, side):
         p = w.to_track(w.cameras[name][0] + side * forward, -side * right)
         x, y = project(view, *p, 0.0, cam, cam.node().getLens())
         width, height = c["CAMERA"]["WIDTH"], c["CAMERA"]["HEIGHT"]
-        q = H @ ((x + 1) / 2 * width - 0.5, (1 - y) / 2 * height - 0.5, 1)
+        blank = blank_rows(c["CAMERA"], name)
+        q = H @ ((x + 1) / 2 * width - 0.5, blank + (1 - y) / 2 * (height - blank) - 0.5, 1)
         assert q[:2] / q[2] == pytest.approx((right, forward), abs=2e-3)
 
 

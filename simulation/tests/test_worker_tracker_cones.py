@@ -80,6 +80,15 @@ def test_same_id_after_the_robot_passes(cfg):
     assert max(x) - min(x) < 0.03
 
 
+def test_same_id_after_going_away_and_back(cfg):
+    """후방에서 멀어져 못 찾게 된 라바콘을 치운 것으로 보지 않는다. 돌아오면 같은 번호다. 못 찾는 거리는 영상으로 잰 값이다."""
+    reach = 1.0         # m, detector가 후방 라바콘을 찾는 거리 (docs/interface_notes.md)
+    assert cfg["WORKER_TRACKER"]["CONE_RANGE"]["rear"] <= reach
+    out = play(cfg, lambda t: [(0.45, -0.25)], 36,
+               robot=lambda t: (1.0 + 0.05 * (min(t, 14) - min(max(0, t - 20), 14)), -0.123))
+    assert ids(out) == {1} and not out[len(out) // 2][1]["cones"][0]["visible"] and out[-1][1]["cones"][0]["visible"]
+
+
 def test_removed_cone_disappears(cfg):
     """보여야 하는데 CONE_LOST_MAX 동안 안 보이면 지운다."""
     out = play(cfg, lambda t: [(1.0, -0.2)] if t < 2 else [], 7)

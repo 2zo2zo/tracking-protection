@@ -138,12 +138,12 @@ class World:
         self.goal = self.home_pan, self.home_tilt
 
     def set_servo(self, number, angle):
-        """Ctrl_Servo의 각도(0~180, 90이 처음 각도). 다른 번호는 카메라와 관계없다."""
-        m, turn = self.mount, math.radians(angle - 90)
+        """Ctrl_Servo의 각도(0~180). PAN_HOME, TILT_HOME이 처음 각도다. 다른 번호는 카메라와 관계없다."""
+        m = self.mount
         if number == m["PAN_SERVO"]:
-            self.turn_camera(pan=self.home_pan + turn * m["PAN_SIGN"])
+            self.turn_camera(pan=self.home_pan + math.radians(angle - m["PAN_HOME"]) * m["PAN_SIGN"])
         elif number == m["TILT_SERVO"]:
-            self.turn_camera(tilt=self.home_tilt + turn * m["TILT_SIGN"])
+            self.turn_camera(tilt=self.home_tilt + math.radians(angle - m["TILT_HOME"]) * m["TILT_SIGN"])
 
     def move_camera(self, dt):
         most = math.radians(self.mount["SPEED_DEG"]) * dt

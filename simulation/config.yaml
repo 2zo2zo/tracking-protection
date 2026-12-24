@@ -33,18 +33,18 @@ CMD_TIMEOUT: 0.3        # cmd가 이 시간 동안 없으면 정지
 # ---------- 로봇 ----------
 ROBOT_WIDTH: 0.16583
 ROBOT_LENGTH: 0.20874
-FRONT_FOV_DEG: 61.1     # 실물 보정값(detector/calib_front.npz)에 맞춘 근사값. 설계서는 120
+FRONT_FOV_DEG: 49.8     # 실물 보정값(detector/calib_front.npz)에 맞춘 근사값. 설계서는 120
 REAR_FOV_DEG: 66        # 640x480이 좌우를 자른 영상이면 약 52. 실측 필요
 WHEELBASE: 0.1172
 WHEEL_TRACK: 0.1336      # 왼쪽 바퀴와 오른쪽 바퀴의 간격 (폭 - 바퀴 두께)
 WHEEL_CENTER_X: -0.0111 # 앞뒤 바퀴 중간의 x (도면에서 잼)
 # 센서 위치 (로봇 좌표, Z는 바닥에서의 높이). 앞쪽 값은 치수 도면에서 쟀다.
 FRONT_CAM_X: 0.10437
-# 아래 전방 카메라 값 4개와 FRONT_FOV_DEG는 가상 카메라용이다. 실물 보정값에 맞춘 근사값이라 잰 값과 다르다 (높이 실측 0.11, 도면 0.1025)
-FRONT_CAM_Z: 0.087
-FRONT_CAM_PITCH_DEG: 6.25    # 위로 들면 +, 숙이면 -
-FRONT_CAM_YAW_DEG: 10.35     # 로봇 정면에서 틀어져 달린 각도, 왼쪽 +
-FRONT_CAM_ROLL_DEG: -2.63    # 옆으로 기운 각도. 영상의 오른쪽이 위로 가면 +
+# 아래 전방 카메라 값 4개와 FRONT_FOV_DEG는 가상 카메라용이다. 실물 보정값에 맞춘 값이다 (팬 서보 90, 틸트 서보 10일 때. 높이 실측 0.11)
+FRONT_CAM_Z: 0.114
+FRONT_CAM_PITCH_DEG: -10.4   # 위로 들면 +, 숙이면 -
+FRONT_CAM_YAW_DEG: -1.6      # 로봇 정면에서 틀어져 달린 각도, 왼쪽 +
+FRONT_CAM_ROLL_DEG: -1.0     # 옆으로 기운 각도. 영상의 오른쪽이 위로 가면 +
 FRONT_US_X: 0.0813
 FRONT_US_Z: 0.0609
 # 아래는 도면에 없는 부품. "실측"이 아닌 값은 가정값이므로 재서 바꿀 것
@@ -280,8 +280,10 @@ SIM:
     KEY_STEP_DEG: 5       # A/D/W/S 한 번에 도는 각도
     PAN_SERVO: 1          # Ctrl_Servo의 번호
     TILT_SERVO: 2
-    PAN_SIGN: 1           # 서보 각도를 90보다 키우면 왼쪽을 본다. 실물이 반대면 -1
-    TILT_SIGN: 1          # 서보 각도를 90보다 키우면 위를 본다. 실물이 반대면 -1
+    PAN_HOME: 90          # 처음 각도(보정할 때의 각도)의 서보 값. 카메라를 바꿔 달면 보정과 함께 바꾼다
+    TILT_HOME: 10
+    PAN_SIGN: 1           # 서보 각도를 PAN_HOME보다 키우면 왼쪽을 본다. 실물이 반대면 -1
+    TILT_SIGN: 1          # 서보 각도를 TILT_HOME보다 키우면 위를 본다. 실물이 반대면 -1
   PARTS:                # 가상 부품 (sim/board.py)
     PORT: 5560            # 로봇 코드와 시뮬레이터를 잇는 내부용 포트. 설계서의 채널과 관계없다
     MOTOR_MAX_SPEED: 0.6  # 가상 모터의 실제 성능. MOTOR와 다르게 하면 보정이 틀린 상황을 시험할 수 있다
@@ -289,6 +291,7 @@ SIM:
     REAR_VIDEO: [2]       # cv2.VideoCapture에서 후방 카메라로 볼 번호 (test_gain.py --rear --source 2). 나머지는 전방
     CALIB_FILES:          # 코드가 이 이름의 파일을 읽으면 가상 카메라의 보정값을 준다 (sim/calib.py)
       calib.npz: front
+      calib_pan90_tilt10.npz: front
       calib_rear.npz: rear
     BUZZER_SOUND: true    # PC 스피커로 부저 소리 내기
   VIEW_3D:              # 화면 모양에만 쓰는 값. 센서 계산에는 영향 없음

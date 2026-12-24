@@ -101,8 +101,8 @@ def test_ground_matches_drawn_camera(view, camera, spot):
 
 def test_above_horizon_has_no_ground(view):
     g = Ground(view.cfg, "front", 640, 480)
-    assert g.locate(320, 200) is None
-    m = to_message("front", [("person", 0.9, [300, 10, 340, 200]), ("person", 0.9, [300, 10, 340, 400])], g, 1.0)
+    assert g.locate(320, 100) is None
+    m = to_message("front", [("person", 0.9, [300, 10, 340, 100]), ("person", 0.9, [300, 10, 340, 400])], g, 1.0)
     assert len(m["objects"]) == 1 and messages.validate("detections", m) == []
 
 

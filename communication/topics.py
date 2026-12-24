@@ -1,12 +1,85 @@
+import math
+
+# 공통: 거리 [m], 속도 [m/s]. x = 로봇 앞쪽 +, y = 왼쪽 +. 모르는 값은 None
+
 # 인식 및 센서 데이터
-WORKERS = "perception.workers"      # workers [{id, x, y}]
-LANE = "perception.lane"            # robot_y, robot_d, lane_detected
-CAR = "perception.car"              # car_x, car_y, car_d, car_bbox, car_score
-CONES = "perception.cones"          # cones [{x, y, d, bbox, score}]
-ULTRASONICS = "sensor.ultrasonics"  # side_f, side_d
+WORKERS = "perception.workers"
+LANE = "perception.lane"
+CAR = "perception.car"
+CONES = "perception.cones"
+ULTRASONICS = "sensor.ultrasonics"
 
 # 작업자 추적 및 예측
-TARGET = "tracking.target"          # target_id, target_x, target_y, target_vx, target_vy, target_src
+TARGET = "tracking.target"
 
 # 판단 데이터
-MODE = "decision.mode"              # mode(STOP, MANUAL, AUTO)
+MODE = "decision.mode"
+
+# 값의 종류: (최소, 최대) = 그 범위의 숫자, {..} = 그중 하나, [{..}] = 목록, 나머지 = 타입
+POS = (-10, 10)         # 위치 [m]
+SEEN = (-math.inf, math.inf)      # 화면에서 계산한 위치 [m]. 멀리 있는 하나 때문에 목록 전체가 버려지지 않게 범위 없음
+DIST = (0, math.inf)    # 화면에서 계산한 거리 [m]
+SPEED = (-5, 5)         # 속도 [m/s]
+SCORE = (0, 1)          # 확신
+BBOX = "bbox"           # 화면 속 네모칸 [x1, y1, x2, y2] [px]
+
+# 토픽별 변수
+FIELDS = {
+    WORKERS: {"workers": [{"id": int, "x": SEEN, "y": SEEN}]},    # 보이는 작업자 전원. x 로봇 기준, y 차선 가운데가 0
+    LANE: {
+        "robot_y": POS,             # 로봇 위치. 차선 가운데가 0
+        "robot_d": POS,             # 왼쪽 테이프 y - robot_y (테이프를 넘으면 음수)
+        "lane_detected": bool,
+    },
+    CAR: {"car_x": SEEN, "car_y": SEEN, "car_d": DIST, "car_bbox": BBOX, "car_score": SCORE},
+    CONES: {
+        "t": (0, math.inf),         # 화면을 찍은 시간 [s]
+        "cones": [{"x": SEEN, "y": SEEN, "d": DIST, "bbox": BBOX, "score": SCORE}],    # x, y 모두 로봇 기준
+    },
+    ULTRASONICS: {"side_f": (0, 4), "side_d": (0, 4)},          # side_d 로봇 오른쪽 면에서 물체까지. 센서 한계 4m
+    TARGET: {
+        "target_id": int,
+        "target_x": POS,            # 로봇 기준
+        "target_y": POS,            # 차선 가운데가 0
+        "target_vx": SPEED,
+        "target_vy": SPEED,
+        "target_src": {"meas", "pred"},      # 측정 / 예측
+    },
+    MODE: {"mode": {"STOP", "MANUAL", "AUTO"}},
+}
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _ok(kind, v):
+    if kind is BBOX:
+        return isinstance(v, (list, tuple)) and len(v) == 4 and all(map(_number, v))
+    if isinstance(kind, tuple):
+        return _number(v) and kind[0] <= v <= kind[1]
+    if isinstance(kind, set):
+        return isinstance(v, str) and v in kind
+    return type(v) is kind
+
+
+def _check(fields, data, where):
+    bad = [f"{where}{k}: 빠짐" for k in fields if k not in data]
+    for k, v in data.items():
+        kind = fields.get(k)
+        if kind is None:
+            bad.append(f"{where}{k}: 없는 변수")
+        elif isinstance(kind, list):
+            if not isinstance(v, list) or not all(isinstance(e, dict) for e in v):
+                bad.append(f"{where}{k}: 목록이 아님")
+                continue
+            for i, e in enumerate(v):
+                bad += _check(kind[0], e, f"{where}{k}[{i}].")
+        elif v is not None and not _ok(kind, v):
+            bad.append(f"{where}{k}: 잘못된 값 {v!r}")
+    return bad
+
+
+def check(topic, data):
+    """보내거나 받은 값이 FIELDS와 맞는지 확인. 문제 목록을 돌려줌 (맞으면 빈 목록)."""
+    return _check(FIELDS[topic], data, "")

@@ -298,6 +298,16 @@ class CutinSide:
             projected, self.line, self.side, self.width,
             self.radius, self.margin, self.allowance
         )
+        if target is None:
+            # 로봇 폭까지 20cm 안에 못 들어가면: 왼쪽(차선 쪽) 여유만 20cm 이하인지 보고,
+            # 오른쪽 여유는 20cm 지점이 아니라 작업자의 실제 위치로 확인한다. 자리가 없으면 None(정지).
+            clearance = self.margin + self.allowance
+            lo = self.width / 2 + clearance
+            hi = self.side * (self.line - y) - self.radius - lo
+            if clearance <= CUTIN_DISTANCE and hi >= lo:
+                # 측정한 이동량으로 멈출 수 있게 차선 쪽 한계보다 최대 1cm 안쪽
+                depth = min((lo + hi) / 2, lo + 0.01, self.width / 2 + CUTIN_DISTANCE)
+                target, projected = (x, self.line - self.side * depth), (x, y)
         return target, projected
 
     def _actions(self, axis):

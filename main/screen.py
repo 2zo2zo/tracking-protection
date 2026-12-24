@@ -2,7 +2,7 @@
 
 # 12.24 최초 생성
 
-# main.py가 부름. 창에서 버튼을 누르거나 1 = STOP, 2 = AUTO, 3 = MANUAL, q = 종료
+# main.py가 부름. 창에서 버튼을 누르거나 1 = STOP, 2 = MODE 1 (MANUAL), 3 = MODE 2 (AUTO), q = 종료
 # 화면 표시: 초록 네모 = 사람, 주황 네모 = 라바콘
 #   보정 파일이 있는 카메라: 분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
 #   보정 파일이 없는 카메라: 빨간 테이프로 보이는 곳만 분홍색으로 칠함 (거리 없음)
@@ -42,7 +42,8 @@ PERSON_SCORE = 0.5   # 이보다 확신이 낮은 사람은 무시
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 VIEW_W, VIEW_H, PANEL_H = 560, 420, 110      # 카메라 한 칸 크기, 아래 칸 높이 [px]
-MODES = ("STOP", "AUTO", "MANUAL")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
+MODES = ("STOP", "MANUAL", "AUTO")           # 버튼 순서. AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
+LABEL = {"STOP": "STOP", "MANUAL": "MODE 1", "AUTO": "MODE 2"}      # 화면에 보이는 이름 (보내는 값은 그대로 MANUAL, AUTO)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
 
@@ -294,9 +295,9 @@ class Screen:
         cones = "--" if self.cones is None else len(self.cones["cones"])
         who = "--" if target.get("target_id") is None else \
             f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
-        mode = "--" if self.got_mode is None else self.got_mode["mode"]
+        mode = "MODE --" if self.got_mode is None else LABEL.get(self.got_mode["mode"], self.got_mode["mode"])
         return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}  REAR {behind}",
-                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}  CUTIN {self.cut.state}  PPC {self.follow.why or '--'}  AUTO {self.auto.tracker.state}")
+                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  {mode}  CUTIN {self.cut.state}  PPC {self.follow.why or '--'}  AUTO {self.auto.tracker.state}")
 
     @staticmethod
     def fit(img):
@@ -334,8 +335,8 @@ class Screen:
         for m, (x1, y1, x2, y2) in self.buttons.items():
             on = (0, 0, 200) if m == "STOP" else (0, 150, 0)
             cv2.rectangle(img, (x1, y1), (x2, y2), on if m == self.mode else (110, 110, 110), -1)
-            tw = cv2.getTextSize(m, FONT, 0.9, 2)[0][0]
-            cv2.putText(img, m, ((x1 + x2 - tw) // 2, y1 + 45), FONT, 0.9, (255, 255, 255), 2)
+            tw = cv2.getTextSize(LABEL[m], FONT, 0.9, 2)[0][0]
+            cv2.putText(img, LABEL[m], ((x1 + x2 - tw) // 2, y1 + 45), FONT, 0.9, (255, 255, 255), 2)
         return img
 
     def run(self):

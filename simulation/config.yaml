@@ -33,24 +33,27 @@ CMD_TIMEOUT: 0.3        # cmd가 이 시간 동안 없으면 정지
 # ---------- 로봇 ----------
 ROBOT_WIDTH: 0.16583
 ROBOT_LENGTH: 0.20874
-FRONT_FOV_DEG: 120
+FRONT_FOV_DEG: 49.8     # 실물 보정값(detector/calib_front.npz)에 맞춘 근사값. 설계서는 120
 REAR_FOV_DEG: 66        # 640x480이 좌우를 자른 영상이면 약 52. 실측 필요
 WHEELBASE: 0.1172
 WHEEL_TRACK: 0.1336      # 왼쪽 바퀴와 오른쪽 바퀴의 간격 (폭 - 바퀴 두께)
 WHEEL_CENTER_X: -0.0111 # 앞뒤 바퀴 중간의 x (도면에서 잼)
 # 센서 위치 (로봇 좌표, Z는 바닥에서의 높이). 앞쪽 값은 치수 도면에서 쟀다.
 FRONT_CAM_X: 0.10437
-FRONT_CAM_Z: 0.1025
-FRONT_CAM_PITCH_DEG: 0  # 도면처럼 수평. 받침을 숙이면 음수로
+# 아래 전방 카메라 값 4개와 FRONT_FOV_DEG는 가상 카메라용이다. 실물 보정값에 맞춘 값이다 (팬 서보 90, 틸트 서보 10일 때. 높이 실측 0.11)
+FRONT_CAM_Z: 0.114
+FRONT_CAM_PITCH_DEG: -10.4   # 위로 들면 +, 숙이면 -
+FRONT_CAM_YAW_DEG: -1.6      # 로봇 정면에서 틀어져 달린 각도, 왼쪽 +
+FRONT_CAM_ROLL_DEG: -1.0     # 옆으로 기운 각도. 영상의 오른쪽이 위로 가면 +
 FRONT_US_X: 0.0813
 FRONT_US_Z: 0.0609
-# 아래는 도면에 없는 부품이라 가정값. 장착한 뒤 실측해서 바꿀 것
-REAR_CAM_X: -0.10437
-REAR_CAM_Z: 0.09
-REAR_CAM_PITCH_DEG: -10
-RIGHT_US_X: 0.0
+# 아래는 도면에 없는 부품. "실측"이 아닌 값은 가정값이므로 재서 바꿀 것
+REAR_CAM_X: -0.0633     # 라즈베리파이 포트 끝. 도면의 윗덮개 뒤쪽 끝으로 어림한 값이라 로봇 뒤 끝에서 재서 맞출 것
+REAR_CAM_Z: 0.215       # 실측. 좌우로는 로봇 폭의 가운데(y = 0)
+REAR_CAM_PITCH_DEG: -6.5     # 실측: 수직으로 선 상태에서 아래로 6.5도 숙임
+RIGHT_US_X: -0.0172     # 실측: 센서가 뒷바퀴 중심에서 앞으로 3~7.5 cm에 있다. 그 가운데인 5.25 cm
 RIGHT_US_Y: -0.0829
-RIGHT_US_Z: 0.075
+RIGHT_US_Z: 0.03        # 실측
 
 # ---------- 트랙 (원점 = 차량 진입쪽 끝, 추적 라인의 가운데) ----------
 # 900 x 600 mm 폼보드 4장(길이 2장 x 폭 2장). 판마다 긴 변 양쪽에 폭 10 mm 라인이 있다.
@@ -69,7 +72,7 @@ START_X: 1.125          # 로봇 시작 위치 (작업 구간 가운데)
 # ---------- 판단 기준값 ----------
 LINE_MARGIN: 0.04
 ZONE_APPROACH: 0.45
-ZONE_BLOCK: 0.25
+ZONE_BLOCK: 0.20        # 설계서는 0.25, 사용자가 0.20으로 결정
 TTC_CAUTION: 3.0
 TTC_WARN: 2.0
 TTC_DANGER: 1.0
@@ -82,22 +85,43 @@ WORKER_TRACKER:             # worker_tracker 프로그램
   VISIBLE_AGE: 0.3          # 초, 이보다 오래 못 보면 visible: false
   PERSON_MAX_HEIGHT: 0.45   # m, 이보다 크면 실제 사람으로 보고 제외
   IMAGE_WIDTH: 640          # px, 박스 높이를 m로 바꿀 때 사용
-  POS_NOISE: 0.02           # m, 칸만필터 측정 잡음
+  POS_NOISE: 0.02           # m, 초음파 위치의 측정 잡음
+  POS_NOISE_FORWARD: [0.05, 0.06]  # m, 카메라 앞뒤 오차 = a + b*거리^2 (coordinate.py TRACK r_y)
+  POS_NOISE_SIDE: [0.03, 0.02]     # m, 카메라 좌우 오차 = a + b*거리 (coordinate.py TRACK r_x)
+  GATE_CHI2: 13.8           # 예측 오차를 고려해 같은 사람으로 볼 기준 (coordinate.py gate_chi2)
+  MATCH_MAX: 0.45           # m, 위 기준을 쓰더라도 이보다 멀면 새 ID
+  FEET_EDGE: 2              # px, 박스 아래가 화면 끝에서 이 안이면 발이 잘린 것 (coordinate.py edge_margin)
   ACCEL_NOISE: 0.2          # m/s^2, 걸음이 바뀌는 정도
   INIT_SPEED_STD: 0.3       # m/s, 처음 속도를 모르는 정도
   ZONE_HYSTERESIS: 0.03     # m, 구간을 벗어날 때의 여유
   APPROACH_SPEED_MIN: 0.05  # m/s, 이보다 빨라야 접근
-  APPROACH_SPEED_SIGMA: 2.5 # 속도가 추정 오차의 몇 배여야 접근으로 볼지
+  APPROACH_SPEED_SIGMA: 2.0 # 속도가 추정 오차의 몇 배여야 접근으로 볼지
   ULTRASONIC_BLOCK: 0.15    # m, 우측 초음파 차단 확인
+  MOVE_ACCEL_NOISE: 0.5     # m/s^2, move_probs용 필터의 걸음이 바뀌는 정도. 클수록 빨리 반응한다
+  MOVE_SPEEDS: [0.08, 0.14, 0.20]  # m/s, 걷는 사람의 속도로 가정하는 값
+  MOVE_STILL: 0.2           # 속도를 모를 때 멈춰 있을 가능성
+  FORECAST_TIME: 1.0        # 초, 이 시간 뒤의 위치로 enter_prob를 구한다
+  ENTER_LEVELS: [0.3, 0.7]  # 화면 표시용. enter_prob가 앞 값 미만이면 낮음, 뒤 값 이상이면 높음, 사이는 보통
+  CONE_BASE: 0.08           # m, 라바콘 바닥판의 한 변. detector가 재는 판 앞 끝을 가운데로 옮길 때 쓴다
+  CONE_MIN_HITS: 5          # 이만큼 탐지돼야 번호를 붙인다
+  CONE_MATCH_MAX: 0.25      # m, 이보다 멀면 다른 라바콘
+  CONE_LOST_MAX: 3.0        # 초, 보여야 하는 곳에서 이만큼 안 보이면 치운 것으로 본다
+  CONE_RANGE: {front: 0.9, rear: 1.5}   # m, 이보다 먼 라바콘 탐지는 쓰지 않는다
+  CONE_MAX_HEIGHT: 0.18     # m, 박스로 잰 높이가 이보다 크면 라바콘이 아니다 (작업자의 주황색 조끼는 0.26 이상)
+  CONE_DRIFT: 0.02          # m, 1초 동안 위치가 틀어질 수 있는 정도 (주행 거리 오차)
 
 VEHICLE_RISK:               # vehicle_risk 프로그램
   HZ: 15                    # vehicle_risk를 보내는 주기
   AVG_FRAMES: 10            # 접근 속도를 구하는 프레임 수 (설계서는 5, 사용자가 10으로 결정)
+  MIN_FRAMES: 4             # AVG_FRAMES가 안 모여도 이만큼 모이고 MIN_TIME이 지나면 속도를 구한다
+  MIN_TIME: 0.55            # 초, 속도를 구하는 데 필요한 최소 시간
   HOLD: 0.5                 # 초, 단계를 내리기 전 유지
   MATCH_DIST: 0.20          # m, 같은 차량으로 볼 거리
   LOST_MAX: 0.5             # 초, 보여야 하는 곳에서 놓친 차량 유지
   PREDICT_MAX: 3.0          # 초, 후방 카메라 화각 밖에서 예측 유지
   CLOSING_SPEED_MIN: 0.03   # m/s, 이보다 빨라야 TTC 계산
+  CAR_LENGTH: 0.57          # m, 시연 차의 길이. 한 박스로 묶인 차들에서 뒤차의 앞면을 구할 때 쓴다
+  CAR_WIDTH: 0.283          # m, 시연 차의 폭 (위와 같은 계산에 쓴다). 차를 바꾸면 SIM: VEHICLE의 LENGTH, WIDTH도 함께 바꾼다
 
 # ---------- 다른 팀원이 정할 값 ----------
 KP_LINE: null           # 라인 추적 담당
@@ -138,12 +162,16 @@ CAMERA:                 # camera 프로그램
   JPEG_QUALITY: 80
   HZ: 30
 DETECTOR:               # detector 프로그램
+  FRONT_CALIB: detector/calib_front.npz  # 실물 전방 카메라의 보정값. 시뮬레이터에서는 쓰지 않고 위의 카메라 값으로 계산한다
   BACKEND: auto         # auto | onnx(PC) | hailo(로봇)
   ONNX_MODEL: models/yolov8n.onnx       # 더 정확한 models/yolov8s.onnx로 바꿀 수 있다
   HEF_MODEL: /usr/share/hailo-models/yolov8s_h8l.hef    # 로봇에 있는 Hailo용 모델 (확인 필요)
   THREADS: 4            # PC에서 쓸 스레드 수
   CONF: 0.35            # 이보다 신뢰도가 낮으면 버린다 (가정값. 실물에서 조정할 것)
   IOU: 0.5              # 이보다 많이 겹친 박스는 같은 물체로 본다
+  CONE_MODEL: models/best_cone.onnx     # 라바콘 모델. PC에서만 쓴다(로봇은 Hailo용으로 변환한 파일이 필요). null이면 라바콘을 찾지 않는다
+  CONE_CONF: 0.5        # 라바콘의 신뢰도 기준
+  CONE_IOU: 0.45
 
 # ---------- 실제 로봇의 연산 성능 (Raspberry Pi 5 8GB + AI HAT+ 13 TOPS) ----------
 PI:
@@ -176,10 +204,10 @@ PI:
 # ---------- 시뮬레이터 ----------
 SIM:
   VIEW: 3d              # 3d | 2d
-  LINE_COLOR: red       # 켤 때의 라인 색: red(설계서) | yellow(팀의 coordinate.py). 화면에서 L 키로 바꾼다
+  LINE_COLOR: red       # 켤 때의 라인 색: red(실물, 설계서) | yellow(노란 테이프만 찾는 예전 coordinate.py를 돌려 볼 때). 화면에서 L 키로 바꾼다
   LINE_COLORS:          # 0~1의 빨강, 초록, 파랑
     red: [0.85, 0.08, 0.08]
-    yellow: [0.90, 0.72, 0.08]
+    yellow: [0.90, 0.82, 0.08]   # coordinate.py가 찾는 노란색(OpenCV H 24~30)에 맞춘 값
   KEYBOARD: true        # 3D 창에서 방향키로 cmd 전송. behavior_manager를 켤 때는 false
   LOOP_HZ: 30           # 로봇 이동 계산과 화면 갱신
   DETECTIONS_HZ: 15     # 카메라당 (설계서 15~30). PI.DETECTOR_FPS를 넘지 못한다
@@ -187,7 +215,7 @@ SIM:
   ULTRASONIC_HZ: 20
   ODOM_HZ: 30
   M_PER_PX: 0.002       # 1 px = 2 mm
-  LINE_LOOKAHEAD: 0.3   # 카메라 앞 이 거리의 라인이 화각 안에 있으면 valid
+  LINE_LOOKAHEAD: 0.65  # 카메라 앞 이 거리의 라인이 화각 안에 있으면 valid. coordinate.py가 0.35 m부터 0.3 m 길이 이상을 봐야 찾는다
   DETECT_CONF: 0.8      # detections에 넣을 conf
   OCCLUSION: true       # 앞사람에게 가려진 작업자를 detections에서 뺀다
   MIN_VISIBLE: 0.5      # 좌우 폭의 이 비율 이상 보이면 탐지 (가정값. 실물 YOLO로 재서 바꿀 것)
@@ -216,15 +244,46 @@ SIM:
     PERSON_GAP: 0.02      # 사람 사이의 최소 틈
     ROBOT_GAP: 0.04       # 사람과 로봇 사이의 최소 틈
     PUSH_SPEED: 0.5       # 로봇이 다가올 때 비키는 속도. 로봇보다 빨라야 한다
-  VEHICLE:              # 1차로를 지나가는 차량. V 키로 출발
+  VEHICLE:              # 1차로를 지나가는 차량 (sim/traffic.py). V 키로 한 대씩 출발
     PHOTOS: true          # 시연용 사진(sim/vehicle/)을 붙인 상자. false면 3D 승용차
     LENGTH: 0.57          # 사진을 A4에 100% 크기로 인쇄했을 때 (설계서는 길이 약 76 cm, 폭 약 30 cm)
     WIDTH: 0.283
     HEIGHT: 0.20
-    SPEED: 0.3            # 설계서의 권장 속도
+    # 아래 속도는 모형의 m/s. 화면에는 실제 도로로 환산한 km/h로 나온다 (0.30 = 6.4 km/h)
+    SPEED: [0.15, 0.50]   # 차량마다 이 범위에서 무작위 (설계서의 권장 속도는 약 0.3)
+    SPEED_SET: null       # 켤 때의 차속. 숫자(m/s)면 모든 차가 그 속도, null이면 위 범위에서 무작위
+    SPEED_LIMIT: [0.05, 1.00]     # 화면에서 정할 수 있는 차속의 범위
+    SPEED_STEP: 0.05      # 버튼, 키, 휠 한 번에 바뀌는 차속
+    MAX_COUNT: 3          # 한 번에 나올 수 있는 최대 대수 (입구에서 기다리는 차 포함)
+    INTERVAL: [1.0, 5.0]  # 차량이 계속 오게 했을 때 다음 차까지의 시간
+    GAP: 0.10             # 앞차와의 최소 간격
+    BRAKE_TIME: 0.5       # 초, 작을수록 앞차에 바짝 다가간 뒤에 늦춘다
+    SEED: null            # 숫자를 넣으면 매번 같은 속도와 간격으로 나온다
     START_X: 0.0          # 출발할 때 앞 범퍼의 x. 음수면 트랙 밖에서부터 달려온다
     LANE_Y: 0.30          # 차량 가운데의 y (1차로 가운데)
     COLOR: [0.10, 0.25, 0.62]     # 3D 승용차의 색
+  CONE:                 # 라바콘 (sim/cones.py). 화면의 버튼이나 O/P 키로 놓고 뺀다
+    BASE: 0.08            # 네모난 판의 한 변
+    HEIGHT: 0.12          # 판을 포함한 전체 높이
+    BASE_THICKNESS: 0.008     # 이 값과 아래 지름 두 개는 사진에서 어림한 값. 실물을 재서 바꿀 것
+    BOTTOM_DIAMETER: 0.055    # 몸통 아래쪽 지름
+    TOP_DIAMETER: 0.016       # 몸통 위쪽 지름
+    COLOR: [0.80, 0.27, 0.17]
+    MAX_COUNT: 10
+    GAP: 0.01             # 놓을 때 사람, 로봇, 다른 라바콘과 띄우는 틈
+    SEED: null            # 숫자를 넣으면 매번 같은 순서로 놓인다
+  CAMERA_MOUNT:         # 전방 카메라를 돌리는 받침(서보 2개). 후방 카메라는 고정. 실물에서 확인할 것
+    PIVOT_X: 0.065        # 회전축의 로봇 좌표 x (가정값)
+    PAN_DEG: [-90, 90]    # 처음 각도에서 좌우로 도는 범위. 왼쪽 +
+    TILT_DEG: [-90, 20]   # 위아래 범위. 위 +, 0이 수평
+    SPEED_DEG: 300        # 1초에 도는 각도 (가정값)
+    KEY_STEP_DEG: 5       # A/D/W/S 한 번에 도는 각도
+    PAN_SERVO: 1          # Ctrl_Servo의 번호
+    TILT_SERVO: 2
+    PAN_HOME: 90          # 처음 각도(보정할 때의 각도)의 서보 값. 카메라를 바꿔 달면 보정과 함께 바꾼다
+    TILT_HOME: 10
+    PAN_SIGN: 1           # 서보 각도를 PAN_HOME보다 키우면 왼쪽을 본다. 실물이 반대면 -1
+    TILT_SIGN: 1          # 서보 각도를 TILT_HOME보다 키우면 위를 본다. 실물이 반대면 -1
   PARTS:                # 가상 부품 (sim/board.py)
     PORT: 5560            # 로봇 코드와 시뮬레이터를 잇는 내부용 포트. 설계서의 채널과 관계없다
     MOTOR_MAX_SPEED: 0.6  # 가상 모터의 실제 성능. MOTOR와 다르게 하면 보정이 틀린 상황을 시험할 수 있다
@@ -232,6 +291,7 @@ SIM:
     REAR_VIDEO: [2]       # cv2.VideoCapture에서 후방 카메라로 볼 번호 (test_gain.py --rear --source 2). 나머지는 전방
     CALIB_FILES:          # 코드가 이 이름의 파일을 읽으면 가상 카메라의 보정값을 준다 (sim/calib.py)
       calib.npz: front
+      calib_pan90_tilt10.npz: front
       calib_rear.npz: rear
     BUZZER_SOUND: true    # PC 스피커로 부저 소리 내기
   VIEW_3D:              # 화면 모양에만 쓰는 값. 센서 계산에는 영향 없음

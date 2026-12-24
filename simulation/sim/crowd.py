@@ -35,6 +35,7 @@ class Crowd:
         r = cfg["SIM"]["WORKER_RADIUS"]
         self.person_gap = 2 * r + self.c["PERSON_GAP"]      # 두 사람 중심 사이의 최소 거리
         self.robot_gap = r + self.c["ROBOT_GAP"]            # 로봇 겉면과 사람 중심의 최소 거리
+        self.cone_gap = r + cfg["SIM"]["CONE"]["BASE"] / 2 + self.c["PERSON_GAP"]     # 라바콘과 사람 중심 사이
         self.half = cfg["ROBOT_LENGTH"] / 2, cfg["ROBOT_WIDTH"] / 2
         strips, (x1, x2) = line_strips(cfg), cfg["WORK_ZONE_X"]
         self.x_range = x1 + r, x2 - r
@@ -100,11 +101,12 @@ class Crowd:
         return True
 
     def _find_place(self, rng, taken):
-        """평소 일하는 곳에서 taken, 로봇과 떨어진 곳: (여유 거리, 위치). 넉넉한 곳이 없으면 그중 가장 나은 곳."""
+        """평소 일하는 곳에서 taken, 라바콘, 로봇과 떨어진 곳: (여유 거리, 위치). 넉넉한 곳이 없으면 그중 가장 나은 곳."""
         best = -math.inf, None
         for _ in range(GOAL_TRIES):
             g = rng.uniform(*self.x_range), rng.uniform(self.y_range[0], -self.c["WORK_DISTANCE"])
-            room = min([math.dist(g, t) - self.person_gap for t in taken] + [self.robot_distance(*g)[0] - self.robot_gap])
+            room = min([math.dist(g, t) - self.person_gap for t in taken]
+                       + [math.dist(g, (o.x, o.y)) - self.cone_gap for o in self.world.cones] + [self.robot_distance(*g)[0] - self.robot_gap])
             best = max(best, (room, g))
             if room > 0.02:
                 break
@@ -147,6 +149,10 @@ class Crowd:
                 d = math.hypot(x - q.body.x, y - q.body.y)
                 if d < self.person_gap and d <= math.hypot(b.x - q.body.x, b.y - q.body.y):
                     return False
+        for o in self.world.cones:
+            d = math.hypot(x - o.x, y - o.y)
+            if d < self.cone_gap and d <= math.hypot(b.x - o.x, b.y - o.y):
+                return False
         d = self.robot_distance(x, y)[0]
         return d >= self.robot_gap or d > self.robot_distance(b.x, b.y)[0]
 

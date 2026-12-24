@@ -36,7 +36,7 @@ def test_rotated_transform_round_trip(world):
     assert world.to_robot(*world.to_track(0.3, -0.2)) == (near(0.3), near(-0.2))
 
 
-@pytest.mark.parametrize("yaw", [0.3, -0.3])
+@pytest.mark.parametrize("yaw", [0.3, -0.1])      # 오른쪽으로 더 틀어지면 전방 카메라에서 라인이 벗어난다
 def test_design_line_control_converges(world, yaw):
     """설계서 제어식 vy = KP(offset - margin), wz = -KA*angle이 이 부호로 안정적인가."""
     world.yaw = yaw
@@ -72,16 +72,17 @@ def test_ultrasonic(world):
     u = world.ultrasonic(0)
     assert u["front"] is None and u["right"] is None
     world.workers = [Worker(world.x + world.cfg["FRONT_US_X"] + 0.14, world.y),
-                     Worker(world.x, world.y + world.cfg["RIGHT_US_Y"] - 0.12)]
+                     Worker(world.x + world.cfg["RIGHT_US_X"], world.y + world.cfg["RIGHT_US_Y"] - 0.12)]
     u = world.ultrasonic(0)
     assert u["front"] == near(0.10) and u["right"] == near(0.08)
 
 
-@pytest.mark.parametrize("camera, sign, half", [("front", 1, 60), ("rear", -1, 33)])
-def test_fov_edges(world, camera, sign, half):
-    for deg, seen in ((half - 1, True), (half + 1, False)):
+@pytest.mark.parametrize("camera, sign, low, high, gap", [("front", 1, -1.6 - 24.9, -1.6 + 24.9, 2), ("rear", -1, -33, 33, 1)])
+def test_fov_edges(world, camera, sign, low, high, gap):
+    """전방은 오른쪽으로 1.6도 틀어져 달려 있어 오른쪽이 조금 더 넓게 보인다."""
+    for deg, seen in ((high - gap, True), (high + gap, False), (low + gap, True), (low - gap, False)):
         a = math.radians(deg)
-        p = world.to_track(sign * (0.10437 + 0.5 * math.cos(a)), 0.5 * math.sin(a))
+        p = world.to_track(world.cameras[camera][0] + sign * 0.5 * math.cos(a), 0.5 * math.sin(a))
         world.workers = [Worker(*p)]
         assert bool(world.visible_workers(camera)) is seen
 
@@ -149,7 +150,7 @@ def test_side_by_side_and_outside(world):
 
 
 def test_person_just_outside_view_can_hide(world):
-    put(world, "front", (0.12, 62), (0.6, 58))
+    put(world, "front", (0.3, 26), (0.6, 22.5))
     assert world.sight("front") == [None, pytest.approx(0)]
 
 
@@ -157,3 +158,29 @@ def test_occlusion_switch(world):
     world.cfg["SIM"]["OCCLUSION"] = False
     put(world, "front", (0.3, 0), (0.6, 0))
     assert len(world.detections("front", 0)["objects"]) == 2 and world.worker_marks() == ["seen", "seen"]
+
+
+def test_camera_mount_speed_and_limits():
+    cfg = load_config()
+    w, m = World(cfg), cfg["SIM"]["CAMERA_MOUNT"]
+    w.turn_camera(9, 9)
+    w.move_camera(0.1)
+    home = cfg["FRONT_CAM_YAW_DEG"]
+    assert math.degrees(w.pan) == pytest.approx(home + m["SPEED_DEG"] * 0.1)
+    w.move_camera(10)
+    assert (math.degrees(w.pan), math.degrees(w.tilt)) == pytest.approx((home + m["PAN_DEG"][1], m["TILT_DEG"][1]))
+
+
+def test_turned_camera_changes_detections_and_line():
+    """왼쪽을 보면 라인만, 오른쪽을 보면 오른쪽 작업자만 보인다. 탐지 위치는 로봇 좌표 그대로다."""
+    w = World(load_config())
+    del w.workers[1:]
+    w.x, w.y = 0.9, -0.123
+    w.workers[0].x, w.workers[0].y = w.to_track(0.07, -0.35)
+    assert not w.detections("front", 0)["objects"] and w.line_state("forward", 0)["valid"]
+    w.turn_camera(math.radians(-90))
+    w.move_camera(10)
+    found = w.detections("front", 0)["objects"]
+    assert len(found) == 1 and found[0]["ground"] == pytest.approx([0.07, -0.35])
+    assert not w.line_state("forward", 0)["valid"]
+    assert w.worker_marks() == ["seen"]

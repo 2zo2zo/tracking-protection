@@ -38,12 +38,17 @@ def build(cfg, parent):
         add(shapes.cylinder(0.0062, 0.0004), BLACK, us_x, y, us_z, along_x)
     # 카메라 받침(폭 51.14)과 전방 카메라
     add(shapes.prism([(0.0780, 0.036, 0.062), (0.0900, 0.042, 0.068), (0.1080, 0.050, 0.060)], 0.030), DARK, 0, 0, 0)
-    add(shapes.prism([(0.0900, 0.062, 0.078), (0.1020, 0.056, 0.078), (0.1130, 0.047, 0.080),
+    housing = add(shapes.prism([(0.0900, 0.062, 0.078), (0.1020, 0.056, 0.078), (0.1130, 0.047, 0.080),
                       (0.1200, 0.047, 0.084), (0.12705, 0.047, 0.078)], 0.05114), YELLOW, 0, 0, 0)
     cam_x, cam_z = cfg["FRONT_CAM_X"], cfg["FRONT_CAM_Z"]
-    add(shapes.box(0.0036, 0.0358, 0.0350), GREEN, 0.0842, 0, cam_z)
-    add(shapes.cylinder(0.0071, 0.0180), BLACK, cam_x - 0.0090, 0, cam_z, along_x)
-    add(shapes.cylinder(0.0040, 0.0004), (0.20, 0.30, 0.55, 1), cam_x, 0, cam_z, along_x)
+    plate = add(shapes.box(0.0036, 0.0358, 0.0350), GREEN, 0.0842, 0, cam_z)
+    barrel = add(shapes.cylinder(0.0071, 0.0180), BLACK, cam_x - 0.0090, 0, cam_z, along_x)
+    glass = add(shapes.cylinder(0.0040, 0.0004), (0.20, 0.30, 0.55, 1), cam_x, 0, cam_z, along_x)
+    head = robot.attachNewNode("camera-head")      # 서보로 도는 부분
+    head.setPos(cfg["SIM"]["CAMERA_MOUNT"]["PIVOT_X"], 0, cam_z)
+    for part in (housing, plate, barrel, glass):
+        part.wrtReparentTo(head)
+    robot.setPythonTag("camera-head", head)
     # 윗덮개(길이 80, 높이 50): 허리가 들어간 모양
     add(shapes.prism([(0.0494, -0.0533, 0.0068), (0.0648, -0.0617, 0.0155), (0.0783, -0.0538, 0.0076),
                       (0.0930, -0.0633, 0.0167), (0.0997, -0.0633, 0.0167)], 0.0839), WHITE, 0, 0, 0)
@@ -80,9 +85,13 @@ def build(cfg, parent):
                 barrel.setPos(r * 0.80, 0, 0)
                 barrel.setP(45 * sx * sy)
 
-    # 팀에서 붙이는 부품. 도면에 없어 위치는 config.yaml의 가정값이다.
+    # 팀에서 붙이는 부품. 도면에 없어 위치는 config.yaml의 값이고, 받침 모양은 어림한 것이다.
     rear_x, rear_z = cfg["REAR_CAM_X"], cfg["REAR_CAM_Z"]
-    add(shapes.box(-0.0620 - rear_x - 0.004, 0.010, 0.003), METAL, (rear_x + 0.004 - 0.0620) / 2, 0, rear_z - 0.010)
+    post = max(-0.0590, rear_x + 0.0105)           # 카메라 기판 바로 앞, 윗덮개 위
+    add(shapes.box(post - rear_x - 0.004, 0.010, 0.003), METAL, (rear_x + 0.004 + post) / 2, 0, rear_z - 0.010)
+    top = 0.0997                                   # 윗덮개의 높이. 카메라가 더 높으면 기둥을 세운다
+    if rear_z - 0.010 > top:
+        add(shapes.box(0.006, 0.010, rear_z - 0.010 - top), METAL, post, 0, (rear_z - 0.010 + top) / 2)
     add(shapes.box(0.0020, 0.0250, 0.0240), GREEN, rear_x + 0.0065, 0, rear_z)
     add(shapes.cylinder(0.0045, 0.0055), BLACK, rear_x + 0.00275, 0, rear_z, along_x)
     for x in (0.0129, -0.0129):

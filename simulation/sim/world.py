@@ -24,15 +24,32 @@ class Vehicle:
     y: float                # 폭의 가운데
     length: float
     width: float
-    speed: float
-    on: bool = False        # 트랙에 나와 있는가
-    moving: bool = False
+    speed: float            # 앞이 비었을 때 달리는 속도
+    now: float = 0.0        # 지금 속도
     held: bool = False      # 마우스로 끄는 중
 
     @property
     def box(self):
         """(x 최소, x 최대, y 최소, y 최대)."""
         return self.x - self.length, self.x, self.y - self.width / 2, self.y + self.width / 2
+
+
+@dataclass
+class Cone:
+    x: float
+    y: float
+    held: bool = False      # 마우스로 끄는 중
+
+
+def cone_radius(cfg, z):
+    """높이 z에서 라바콘의 반지름. 꼭대기보다 높으면 0."""
+    c = cfg["SIM"]["CONE"]
+    if z > c["HEIGHT"]:
+        return 0.0
+    if z <= c["BASE_THICKNESS"]:
+        return c["BASE"] / 2
+    k = (z - c["BASE_THICKNESS"]) / (c["HEIGHT"] - c["BASE_THICKNESS"])
+    return (c["BOTTOM_DIAMETER"] + (c["TOP_DIAMETER"] - c["BOTTOM_DIAMETER"]) * k) / 2
 
 
 def line_strips(cfg):
@@ -96,12 +113,88 @@ class World:
         s = cfg["SIM"]
         self.home_robot()
         self.workers = [Worker(*p, look=i) for i, p in enumerate(s["WORKERS"])]
-        v = s["VEHICLE"]
-        self.vehicle = Vehicle(v["START_X"], v["LANE_Y"], v["LENGTH"], v["WIDTH"], v["SPEED"])
+        self.vehicles = []      # 트랙에 나와 있는 차량. sim/traffic.py가 움직인다
+        self.cones = []         # 바닥에 놓은 라바콘. sim/cones.py가 놓고 뺀다
         self.cameras = {   # 이름: (로봇 좌표 x, 보는 방향, 화각 절반)
             "front": (cfg["FRONT_CAM_X"], 1, math.radians(cfg["FRONT_FOV_DEG"]) / 2),
             "rear": (cfg["REAR_CAM_X"], -1, math.radians(cfg["REAR_FOV_DEG"]) / 2),
         }
+
+        self.mount = s["CAMERA_MOUNT"]
+        self.home_pan, self.home_tilt = math.radians(cfg["FRONT_CAM_YAW_DEG"]), math.radians(cfg["FRONT_CAM_PITCH_DEG"])
+        roll = math.radians(cfg.get("FRONT_CAM_ROLL_DEG", 0))
+        self.roll = math.cos(roll), math.sin(roll)      # 전방 카메라가 옆으로 기운 각도
+        self.pan, self.tilt = self.goal = self.home_pan, self.home_tilt     # 전방 카메라가 보는 각도 (rad). 왼쪽 +, 위 +
+
+    # ---- 전방 카메라 받침 ----
+    def turn_camera(self, pan=None, tilt=None):
+        """돌릴 목표 각도(rad). None이면 그대로 둔다. 받침이 도는 범위를 넘지 않는다."""
+        limits = [[math.radians(v) for v in self.mount[k]] for k in ("PAN_DEG", "TILT_DEG")]
+        limits[0] = [self.home_pan + v for v in limits[0]]
+        self.goal = tuple(old if new is None else min(hi, max(lo, new))
+                          for new, old, (lo, hi) in zip((pan, tilt), self.goal, limits))
+
+    def home_camera(self):
+        self.goal = self.home_pan, self.home_tilt
+
+    def set_servo(self, number, angle):
+        """Ctrl_Servo의 각도(0~180). PAN_HOME, TILT_HOME이 처음 각도다. 다른 번호는 카메라와 관계없다."""
+        m = self.mount
+        if number == m["PAN_SERVO"]:
+            self.turn_camera(pan=self.home_pan + math.radians(angle - m["PAN_HOME"]) * m["PAN_SIGN"])
+        elif number == m["TILT_SERVO"]:
+            self.turn_camera(tilt=self.home_tilt + math.radians(angle - m["TILT_HOME"]) * m["TILT_SIGN"])
+
+    def move_camera(self, dt):
+        most = math.radians(self.mount["SPEED_DEG"]) * dt
+        self.pan, self.tilt = (now + min(most, max(-most, to - now)) for now, to in zip((self.pan, self.tilt), self.goal))
+
+    @property
+    def camera_turned(self):
+        """거리 계산에 쓰는 config.yaml의 각도에서 벗어났는가."""
+        return max(abs(self.pan - self.home_pan), abs(self.tilt - self.home_tilt)) > math.radians(0.5)
+
+    def camera_pose(self, name):
+        """카메라의 로봇 좌표 (x, y, z), 보는 방향, 위로 든 각도."""
+        c = self.cfg
+        x, z = c[name.upper() + "_CAM_X"], c[name.upper() + "_CAM_Z"]
+        if name == "rear":
+            return x, 0.0, z, math.pi, math.radians(c["REAR_CAM_PITCH_DEG"])
+        # 처음 각도일 때 렌즈가 도면의 위치(x, 0)에 오게, 처음 각도에서 돈 만큼만 렌즈가 움직인다
+        arm, side, up = x - self.mount["PIVOT_X"], self.pan - self.home_pan, self.tilt - self.home_tilt
+        out = arm * math.cos(up)
+        return (self.mount["PIVOT_X"] + out * math.cos(side), out * math.sin(side),
+                z + arm * math.sin(up), self.pan, self.tilt)
+
+    def _from_camera(self, name, rx, ry):
+        """로봇 좌표를 카메라에서 본 (앞, 왼쪽)으로. 기울기는 넣지 않는다."""
+        x, y, _, heading, _ = self.camera_pose(name)
+        c, s = math.cos(heading), math.sin(heading)
+        return (rx - x) * c + (ry - y) * s, (ry - y) * c - (rx - x) * s
+
+    def camera_footprint(self, far):
+        """전방 카메라 영상에 보이는 바닥의 꼭짓점들 (로봇 좌표). 먼 쪽은 far m에서 자른다. 바닥이 안 보이면 빈 목록."""
+        x, y, z, heading, tilt = self.camera_pose("front")
+        c, s = math.cos(tilt), math.sin(tilt)
+        wide = math.tan(self.cameras["front"][2])
+        rc, rs = self.roll
+        # 영상 네 귀퉁이의 (오른쪽, 위)를 기울지 않은 카메라 기준으로. 왼쪽 아래부터 시계 반대 방향
+        corners = [(a * rc - b * rs, a * rs + b * rc) for a, b in
+                   ((-wide, -wide * 3 / 4), (wide, -wide * 3 / 4), (wide, wide * 3 / 4), (-wide, wide * 3 / 4))]
+        high = (-z / far - s) / c if c > 1e-6 else math.inf        # 이보다 위는 far보다 멀거나 하늘이다
+        shape = []
+        for (a1, b1), (a2, b2) in zip(corners, corners[1:] + corners[:1]):
+            if b1 <= high:
+                shape.append((a1, b1))
+            if (b1 <= high) != (b2 <= high):
+                shape.append((a1 + (a2 - a1) * (high - b1) / (b2 - b1), high))
+        out = []
+        for a, v in shape:
+            k = z / -(s + v * c)
+            ahead, left = k * (c - v * s), -k * a
+            out.append((x + ahead * math.cos(heading) - left * math.sin(heading),
+                        y + ahead * math.sin(heading) + left * math.cos(heading)))
+        return out
 
     # ---- 좌표 변환 ----
     def to_robot(self, x, y):
@@ -109,9 +202,11 @@ class World:
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         return dx * c + dy * s, -dx * s + dy * c
 
-    def to_track(self, x, y):
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        return self.x + x * c - y * s, self.y + x * s + y * c
+    def to_track(self, x, y, pose=None):
+        """로봇 좌표를 트랙 좌표로. pose = 그때의 로봇 (x, y, yaw). 없으면 지금 위치."""
+        px, py, yaw = pose or (self.x, self.y, self.yaw)
+        c, s = math.cos(yaw), math.sin(yaw)
+        return px + x * c - y * s, py + x * s + y * c
 
     # ---- 이동 ----
     def home_robot(self):
@@ -137,32 +232,25 @@ class World:
         self.turned += wz * dt
         self.yaw = math.atan2(math.sin(yaw), math.cos(yaw))
 
-    def drive_vehicle(self):
-        """차량 출발. 달리는 중이면 멈추고, 멈춰 있으면 다시 달린다."""
-        v, s = self.vehicle, self.cfg["SIM"]["VEHICLE"]
-        if not v.on:
-            v.on, v.x, v.y = True, s["START_X"], s["LANE_Y"]
-        v.moving = not v.moving
-
-    def move_vehicle(self, dt):
-        v = self.vehicle
-        if v.on and v.moving and not v.held:
-            v.x += v.speed * dt
-            if v.box[0] > self.cfg["TRACK_LENGTH"]:     # 다 지나가면 치운다
-                v.on = v.moving = False
-
     def vehicle_ttc(self):
-        """차량 앞 범퍼가 로봇 뒤 끝에 닿기까지의 참 시간. 다가오지 않거나 이미 지났으면 None."""
-        v = self.vehicle
-        gap = self.x - self.cfg["ROBOT_LENGTH"] / 2 - v.x
-        return gap / v.speed if v.on and v.moving and not v.held and v.speed > 0 and gap >= 0 else None
+        """가장 먼저 닿을 차량의 앞 범퍼가 로봇 뒤 끝에 오기까지의 참 시간. 다가오는 차가 없으면 None."""
+        rear = self.x - self.cfg["ROBOT_LENGTH"] / 2
+        return min(((rear - v.x) / v.now for v in self.vehicles if v.now > 0 and v.x <= rear), default=None)
 
     # ---- 센서 ----
     def in_view(self, camera, rx, ry):
-        """로봇 좌표 (rx, ry)가 카메라 화각 안인가."""
-        cam_x, sign, half = self.cameras[camera]
-        ahead = (rx - cam_x) * sign
-        return ahead > 0 and math.atan2(abs(ry), ahead) <= half
+        """로봇 좌표 (rx, ry)의 바닥이 카메라 화각 안인가. 고정된 후방 카메라는 좌우만 본다."""
+        half = self.cameras[camera][2]
+        ahead, left = self._from_camera(camera, rx, ry)
+        if camera == "front":
+            _, _, z, _, tilt = self.camera_pose(camera)
+            c, s = math.cos(tilt), math.sin(tilt)
+            ahead, up = ahead * c - z * s, -ahead * s - z * c
+            c, s = self.roll
+            left, up = left * c - up * s, up * c + left * s      # 옆으로 기운 영상의 왼쪽과 위
+            if abs(up) > ahead * math.tan(half) * 3 / 4:
+                return False
+        return ahead > 0 and math.atan2(abs(left), ahead) <= half
 
     def visible_workers(self, camera):
         """카메라에 보이는(화각 안이고 가려지지 않은) 작업자의 로봇 좌표 [(x, y), ...]."""
@@ -170,14 +258,11 @@ class World:
         return [self.to_robot(w.x, w.y) for w, f in zip(self.workers, self.sight(camera))
                 if f is not None and f >= least]
 
-    def vehicle_face(self, camera):
-        """카메라에 가까운 쪽 면의 가운데가 보이면 그 로봇 좌표, 아니면 None."""
-        v = self.vehicle
-        if not v.on:
-            return None
-        shown = self._shown(camera)[-1]
-        p = self.to_robot(v.box[1 if camera == "rear" else 0], v.y)
-        return p if self.in_view(camera, *p) and shown >= self.cfg["SIM"]["MIN_VISIBLE"] else None
+    def vehicle_faces(self, camera):
+        """차량마다 카메라에 가까운 쪽 면의 가운데(로봇 좌표). 화각 밖이거나 가려진 차는 뺀다."""
+        shown = self._shown(camera)[len(self.workers):]
+        faces = [self.to_robot(v.box[1 if camera == "rear" else 0], v.y) for v in self.vehicles]
+        return [p for p, f in zip(faces, shown) if self.in_view(camera, *p) and f >= self.cfg["SIM"]["MIN_VISIBLE"]]
 
     def sight(self, camera):
         """작업자마다 카메라에 보이는 폭의 비율. 화각 밖이면 None."""
@@ -185,29 +270,27 @@ class World:
                 for w, f in zip(self.workers, self._shown(camera))]
 
     def _shown(self, camera):
-        """작업자들과 (나와 있으면) 차량이 서로 가려지고 남은 폭의 비율. 차량이 마지막이다."""
-        cam_x, sign, _ = self.cameras[camera]
+        """작업자들, 그다음 차량들이 서로 가려지고 남은 폭의 비율."""
         r = self.cfg["SIM"]["WORKER_RADIUS"]
         spots = [self.to_robot(w.x, w.y) for w in self.workers]
         if self.cfg["SIM"]["OCCLUSION"]:
             things = []     # 화각 밖에 선 사람도 몸 일부가 화각 안을 가릴 수 있어 모두 넣는다
             for x, y in spots:
-                ahead = (x - cam_x) * sign
-                d = math.hypot(ahead, y)
-                things.append((math.atan2(y, ahead), math.asin(min(1.0, r / max(d, 1e-9))), d))
-            if self.vehicle.on:
-                things.append(self._vehicle_span(cam_x, sign))
+                ahead, left = self._from_camera(camera, x, y)
+                d = math.hypot(ahead, left)
+                things.append((math.atan2(left, ahead), math.asin(min(1.0, r / max(d, 1e-9))), d))
+            things += [self._vehicle_span(camera, v) for v in self.vehicles]
             return visible_fractions(things)
-        return [1.0] * (len(spots) + self.vehicle.on)
+        return [1.0] * (len(spots) + len(self.vehicles))
 
-    def _vehicle_span(self, cam_x, sign):
+    def _vehicle_span(self, camera, vehicle):
         """카메라에서 본 차량의 (방향, 방향 폭의 절반, 가장 가까운 곳까지의 거리)."""
-        x1, x2, y1, y2 = self.vehicle.box
+        x1, x2, y1, y2 = vehicle.box
         corners = [self.to_robot(x, y) for x in (x1, x2) for y in (y1, y2)]
-        angles = [math.atan2(y, (x - cam_x) * sign) for x, y in corners]
+        angles = [math.atan2(*self._from_camera(camera, x, y)[::-1]) for x, y in corners]
         if max(angles) - min(angles) > math.pi:     # 카메라 바로 뒤에 걸쳐 있으면 화각 밖이다
             angles = [a % math.tau for a in angles]
-        cx, cy = self.to_track(cam_x, 0)
+        cx, cy = self.to_track(*self.camera_pose(camera)[:2])
         d = math.hypot(cx - min(x2, max(x1, cx)), cy - min(y2, max(y1, cy)))
         return (max(angles) + min(angles)) / 2, max(1e-6, (max(angles) - min(angles)) / 2), d
 
@@ -222,9 +305,7 @@ class World:
     def detections(self, camera, t):
         conf = self.cfg["SIM"]["DETECT_CONF"]
         found = [("person", p) for p in self.visible_workers(camera)]
-        car = self.vehicle_face(camera)
-        if car:
-            found.append(("car", car))
+        found += [("car", p) for p in self.vehicle_faces(camera)]
         return messages.make_detections(
             camera, [messages.make_object(cls, conf, [0, 0, 0, 0], p) for cls, p in found], t)
 
@@ -241,18 +322,19 @@ class World:
                 return messages.make_line_state(True, camera, offset, self.yaw, t)
         return messages.make_line_state(False, camera, None, None, t)
 
-    def _range(self, rx, ry, angle):
-        """로봇 좌표 (rx, ry)에서 angle 방향 빔에 걸린 가장 가까운 물체 거리."""
+    def _range(self, rx, ry, angle, z):
+        """로봇 좌표 (rx, ry), 높이 z에서 angle 방향 빔에 걸린 가장 가까운 물체 거리."""
         s = self.cfg["SIM"]
         ox, oy = self.to_track(rx, ry)
         half = math.radians(s["ULTRASONIC_BEAM_DEG"]) / 2
-        hits = []
+        hits, thick = [], cone_radius(self.cfg, z)
         for i in range(self.BEAM_RAYS):
             a = self.yaw + angle - half + 2 * half * i / (self.BEAM_RAYS - 1)
             dx, dy = math.cos(a), math.sin(a)
             hits += [ray_circle(ox, oy, dx, dy, w.x, w.y, s["WORKER_RADIUS"]) for w in self.workers]
-            if self.vehicle.on:
-                hits.append(ray_box((ox, oy), (dx, dy), self.vehicle.box))
+            hits += [ray_box((ox, oy), (dx, dy), v.box) for v in self.vehicles]
+            if thick:
+                hits += [ray_circle(ox, oy, dx, dy, o.x, o.y, thick) for o in self.cones]
         d = min((h for h in hits if h is not None), default=None)
         if d is None or not s["ULTRASONIC_MIN"] <= d <= s["ULTRASONIC_MAX"]:
             return None
@@ -260,8 +342,8 @@ class World:
 
     def ultrasonic(self, t):
         return messages.make_ultrasonic(
-            self._range(self.cfg["FRONT_US_X"], 0, 0),
-            self._range(self.cfg["RIGHT_US_X"], self.cfg["RIGHT_US_Y"], -math.pi / 2), t)
+            self._range(self.cfg["FRONT_US_X"], 0, 0, self.cfg["FRONT_US_Z"]),
+            self._range(self.cfg["RIGHT_US_X"], self.cfg["RIGHT_US_Y"], -math.pi / 2, self.cfg["RIGHT_US_Z"]), t)
 
     def odom(self, t):
         return messages.make_odom(self.x, self.y, self.yaw, t)

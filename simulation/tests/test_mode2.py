@@ -43,11 +43,13 @@ def test_receives_follow_goal_from_follower():
         follower.close()
 
 
-def test_line_is_visible_across_whole_lane_without_turning():
-    """2모드는 회전 없이 2차로 안을 움직인다. 오른쪽 경계에서도 전방 카메라가 라인을 본다."""
+def test_line_is_visible_only_near_it_without_turning():
+    """전방 카메라가 좁아, 회전 없이 라인에서 멀어지면(로봇 중심이 약 28 cm) 라인이 안 보인다."""
     cfg = load_config()
     w = World(cfg)
-    w.move_robot(0, -0.15, 0, (cfg["LANE_WIDTH"] - cfg["ROBOT_WIDTH"] - 2 * cfg["LINE_MARGIN"]) / 0.15)
+    w.y = -0.26
     line = w.line_state("forward", 0)
     assert line["valid"] and line["angle"] == 0
-    assert line["offset"] == pytest.approx(cfg["LANE_WIDTH"] - cfg["ROBOT_WIDTH"] - cfg["LINE_MARGIN"])
+    assert line["offset"] == pytest.approx(0.26 - cfg["ROBOT_WIDTH"] / 2)
+    w.y = -0.31
+    assert not w.line_state("forward", 0)["valid"]

@@ -24,7 +24,8 @@ from camera.__main__ import run as run_camera  # noqa: E402
 from detector.__main__ import run as run_detector  # noqa: E402
 from detector.__main__ import to_message  # noqa: E402
 from detector.ground import Ground  # noqa: E402
-from detector.yolo import HailoYolo, OnnxYolo  # noqa: E402
+from detector.yolo import ConeYolo, HailoYolo, OnnxYolo  # noqa: E402
+from sim.world import Cone  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -33,6 +34,7 @@ def view():
     cfg["PORTS"] = {k: v + 7000 for k, v in cfg["PORTS"].items()}
     cfg["SIM"]["PARTS"].update(PORT=12560, BUZZER_SOUND=False)
     cfg["SIM"]["CROWD"]["MOVE"] = False
+    cfg["DETECTOR"]["FRONT_CALIB"] = None       # 가상 카메라
     sim.board.connect_to(cfg)
     vars(sim.board._local).clear()
     s = Sim(cfg, ("camera", "detector"))
@@ -84,7 +86,7 @@ def while_drawing(view, work, seconds=8):
 
 
 @pytest.mark.parametrize("camera", ["front", "rear"])
-@pytest.mark.parametrize("spot", [(0.3, 0.05), (0.6, -0.2), (1.0, 0.15)])
+@pytest.mark.parametrize("spot", [(0.4, 0.05), (0.6, -0.2), (1.0, 0.15)])
 def test_ground_matches_drawn_camera(view, camera, spot):
     """바닥의 한 점이 영상에 찍히는 픽셀을 다시 바닥 좌표로 바꾸면 원래 자리다."""
     view.draw()
@@ -99,8 +101,8 @@ def test_ground_matches_drawn_camera(view, camera, spot):
 
 def test_above_horizon_has_no_ground(view):
     g = Ground(view.cfg, "front", 640, 480)
-    assert g.locate(320, 200) is None
-    m = to_message("front", [("person", 0.9, [300, 10, 340, 200]), ("person", 0.9, [300, 10, 340, 400])], g, 1.0)
+    assert g.locate(320, 100) is None
+    m = to_message("front", [("person", 0.9, [300, 10, 340, 100]), ("person", 0.9, [300, 10, 340, 400])], g, 1.0)
     assert len(m["objects"]) == 1 and messages.validate("detections", m) == []
 
 
@@ -154,6 +156,11 @@ def test_photos_to_detections(view):
     cfg, going = view.cfg, threading.Event()
     going.set()
     errors = []
+    w = view.sim.world
+    w.x = 0.75      # 앞뒤 카메라에 두 명씩 보이게 세운다
+    spots = [(1.45, -0.15), (1.55, -0.32), (0.10, -0.15), (0.05, -0.38)] + [(0.75, -0.50)] * 3
+    for o, (x, y) in zip(w.workers, spots):
+        o.x, o.y = x, y
 
     def start(run):
         def body():
@@ -190,17 +197,51 @@ def test_photos_to_detections(view):
         assert 40 <= sum(c == "frame_" + camera for c, _ in sizes) <= 66        # 30 Hz x 2초
         assert 22 <= sum(m["camera"] == camera for _, m in got) <= 33           # 15 Hz x 2초
     assert 0.09 < np.median([d for d, _ in got]) < 0.16
-    w, near = view.sim.world, []
+    near = {"front": [], "rear": []}
     people = [w.to_robot(o.x, o.y) for o in w.workers]
     for _, m in got:
         assert messages.validate("detections", m) == []
-        near += [min(math.dist(o["ground"], p) for p in people) for o in m["objects"] if o["cls"] == "person"]
-    assert len(near) >= 2 * len(got) / 2 and np.median(near) < 0.06
+        near[m["camera"]] += [min(math.dist(o["ground"], p) for p in people) for o in m["objects"] if o["cls"] == "person"]
+    for camera, d in near.items():
+        assert len(d) >= sum(m["camera"] == camera for _, m in got) and np.median(d) < 0.06, camera
 
 
 def test_empty_picture_finds_nothing():
     d = load_config()["DETECTOR"]
     assert OnnxYolo(d)(np.full((480, 640, 3), 200, np.uint8)) == []
+    assert ConeYolo(d)(np.full((480, 640, 3), 200, np.uint8)) == []
+
+
+@pytest.mark.parametrize("camera, x", [("front", 0.2), ("rear", 1.6)])
+def test_cone_model_finds_cone(view, monkeypatch, camera, x):
+    """화면에 그린 라바콘을 찾아 바닥판 근처를 가리키고, 메시지와 화면에 나온다."""
+    w, cfg = view.sim.world, view.cfg
+    monkeypatch.setattr(w, "workers", [])
+    monkeypatch.setattr(w, "cones", [])
+    w.place_robot(x, -0.25, 0.0)
+    side = w.cameras[camera][1]
+    spot = w.cameras[camera][0] + side * 0.5, 0.05
+    net = ConeYolo(cfg["DETECTOR"])
+    buf, tex = view._shot("cone-" + camera, view.pips[camera].getCamera())
+    buf.setActive(True)
+
+    def shoot():
+        for _ in range(2):
+            view.draw()
+        return np.frombuffer(bytes(tex.getRamImageAs("BGR")), np.uint8).reshape(480, 640, 3)[::-1].copy()
+    try:
+        assert net(shoot()) == []
+        w.cones.append(Cone(*w.to_track(*spot)))
+        found = net(shoot())
+    finally:
+        view.base.graphicsEngine.removeWindow(buf)
+    assert [cls for cls, _, _ in found] == ["cone"]
+    msg = to_message(camera, found, Ground(cfg, camera, 640, 480), 1.0)
+    assert messages.validate("detections", msg) == []
+    assert math.dist(msg["objects"][0]["ground"], spot) < 0.08
+    monkeypatch.setitem(view.sim.boxes, camera, (time.monotonic(), msg["objects"]))
+    view.draw()
+    assert "라바콘 1" in view.pip_text[camera].getText() and "차량" not in view.pip_text[camera].getText()
 
 
 def test_hailo_result_parsing():

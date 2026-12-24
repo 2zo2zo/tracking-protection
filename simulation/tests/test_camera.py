@@ -12,7 +12,7 @@ from panda3d.core import Point2, Point3
 import messages
 import sim.board
 from bus import Subscriber
-from config import load_config
+from config import blank_rows, load_config
 from sim.core import Sim
 from sim.view3d import View3D
 
@@ -23,7 +23,7 @@ import cv2  # noqa: E402
 from camera.__main__ import run as run_camera  # noqa: E402
 from detector.__main__ import run as run_detector  # noqa: E402
 from detector.__main__ import to_message  # noqa: E402
-from detector.ground import Ground  # noqa: E402
+from detector.ground import Ground, make_ground  # noqa: E402
 from detector.yolo import ConeYolo, HailoYolo, OnnxYolo  # noqa: E402
 from sim.world import Cone  # noqa: E402
 
@@ -95,8 +95,9 @@ def test_ground_matches_drawn_camera(view, camera, spot):
     cam = view.pips[camera].getCamera()
     p = Point2()
     assert cam.node().getLens().project(cam.getRelativePoint(view.robot, Point3(x, y, 0)), p)
-    u, v = (p.x + 1) * 320, (1 - p.y) * 240
-    assert Ground(view.cfg, camera, 640, 480).locate(u, v) == pytest.approx((x, y), abs=0.002)
+    blank = blank_rows(view.cfg["CAMERA"], camera)
+    u, v = (p.x + 1) * 320, blank + (1 - p.y) / 2 * (480 - blank)
+    assert make_ground(view.cfg, camera, 640, 480, True).locate(u, v) == pytest.approx((x, y), abs=0.002)
 
 
 def test_above_horizon_has_no_ground(view):
@@ -129,6 +130,7 @@ def test_virtual_cv2_and_picamera2(view):
     assert ok and front.shape == bgr.shape == (480, 640, 3) and small.shape == (240, 320, 3)
     assert np.abs(front.astype(int) - bgr).mean() > 3
     assert np.abs(bgr[:, :, ::-1].astype(int) - rgb).mean() < 1
+    assert not bgr[:118].any() and bgr[124:].any(axis=2).all()      # 후방은 위쪽 120줄만 검다 (실물과 같게)
     b, g, r = front[5, 5]
     assert b > r                    # 하늘은 파란색: 색 순서가 B, G, R
     assert (front[300:, :, 2].astype(int) - front[300:, :, 0] > 100).any()      # 빨간 라인
@@ -236,7 +238,7 @@ def test_cone_model_finds_cone(view, monkeypatch, camera, x):
     finally:
         view.base.graphicsEngine.removeWindow(buf)
     assert [cls for cls, _, _ in found] == ["cone"]
-    msg = to_message(camera, found, Ground(cfg, camera, 640, 480), 1.0)
+    msg = to_message(camera, found, make_ground(cfg, camera, 640, 480, True), 1.0)
     assert messages.validate("detections", msg) == []
     assert math.dist(msg["objects"][0]["ground"], spot) < 0.08
     monkeypatch.setitem(view.sim.boxes, camera, (time.monotonic(), msg["objects"]))

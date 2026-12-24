@@ -34,7 +34,7 @@ CMD_TIMEOUT: 0.3        # cmd가 이 시간 동안 없으면 정지
 ROBOT_WIDTH: 0.16583
 ROBOT_LENGTH: 0.20874
 FRONT_FOV_DEG: 49.8     # 실물 보정값(detector/calib_front.npz)에 맞춘 근사값. 설계서는 120
-REAR_FOV_DEG: 66        # 640x480이 좌우를 자른 영상이면 약 52. 실측 필요
+REAR_FOV_DEG: 70.8      # 실물 보정값(detector/calib_rear.npz)에 맞춘 값. 카메라 사양은 약 66
 WHEELBASE: 0.1172
 WHEEL_TRACK: 0.1336      # 왼쪽 바퀴와 오른쪽 바퀴의 간격 (폭 - 바퀴 두께)
 WHEEL_CENTER_X: -0.0111 # 앞뒤 바퀴 중간의 x (도면에서 잼)
@@ -48,9 +48,11 @@ FRONT_CAM_ROLL_DEG: -1.0     # 옆으로 기운 각도. 영상의 오른쪽이 �
 FRONT_US_X: 0.0813
 FRONT_US_Z: 0.0609
 # 아래는 도면에 없는 부품. "실측"이 아닌 값은 가정값이므로 재서 바꿀 것
-REAR_CAM_X: -0.0633     # 라즈베리파이 포트 끝. 도면의 윗덮개 뒤쪽 끝으로 어림한 값이라 로봇 뒤 끝에서 재서 맞출 것
-REAR_CAM_Z: 0.215       # 실측. 좌우로는 로봇 폭의 가운데(y = 0)
-REAR_CAM_PITCH_DEG: -6.5     # 실측: 수직으로 선 상태에서 아래로 6.5도 숙임
+REAR_CAM_X: -0.0865     # 실측: LED 바 뒷면(로봇 모형에서 -0.1015)에서 앞으로 1.5 cm
+# 아래 후방 카메라 값 3개와 REAR_FOV_DEG는 가상 카메라용으로, 실물 보정값에 맞춘 값이다 (실측 높이 0.101, 아래로 약 8도)
+REAR_CAM_Z: 0.109       # 좌우로는 로봇 폭의 가운데(y = 0)
+REAR_CAM_PITCH_DEG: -11.9    # 숙이면 -
+REAR_CAM_YAW_DEG: 1.6        # 똑바로 뒤에서 틀어져 달린 각도. 카메라가 보는 쪽에서 왼쪽 +
 RIGHT_US_X: -0.0172     # 실측: 센서가 뒷바퀴 중심에서 앞으로 3~7.5 cm에 있다. 그 가운데인 5.25 cm
 RIGHT_US_Y: -0.0829
 RIGHT_US_Z: 0.03        # 실측
@@ -106,7 +108,7 @@ WORKER_TRACKER:             # worker_tracker 프로그램
   CONE_MIN_HITS: 5          # 이만큼 탐지돼야 번호를 붙인다
   CONE_MATCH_MAX: 0.25      # m, 이보다 멀면 다른 라바콘
   CONE_LOST_MAX: 3.0        # 초, 보여야 하는 곳에서 이만큼 안 보이면 치운 것으로 본다
-  CONE_RANGE: {front: 0.9, rear: 1.5}   # m, 이보다 먼 라바콘 탐지는 쓰지 않는다
+  CONE_RANGE: {front: 0.9, rear: 1.0}   # m, 이보다 먼 라바콘 탐지는 쓰지 않는다
   CONE_MAX_HEIGHT: 0.18     # m, 박스로 잰 높이가 이보다 크면 라바콘이 아니다 (작업자의 주황색 조끼는 0.26 이상)
   CONE_DRIFT: 0.02          # m, 1초 동안 위치가 틀어질 수 있는 정도 (주행 거리 오차)
 
@@ -157,12 +159,17 @@ ALARM:                  # alarm 프로그램
 CAMERA:                 # camera 프로그램
   FRONT_DEVICE: 0       # 전방 USB 카메라 번호
   REAR_NUM: 0           # 후방 Pi 카메라 번호
+  REAR_SIZE: [1280, 720]    # 후방을 찍는 크기 (보정할 때와 같아야 한다). 자르지 않고 폭을 WIDTH로 줄이고, 남는 위쪽은 검게 채운다
+  REAR_SENSOR: [2304, 1296] # 센서를 읽는 방식. 화각 전체를 쓰게 한다 (1536x864는 가운데만 읽어 화각이 좁다)
+  REAR_ROTATE_180: true     # 후방 카메라가 거꾸로 달려 있다
   WIDTH: 640            # 설계서: 640x480, JPEG 품질 80, 30 Hz
   HEIGHT: 480
   JPEG_QUALITY: 80
   HZ: 30
 DETECTOR:               # detector 프로그램
   FRONT_CALIB: detector/calib_front.npz  # 실물 전방 카메라의 보정값. 시뮬레이터에서는 쓰지 않고 위의 카메라 값으로 계산한다
+  REAR_CALIB: detector/calib_rear.npz    # 실물 후방 카메라의 보정값 (1280x720, 바로 세운 영상)
+  REAR_CALIB_LENS: [0.030, 0.018]        # m, 보정값의 0점에서 본 렌즈의 위치 (카메라가 보는 쪽, 영상의 오른쪽). 행렬에서 계산한 값
   BACKEND: auto         # auto | onnx(PC) | hailo(로봇)
   ONNX_MODEL: models/yolov8n.onnx       # 더 정확한 models/yolov8s.onnx로 바꿀 수 있다
   HEF_MODEL: /usr/share/hailo-models/yolov8s_h8l.hef    # 로봇에 있는 Hailo용 모델 (확인 필요)

@@ -1,5 +1,7 @@
 """vehicle_risk: 후방 탐지와 라인 위치를 받아 접근 차량의 위험 단계(vehicle_risk)를 보낸다.
 
+같은 내용을 팀 통신의 VEHICLE_RISK 토픽으로도 보낸다 (team.py).
+
 실행: python -m vehicle_risk.node [--config 다른_설정.yaml]
 """
 import argparse
@@ -11,6 +13,7 @@ import messages
 from bus import Publisher, Subscriber
 from config import load_config
 from vehicle_risk.core import VehicleRiskCore
+from vehicle_risk.team import TeamSender
 
 INPUTS = ("line_state", "detections")
 
@@ -27,6 +30,7 @@ def run(cfg, going=lambda: True):
     core = VehicleRiskCore(cfg)
     pub = Publisher(cfg, "vehicle_risk")
     sub = Subscriber(cfg, INPUTS)       # poll이 MSG_MAX_AGE보다 오래된 메시지를 버린다
+    team = TeamSender()
     period, sending, warned = 1 / cfg["VEHICLE_RISK"]["HZ"], None, {}
     due = time.monotonic()
     try:
@@ -41,6 +45,7 @@ def run(cfg, going=lambda: True):
             out = core.update(time.time())
             if out is not None:
                 pub.send("vehicle_risk", out)
+                team.send(out)
             if sending != (out is not None):
                 sending = out is not None
                 print("[vehicle_risk] " + ("vehicle_risk를 보냅니다" if sending else
@@ -48,6 +53,7 @@ def run(cfg, going=lambda: True):
     finally:
         pub.close()
         sub.close()
+        team.close()
 
 
 def main():

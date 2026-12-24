@@ -1,4 +1,6 @@
-"""worker_tracker: 탐지·위치·초음파·라인을 받아 작업자 목록과 차단 대상(workers)을 보낸다.
+"""worker_tracker: 탐지·위치·초음파·라인을 받아 작업자와 라바콘 목록(workers)을 보낸다.
+
+보이는 작업자의 번호와 위치는 팀 통신의 WORKERS 토픽으로도 보낸다 (team.py).
 
 실행: python -m worker_tracker.node [--config 다른_설정.yaml]
 """
@@ -11,6 +13,7 @@ import messages
 from bus import Publisher, Subscriber
 from config import load_config
 from worker_tracker.core import WorkerTrackerCore
+from worker_tracker.team import TeamSender
 
 INPUTS = ("odom", "line_state", "ultrasonic", "detections")
 
@@ -27,6 +30,7 @@ def run(cfg, going=lambda: True):
     core = WorkerTrackerCore(cfg)
     pub = Publisher(cfg, "worker_tracker")
     sub = Subscriber(cfg, INPUTS)       # poll이 MSG_MAX_AGE보다 오래된 메시지를 버린다
+    team = TeamSender(cfg)
     period, sending, warned = 1 / cfg["WORKER_TRACKER"]["HZ"], None, {}
     due = time.monotonic()
     try:
@@ -41,6 +45,7 @@ def run(cfg, going=lambda: True):
             out = core.update(time.time())
             if out is not None:
                 pub.send("workers", out)
+                team.send(out, core.tracks_at(out["t"]))
             if sending != (out is not None):
                 sending = out is not None
                 print("[worker_tracker] " + ("workers를 보냅니다" if sending else
@@ -48,6 +53,7 @@ def run(cfg, going=lambda: True):
     finally:
         pub.close()
         sub.close()
+        team.close()
 
 
 def main():

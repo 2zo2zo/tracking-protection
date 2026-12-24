@@ -162,10 +162,10 @@ def test_true_ttc_is_the_first_car_to_arrive(world):
 
 def test_car_behind_another_is_hidden(world):
     """후방 카메라에는 앞차만 보이고, 앞차가 지나가면 뒤차가 보인다."""
-    front, back = place(world, 0.3), place(world, -0.4)
-    assert [o["ground"] for o in world.detections("rear", 1.0)["objects"]] == [pytest.approx(world.to_robot(0.3, front.y))]
+    front, back = place(world, 0.1), place(world, -0.6)
+    assert [o["ground"] for o in world.detections("rear", 1.0)["objects"]] == [pytest.approx(world.to_robot(0.1, front.y))]
     world.vehicles.remove(front)
-    assert [o["ground"] for o in world.detections("rear", 1.0)["objects"]] == [pytest.approx(world.to_robot(-0.4, back.y))]
+    assert [o["ground"] for o in world.detections("rear", 1.0)["objects"]] == [pytest.approx(world.to_robot(-0.6, back.y))]
 
 
 def test_rear_camera_reports_front_of_car(world):

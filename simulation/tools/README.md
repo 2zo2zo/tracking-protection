@@ -104,7 +104,7 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 - 오른쪽 아래에 `state`의 `mode`, 대상 번호, `reason`이 나온다.
 - 만드는 중인 코드는 `follower.py`나 `behavior_manager.py`를 `내 코드 실행.bat`에 끌어다 놓아도 된다.
 - `작업자 교차` 버튼: 가장 멀리 떨어진 두 사람이 자리를 바꾸며 엇갈린다. 대상 전환을 시험할 때 쓴다. 두 명이 안 되면 채운다.
-- 로봇이 라인에서 멀면 1차로 차량이 후방 카메라 화각을 벗어나 경고가 약해진다. 초속 0.3 m 차량으로 한 번씩 쟀을 때 라인까지 0.04 m에서는 3단계까지, 0.20 m에서는 1단계만 켜졌고, 0.37 m에서는 켜지지 않았다.
+- 로봇이 라인에서 멀면 1차로 차량이 후방 카메라 화각을 일찍 벗어난다. 초속 0.15, 0.30, 0.50 m 차량으로 한 번씩 쟀을 때 라인까지 0.20 m에서도 3단계까지 켜졌다. 더 먼 곳은 확인하지 않았다.
 
 ## 내 코드 돌려 보기
 파이썬 파일을 **`내 코드 실행.bat`** 위로 끌어다 놓는다. 처음에는 `examples/parts_demo.py`로 해 본다.
@@ -132,7 +132,7 @@ python tools/launch.py --code "C:\받은폴더\coordinate\coordinate.py" tune --
 | `gpiozero.DistanceSensor` | 우측 초음파 거리(m) |
 | `cv2.VideoCapture(0)` | 전방 카메라 영상. 2번은 후방 (`config.yaml`의 `SIM: PARTS: REAR_VIDEO`) |
 | `np.load("calib.npz")`, `calib_pan90_tilt10.npz`, `calib_rear.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
-| `picamera2.Picamera2` | 후방 카메라 영상 (`capture_array`) |
+| `picamera2.Picamera2` | 후방 카메라 영상 (`capture_array`). 640x480으로 받으면 위쪽 120줄이 검다 (로봇의 `camera`가 보내는 모양) |
 
 - `Raspbot_Lib`이나 `mecanum`을 쓰는 코드는 바퀴를 직접 돌리므로 `motor`, `sensors`, `alarm`을 켜지 않는다. 방향키도 듣지 않는다.
 - 그때는 화면 오른쪽에 시작 위치에서 움직인 거리와 각도(`이동`)가 나오고, `R` 키를 누르면 로봇이 시작 위치로 돌아가 0부터 다시 잰다. `test_speed.py`처럼 거리를 재서 입력하는 코드는 이 값을 적으면 된다.

@@ -24,7 +24,6 @@ motor authorization. The manager must own the drive, stop and watchdog.
 import argparse
 import importlib.util
 import signal
-import subprocess
 import csv
 import json
 import math
@@ -1251,101 +1250,101 @@ def mq_replay(args):
 
 
 # ---------- 옵션 없이 실행: 카메라로 보고 스스로 끼어들기 (cutin.py) ----------
-MAIN = ALGORITHM_DIR.parent / "main" / "main.py"      # 카메라와 초음파를 읽어 ZeroMQ로 보내는 프로그램
+REAR_CALIB = ALGORITHM_DIR.parent / "coordinate" / "calib_rear.npz"      # 후면 카메라 보정 파일 (1280x720)
+REAR_EVERY = 3       # 전방 화면 이만큼마다 후면을 한 번 봄 (사람 찾기를 앞뒤가 번갈아 씀)
 
 
-class MqRobot:
-    """카메라와 초음파 값은 main.py가 보내는 것을 recv로 받고, 바퀴만 직접 움직임."""
-    led = None                                        # 로봇의 LED
-    pwm = 0
-    rear = True                                       # 후면 카메라도 씀 (coordinate/calib_rear.npz)
-    lane_y = cfg.LEFT_TAPE_CENTER_Y                   # 왼쪽 테이프 y (가운데가 0)
+def make_robot():
+    """cutin_test.py의 로봇(전방 카메라, 사람 찾기, 초음파, 바퀴, 화면)에 후면 카메라를 더함. main.py는 필요 없음."""
+    import threading
+    import cv2
+    import cutin_test
 
-    def __init__(self):
-        from Raspbot_Lib import Raspbot
-        from communication.MQ import MQ
-        from communication.topics import LANE, REAR_WORKERS, ULTRASONICS, WORKERS
-        self.topics = WORKERS, LANE, ULTRASONICS, REAR_WORKERS
-        self.rear_stamp = self.behind = None          # 마지막으로 쓴 후면 메시지의 시간, 새로 받은 뒤쪽 사람 (None = 새 값 없음)
-        self.bot, self.mq, self.cache, self.main = Raspbot(), MQ(self.topics), {}, None
-        self.stamp = self.side_d = None               # 마지막으로 쓴 차선 메시지의 시간, 오른쪽 초음파 거리 [m]
-        self.t0 = time.monotonic()
-        self.wheels([0.0]*4)
+    class Robot(cutin_test.Robot):
+        rear = True
 
-    def receive(self):
-        from communication.interface import recv
-        return [recv(self.mq, self.cache, topic) for topic in self.topics]
+        def __init__(self):
+            super().__init__("0", None)
+            from coordinate import CoordinateProcessor
+            self.rear_proc = CoordinateProcessor(str(REAR_CALIB))
+            self.rear_x = CoordinateProcessor.REAR_X
+            self.count, self.behind, self.targets, self.targets_t = 0, None, {}, -9.0
+            self.rear_frame = self.rear_view = self.picam = self.thread = None
+            self.stop = threading.Event()
+            try:
+                from picamera2 import Picamera2
+                self.picam = Picamera2(0)
+                self.picam.configure(self.picam.create_video_configuration(main={"size": self.rear_proc.img_size, "format": "RGB888"}))
+                self.picam.start()
+                self.thread = threading.Thread(target=self.shoot_rear, daemon=True)
+                self.thread.start()
+            except Exception as e:
+                print(f"후면 카메라를 못 켬 → 앞쪽만 막고 후진은 하지 않음 ({e})", flush=True)
 
-    def start_main(self):
-        """main.py가 이미 켜져 있으면 그대로 쓰고, 아니면 켬."""
-        end = time.monotonic() + 1.5
-        while time.monotonic() < end:
-            if self.receive()[2] is not None:
+        def shoot_rear(self):
+            try:
+                while not self.stop.is_set():
+                    self.rear_frame = cv2.rotate(self.picam.capture_array(), cv2.ROTATE_180)      # 거꾸로 달려 있어 180도 돌림
+            except Exception as e:
+                print(f"후면 카메라가 끊김 → 후진은 하지 않음 ({e})", flush=True)
+
+        def read(self):
+            m = super().read()
+            if m is None:
+                return None
+            t, y, psi, people = m
+            people = {i: p for i, p in people.items() if p[0] >= 0}
+            self.behind, self.count = None, self.count + 1
+            if self.count % REAR_EVERY == 0:
+                self.look_back(t)
+            if y is not None and t - self.targets_t <= 0.5:
+                people.update(self.targets)
+            return t, y, psi, people
+
+        def look_back(self, t):
+            """후면 화면에서 사람을 찾아 로봇 기준 위치로 (뒤를 보므로 앞뒤와 좌우가 모두 반대)."""
+            frame, self.rear_frame = self.rear_frame, None      # 같은 화면을 두 번 쓰지 않음
+            if frame is None:
                 return
-            time.sleep(0.05)
-        print("main.py를 켬 (카메라, 초음파)", flush=True)
-        self.main = subprocess.Popen([sys.executable, str(MAIN)], start_new_session=True)      # Ctrl+C는 이 파일이 받아서 차례로 끔
+            boxes = self.detect(frame)
+            res = self.rear_proc.process(frame, boxes, t)
+            seen = [(w, -w.x - self.rear_x, -w.y) for w in res.workers if w.src == "meas"]
+            self.behind = [(x, y) for _, x, y in seen]          # 후진 확인용
+            self.targets = {cutin_test.REAR_ID + w.id: (x, y) for w, x, y in seen if w.in_lane and -x <= 2.5} if res.lane.ok else {}      # 막을 사람
+            self.targets_t = t
+            if self.window:
+                img = frame.copy()
+                self.coord.draw_on_image(img, res.lane, self.rear_proc.H)
+                for b in boxes:
+                    cv2.rectangle(img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 220, 0), 3)
+                for w, _, y in seen:
+                    d = f"{(self.lane_y - y) * 100:.0f}cm" if res.lane.ok else "?"
+                    cv2.putText(img, d, (int(w.u) - 40, min(int(w.v) + 45, 700)), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 0), 4)
+                cv2.putText(img, "REAR" if res.lane.ok else "REAR: NO TAPE", (16, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 200, 255), 4)
+                self.rear_view = cv2.resize(img, (640, 360))
 
-    def read(self):
-        """새 차선 값이 올 때까지 기다려 (시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). main.py가 꺼졌으면 None."""
-        warn = time.monotonic() + 2.0
-        while True:
-            workers, lane, sonar, rear = self.receive()
-            if lane is None or sonar is None:         # 값이 안 들어옴 → 정지하고 기다림
-                self.wheels([0.0]*4)
-                if self.main is not None and self.main.poll() is not None:
-                    print("main.py가 꺼짐 → 끝", flush=True)
-                    return None
-                if time.monotonic() >= warn:
-                    warn += 2.0
-                    print("기다리는 중:", "차선 값 (main.py 화면 창이 떠야 카메라가 켜짐)" if lane is None else "초음파 값", flush=True)
-            elif self.cache[self.topics[1]]["timestamp"] != self.stamp:
-                break
-            time.sleep(0.005)
-        self.stamp, self.side_d = self.cache[self.topics[1]]["timestamp"], sonar["side_d"]
-        t, y = self.stamp - self.t0, lane["robot_y"] if lane["lane_detected"] else None
-        from cutin_test import REAR_ID
-        self.behind, seen = None, [(0, w) for w in (workers or {"workers": []})["workers"]]
-        if rear is not None:
-            if self.cache[self.topics[3]]["timestamp"] != self.rear_stamp:
-                self.rear_stamp = self.cache[self.topics[3]]["timestamp"]
-                self.behind = [(w["x"], w["y"]) for w in rear["workers"]]
-            if rear["lane_detected"]:                 # 후면에서 차선을 못 찾으면 막을 사람으로는 안 씀 (후진 확인에는 씀)
-                seen += [(REAR_ID, w) for w in rear["workers"]]
-        people = {add + w["id"]: (w["x"], w["y"]) for add, w in seen
-                  if None not in (w["id"], w["x"], w["y"]) and abs(w["x"]) <= 2.5 and abs(w["y"]) <= cfg.BOARD_WIDTH/2}
-        return t, y, 0.0, {} if y is None else people      # LANE에 로봇 각도가 없어서 0으로 둠
+        def rear_people(self):
+            return self.behind
 
-    def rear_people(self):
-        return self.behind
-
-    def side(self):
-        return self.side_d
-
-    def wheels(self, speeds):
-        from manual.cutin.wheels import wheel_pwm
-        values = wheel_pwm(speeds)
-        self.pwm = max(map(abs, values))
-        for motor, v in enumerate(values):
-            self.bot.Ctrl_Muto(motor, v)
-
-    def why_none(self):
-        return "", "테이프나 작업자가 안 보임 (main.py 화면 확인)"
-
-    def show(self, *_):
-        return ""                                     # 화면은 main.py가 보여줌
-
-    def close(self):
-        try:
-            self.wheels([0.0]*4)
-        finally:
-            self.mq.close()
-            if self.main is not None and self.main.poll() is None:
-                self.main.send_signal(signal.SIGTERM if sys.platform == "win32" else signal.SIGINT)      # main.py가 스스로 정리하고 꺼지게
+        def show(self, *a):
+            if self.window and self.rear_view is not None:
                 try:
-                    self.main.wait(8)
-                except subprocess.TimeoutExpired:
-                    self.main.kill()
+                    cv2.imshow("rear", self.rear_view)
+                except cv2.error:
+                    pass
+            return super().show(*a)
+
+        def close(self):
+            try:
+                super().close()                       # 바퀴부터 정지
+            finally:
+                self.stop.set()
+                if self.thread is not None:
+                    self.thread.join(2)
+                if self.picam is not None:
+                    self.picam.close()
+
+    return Robot()
 
 
 def auto_cutin():
@@ -1363,12 +1362,12 @@ def auto_cutin():
     for name in ("SIGTERM", "SIGHUP"):                # 터미널 창을 닫아도 정지하게
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
-    dev = MqRobot()
     try:
-        dev.start_main()
-    except BaseException:
-        dev.close()
-        raise
+        dev = make_robot()
+    except RuntimeError as e:
+        print(f"시작 못 함: {e}\n카메라를 쓰는 다른 프로그램(main.py 등)이 켜져 있으면 끄고 다시 실행", flush=True)
+        return 2
+    time.sleep(3)                                     # 손을 뗄 시간
     print("시작: 앞이나 뒤의 작업자가 왼쪽 차선 20cm 이내로 들어오면 끼어듦 (정지: Ctrl+C)", flush=True)
     cutin_test.run(dev)
     return 0

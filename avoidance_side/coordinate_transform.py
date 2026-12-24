@@ -1,12 +1,79 @@
 """Validate the upstream worker batch and run our risk selector and guard.
-No camera calibration, ID tracking, coordinate conversion or forecast here.
+Load and validate existing front calibration; no calibration estimation,
+ID tracking or duplicate coordinate conversion.
 All coordinates are already in the common lane frame, X relative to robot.
 """
 from dataclasses import dataclass
 import math
+from pathlib import Path
+import importlib.util
+import sys
 import config as cfg
 from prediction_side import PredictionSide, SelectedWorker, select_most_dangerous
 from cutin_side import CutinSide
+
+
+def resolve_front_calibration(path=None):
+    """Find the active calibration beside the team's coordinate.py.
+
+    Standalone avoidance_side copies are supported. Never silently fall back
+    to any differently named older calibration.
+    """
+    here = Path(__file__).resolve().parent
+    name = Path(cfg.FRONT_CALIBRATION if path is None else path)
+    if name.is_absolute():
+        candidates = (name,)
+    elif path is not None and name.is_file():
+        candidates = (name,)
+    else:
+        candidates = (here.parent / "coordinate" / name, here / name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise FileNotFoundError(
+        f"front calibration missing: {name}; expected {candidates[0]}"
+    )
+
+
+def load_front_calibration(path=None):
+    """Read the supplied pixel-to-ground homography without changing it."""
+    import numpy as np
+    filename = resolve_front_calibration(path)
+    with np.load(filename, allow_pickle=False) as d:
+        H = np.asarray(d["H"], dtype=float)
+        w, h = d["img_w"], d["img_h"]
+        if w.ndim != 0 or h.ndim != 0 or w.dtype.kind not in "iu" or h.dtype.kind not in "iu":
+            raise ValueError("invalid calibration resolution metadata")
+        size = (int(w), int(h))
+    if H.shape != (3, 3) or not np.isfinite(H).all() or np.linalg.matrix_rank(H) != 3:
+        raise ValueError("invalid calibration homography")
+    if size != tuple(cfg.COORDINATE_IMAGE_SIZE):
+        raise ValueError(f"calibration resolution {size} differs from configured {cfg.COORDINATE_IMAGE_SIZE}")
+    return H, size
+
+
+def load_coordinate_provider():
+    """Use the team's coordinate/coordinate.py, or existing standalone copy."""
+    here = Path(__file__).resolve().parent
+    paths = (here.parent / "coordinate" / "coordinate.py", here / "coordinate.py")
+    filename = next((p for p in paths if p.is_file()), None)
+    if filename is None:
+        raise FileNotFoundError("coordinate.py missing (team coordinate folder or standalone copy)")
+    key = "_avoidance_coordinate_provider"
+    existing = sys.modules.get(key)
+    if existing is not None and Path(existing.__file__).resolve() == filename.resolve():
+        return existing
+    spec = importlib.util.spec_from_file_location(key, filename)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {filename}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[key] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(key, None)
+        raise
+    return module
 
 
 def field(obj, name):

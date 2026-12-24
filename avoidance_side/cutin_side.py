@@ -14,14 +14,14 @@ from prediction_side import CUTIN_DISTANCE
 
 
 # Right ultrasonic distance is expressed in centimetres, not metres.
-RIGHT_ALERT_DISTANCE_CM = 5.0
+RIGHT_ALERT_DISTANCE_CM = getattr(cfg, "ULTRASONIC_ALERT_DISTANCE_CM", 5.0)
 RIGHT_BUZZER_DURATION_S = 1.5
 RIGHT_RED_LED_PERIOD_S = 1.0
 RIGHT_RED_LED_ON_S = 0.5
 
 # BCM numbering (not the header pin numbers).
-RIGHT_ULTRASONIC_TRIGGER_GPIO = 23
-RIGHT_ULTRASONIC_ECHO_GPIO = 24
+RIGHT_ULTRASONIC_TRIGGER_GPIO = 23 if cfg.ULTRASONIC_TRIG_GPIO is None else cfg.ULTRASONIC_TRIG_GPIO
+RIGHT_ULTRASONIC_ECHO_GPIO = 24 if cfg.ULTRASONIC_ECHO_GPIO is None else cfg.ULTRASONIC_ECHO_GPIO
 RIGHT_ULTRASONIC_MAX_DISTANCE_M = 4.0
 RIGHT_ULTRASONIC_OUT_OF_RANGE_CM = 399.0
 
@@ -156,6 +156,38 @@ class RightProximityWarning:
             self._near_since = self._buzzer_until = self._last_t = None
 
 
+def right_distance_from_message(message, *, now_ts, max_age):
+    """MQ distance in explicit cm or m, with source timestamp. No GPIO access."""
+    try:
+        if not isinstance(message,dict) or message.get("valid") is not True:
+            return None
+        # An explicitly configured right-sensor topic can omit the side.
+        if message.get("side","right") != "right":
+            return None
+        now,t,age=map(float,(now_ts,message.get("t",message.get("timestamp")),max_age))
+        if not all(map(math.isfinite,(now,t,age))) or age<=0 or not 0<=now-t<=age+1e-9:
+            return None
+        units = {"cm": 1.0, "m": 100.0, "mm": 0.1}
+        if "distance_cm" in message:
+            raw, factor = message["distance_cm"], 1.0
+        elif "side_d" in message:
+            # Team sensor.ultrasonic field. Never guess its unit.
+            unit = message.get("unit", cfg.MQ_SIDE_D_UNIT)
+            if unit not in units:
+                return None
+            raw, factor = message["side_d"], units[unit]
+        elif message.get("unit") in units:
+            raw, factor = message["distance"], units[message["unit"]]
+        else:
+            return None
+        if isinstance(raw, bool):
+            return None
+        d = float(raw) * factor
+        return d if math.isfinite(d) and 0<d<RIGHT_ULTRASONIC_OUT_OF_RANGE_CM else None
+    except (TypeError,ValueError,KeyError,OverflowError):
+        return None
+
+
 @dataclass(frozen=True)
 class CutinResult:
     mode: str
@@ -240,6 +272,12 @@ class CutinSide:
             self.right_warning.apply(result, set_buzzer=set_buzzer,
                                      set_red_led=set_red_led)
         return result
+
+    def update_right_warning_from_message(self, message, *, now_ts):
+        """Consume upstream right ultrasonic reading; no duplicate GPIO owner."""
+        distance=right_distance_from_message(message,now_ts=now_ts,
+            max_age=getattr(cfg,"MQ_ULTRASONIC_MAX_AGE",cfg.MAX_AGE))
+        return self.update_right_warning(distance,now_ts=now_ts)
 
     def reset(self):
         """Explicit supervised reset only."""

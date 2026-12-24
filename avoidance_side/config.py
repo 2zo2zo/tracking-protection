@@ -128,8 +128,28 @@ FRONT_TILT_SETTING = 10
 # Old files remain optional comparison references, never automatic fallbacks.
 FRONT_LEGACY_CALIBRATIONS = ("calib.npz", "calib_board.npz")
 FRONT_BOARD_CALIBRATION = "calib_board.npz"
-REAR_CALIBRATION = None
-COORDINATE_IMAGE_SIZE = (640, 480)
+REAR_CALIBRATION = "calib_rear.npz"
+COORDINATE_IMAGE_SIZE = (640, 480)  # front, kept for existing modules
+FRONT_COORDINATE_IMAGE_SIZE = COORDINATE_IMAGE_SIZE
+REAR_COORDINATE_IMAGE_SIZE = (1280, 720)
+
+# Rear H and H_worker are retained in their original calibration-local frame.
+# Do not use rear coordinates in front guard selection before verified
+# camera-to-chassis extrinsics, orientation and synchronized tracking.
+REAR_CAMERA_MODEL = "Raspberry Pi Camera Module 3 Standard"
+REAR_CAMERA_HEIGHT = 0.101
+REAR_CAMERA_LED_INSET = 0.015
+REAR_CAMERA_OFFSET_Y = 0.0
+# User confirmed LED bar end is NOT the robot rear outer edge.
+REAR_CAMERA_OFFSET_X = None  # measure from chassis centre; do not infer from length
+REAR_CAMERA_PITCH_DEG = -8.0  # downward, approximate
+REAR_CAMERA_YAW_DEG = 180.0
+REAR_CAMERA_ROLL_DEG = 0.0  # approximate after upright-image correction
+REAR_IMAGE_ROTATION_DEG = 180
+# User confirmed calibration uses the unrotated raw image.
+REAR_CALIBRATION_USES_ROTATED_IMAGE = False
+REAR_ORIGIN_OFFSET_LANE = None
+REAR_COORDINATE_FRAME_VERIFIED = False
 # Camera origin relative to chassis centre in lane axes, measured in metres.
 # Keep None until verified. No guessed robot-centre offset in physical drive.
 FRONT_ORIGIN_OFFSET_LANE = None
@@ -141,9 +161,10 @@ COORDINATE_REQUIRE_BOTH_LANES = True
 
 # 5. 측면 추가 초음파 센서
 ULTRASONIC_MODEL = None
-ULTRASONIC_SIDE = None
-ULTRASONIC_TRIG_GPIO = None  # BCM 번호
-ULTRASONIC_ECHO_GPIO = None  # BCM 번호
+ULTRASONIC_SIDE = "right"
+ULTRASONIC_TRIG_GPIO = 23  # BCM
+ULTRASONIC_ECHO_GPIO = 24  # BCM
+ULTRASONIC_ALERT_DISTANCE_CM = 5.0
 ULTRASONIC_STOP_DISTANCE = None
 ULTRASONIC_TIMEOUT = None
 
@@ -158,7 +179,30 @@ CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
 
-# 7. 기존 시뮬레이션 기준값 (실물에 자동 적용하지 않음)
+# 7. Team MQ interface. Names are attributes in communication.topics.
+# Actual topic constants from communication/topics.py. Separate camera topics
+# are not defined; upstream must combine the two cameras into a worker batch.
+MQ_WORKER_TOPIC_NAME = "WORKER"
+MQ_FRONT_WORKER_TOPIC_NAME = None
+MQ_REAR_WORKER_TOPIC_NAME = None
+MQ_ROBOT_TOPIC_NAME = "LANE"
+MQ_ULTRASONIC_TOPIC_NAME = "ULTRASONIC"
+# Confirmed names, but the CUTIN speed/target contract is not verified.
+MQ_GUARD_OUTPUT_TOPIC_NAME = "CUTIN"
+MQ_MONITOR_TOPIC_NAMES = (
+    "WORKER", "LANE", "OBSTACLE", "ULTRASONIC",
+    "TRACKING", "PREDICTION", "REIDENT", "CUTIN", "AVOIDANCE", "MODE",
+)
+MQ_TRANSPORT_TIMEOUT = 0.3  # team interface.recv validity (publication age)
+MQ_SIDE_D_UNIT = None  # "cm", "m", or "mm" only after sender confirms
+# Do not infer a signed lane-centre pose from robot_d without its definition.
+
+MQ_MAX_AGE = MAX_AGE
+MQ_ULTRASONIC_MAX_AGE = MAX_AGE
+MQ_REAR_COMMON_FRAME_VERIFIED = False  # upstream rear/fused coordinates registered
+MQ_PUBLISH_ENABLED = False  # team output schema and receiver must be verified
+
+# 8. 기존 시뮬레이션 기준값 (실물에 자동 적용하지 않음)
 SIMULATION_BASELINE = {
     "robot_length": 2.0,
     "robot_width": 0.4,

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, HANDOFF_X,
+                     ARRIVE_TOL, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME, BACK_MORE,
                      MARK_DIST, MARK_SEEN, VIEW_DIST, SEEK_TIME, WAIT_FRAMES, LOOKAHEAD)
 from .receive import TOPICS, Receiver
@@ -54,6 +54,7 @@ class CutIn:
         self.state = "IDLE"
         self.lane_stop = False    # 차선 유실 정지 (모든 상태보다 우선)
         self.robot_y = None       # 이번 프레임에 쓴 로봇 y (차선을 잠깐 놓치면 추정값, 모르면 None)
+        self.straight = False     # 끼어들다 차선을 놓쳐 직진하는 중 (각도를 모르므로 모터값을 구할 때 psi는 0으로)
         self._cmd = None          # 마지막 명령 (놓친 동안 이어 갈 동작)
         self._t = self._seen_t = None   # 마지막 프레임 시간, 차선이 마지막으로 보인 시간 [s]
         self._lane_ok = 0         # 유실 후 연속 정상 인식 프레임 수
@@ -228,7 +229,7 @@ class CutIn:
             wx, wy = r.people.get(wid, (None, None))
             self.update(wx, wy, None if wy is None else r.lane_y - wy, r.robot_y, time.monotonic(),
                         None if wx is None else wid, r.cones)
-        if not r.side_ok:                            # 초음파 메시지가 끊김 → 옆을 확인할 수 없어 정지
+        if not (r.side_ok and r.lane_ok):            # 초음파나 차선 메시지가 끊김 (프로그램·카메라 문제) → 정지
             self._cmd = Command(None, None, 0.0)
         return self._cmd
 
@@ -238,7 +239,7 @@ class CutIn:
         robot_y  로봇 y (None = 차선 유실)
         t        프레임 시간 [s] (None·NaN·거꾸로 → 그 프레임 예측 건너뜀)
         worker_id 카메라 작업자의 추적 id. 끼어들기 시작 때 target_id로 고정, 이후 다른 id·None은 작업자 없음
-        cones    이번에 본 라바콘 [(앞 x, 차선 기준 y)] (None = 새 값 없음)
+        cones    이번에 본 라바콘 [(앞 x, 로봇 기준 y)] (None = 새 값 없음). 차선을 놓친 동안에도 넘길 것
         추적: 칼만 필터로 작업자 위치·속도를 예측해, 예측과 너무 다른 카메라·초음파 값은 없던 것으로 처리.
         None·NaN·무한대·숫자 아닌 값·True/False, 음수 side_d·worker_x는 못 잰 값으로 본다.
         반환: Command 또는 None (해제 상태 → PPC 작업자 추종)."""
@@ -255,8 +256,12 @@ class CutIn:
             self._ox = 0.0
             if cones is not None:
                 self._avoid.clear()
+        y = robot_y if valid(robot_y) else self.robot_y      # 라바콘 y를 차선 기준으로 (로봇이 차선과 나란하다고 봄)
+        if cones is not None:
+            cones = [(cx, y + cy) for cx, cy in cones if valid(cy)] if y is not None else None
         self._avoid.see(cones, self._ox, self._clock)
-        cmd = None if valid(robot_y) else self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
+        self.straight = False
+        cmd = None if valid(robot_y) else self._go_straight(t) or self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
         if cmd is None:
             self.robot_y = robot_y if valid(robot_y) else None
             cmd = self._judge(worker_x, worker_y, worker_d, robot_y, t, worker_id)
@@ -277,6 +282,25 @@ class CutIn:
         goal = None if m is None or self.state in ("RETURN", "BACK") else m.x - self._ox - (VIEW_DIST if self.state == "FIND" else 0.0)
         return self._avoid.plan(cmd, self._ox, self.robot_y, self._lane_y, goal, m and (m.x - self._ox, m.y),
                                 forward=self.state != "GUARD" or cmd.target_x != 0)
+
+    def _go_straight(self, t):
+        """끼어들다 차선을 놓친 프레임: 바로 직진. 작업자와 부딪힐 줄이면 비킬 만큼만 옆으로 더 간 뒤 직진.
+        기억한 작업자 옆까지 왔거나 오른쪽 초음파에 작업자가 잡히면 정지. 끼어드는 중이 아니면 None."""
+        if self.state != "CUTIN" or self.lane_stop or None in (self._t, self.robot_y) or not valid(t) or t < self._t:
+            return None
+        self.straight, c, m = True, self._cmd, self._marks[-1]
+        if c is not None and c.speed:                # 그동안 옆으로 간 거리
+            dy, ahead = c.target_y - self.robot_y, LOOKAHEAD if c.target_x is None else c.target_x
+            step = c.speed * min(t - self._t, 0.5) * abs(dy) / max(math.hypot(ahead, dy), 1e-6)
+            self.robot_y += math.copysign(min(step, abs(dy)), dy)
+        left = m.x - self._ox                        # 작업자까지 남은 거리
+        beside = valid(self.side_d) and 0 <= self.side_d <= SIDE_DETECT \
+            and not self._avoid.beside(self._trk.side_y(self.robot_y, self.side_d), self._ox)
+        if left <= 0 or (beside and left <= HANDOFF_X):
+            return Command(None, None, 0.0)
+        if self.robot_y < m.y + STRAIGHT_CLEAR - 0.01:
+            return Command(0.0, m.y + STRAIGHT_CLEAR, NORMAL_SPEED)
+        return Command(None, self.robot_y, NORMAL_SPEED)
 
     def _coast(self, t):
         """차선을 놓친 프레임: LANE_COAST까지는 로봇 y를 추정하며 하던 동작을 저속으로. 더 오래면 None (정지)."""

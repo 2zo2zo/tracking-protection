@@ -24,11 +24,11 @@ def wheel_pwm(speeds):
     sideways = abs(-fl + rl + fr - rr) > 0.8 * abs(fl + rl + fr + rr)      # 45도 대각선도 옆걸음으로 봄
     pwm = [v / NORMAL_SPEED * (SIDE_PWM if sideways else LOW_PWM) for v in speeds]
     k = min(1.0, 255 / max(1.0, *map(abs, pwm)))          # 255를 넘으면 네 바퀴를 같은 비율로 줄임 (방향 유지)
-    return [int(v * k) for v in pwm]
+    return [round(v * k) for v in pwm]
 
 
 def motor_values(cmd, robot_y, psi=0.0):
-    """update()의 명령 → 모터값 4개 (좌전, 좌후, 우전, 우후). psi = 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad].
+    """update()의 명령 → 모터값 4개 (좌전, 좌후, 우전, 우후). psi = 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (cut.straight면 0).
     목표 x가 0이면 옆으로만, 음수면 뒤로, 양수면 앞으로 가면서 막는 줄을 유지. 정지 명령이면 모두 0."""
     if cmd.speed == 0 or cmd.target_y is None or not valid(robot_y):
         return [0] * 4

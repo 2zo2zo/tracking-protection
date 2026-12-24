@@ -50,7 +50,7 @@ def open_rear():
     # picamera2의 "RGB888"이 OpenCV가 쓰는 B, G, R 순서
     cam.configure(cam.create_video_configuration(main={"size": SIZE, "format": "RGB888"}))
     cam.start()
-    return cam.capture_array, cam.close
+    return lambda: cv2.rotate(cam.capture_array(), cv2.ROTATE_180), cam.close      # 카메라가 거꾸로 달려 있어 180도 돌림
 
 
 class Worker(threading.Thread):

@@ -6,7 +6,8 @@
 # 화면 표시: 초록 네모 = 사람, 주황 네모 = 라바콘
 #   보정 파일이 있는 카메라: 분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
 #   보정 파일이 없는 카메라: 빨간 테이프로 보이는 곳만 분홍색으로 칠함 (거리 없음)
-# 보내는 값: decision.mode (mode), sensor.ultrasonic (side_d [m], 못 재면 None)
+# 받는 값 (recv): topics.py의 모든 토픽. 아래 칸에 표시하고, 라바콘은 전방 화면에도 그림
+# 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
 import os
 import sys
 import threading
@@ -19,16 +20,15 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "coordinate")]
 import coordinate as coord
-from communication.interface import send
+from communication.interface import recv, send
 from communication.MQ import MQ
-from communication.topics import MODE, ULTRASONIC
+from communication.topics import CAR, CONES, LANE, MODE, TARGET, ULTRASONICS, WORKERS
 from manual.cutin.ultrasonic import Ultrasonic
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
 CALIB = {"front": ROOT / "coordinate" / "calib.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
 PERSON_SCORE = 0.5   # 이보다 확신이 낮은 사람은 무시
-CONE_WAIT = 0.1      # 라바콘을 한 번 찾고 쉬는 시간 [s] (CPU를 다 쓰지 않게)
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 VIEW_W, VIEW_H, PANEL_H = 560, 420, 110      # 카메라 한 칸 크기, 아래 칸 높이 [px]
@@ -138,12 +138,6 @@ def load_person():
     return lambda f: [d for d in yolo.detect(f) if d[0] == "person"], yolo.close
 
 
-def load_cone():
-    sys.path.append(str(ROOT / "dataset"))
-    import infer_yolo_onnx                           # 직접 학습한 라바콘 모델 (CPU)
-    return infer_yolo_onnx.detect, lambda: None
-
-
 class View:
     """카메라 한 칸: 차선과 네모칸 그리기."""
 
@@ -203,7 +197,9 @@ class Screen:
             self.side = None
         self.cams = {"front": Cam("전방 카메라", open_front), "rear": Cam("후방 카메라", open_rear)}
         self.person = Finder("사람 찾기", load_person, self.cams)
-        self.cone = Finder("라바콘 찾기", load_cone, self.cams, CONE_WAIT)
+        self.mq, self.cache = MQ((WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE)), {}
+        self.workers = self.lane = self.car = self.cones = None     # 받은 값 (None = 안 들어옴)
+        self.ultrasonics = self.target = self.got_mode = None
         self.views = {name: View(name) for name in self.cams}
         self.drawn = {name: (None, None) for name in self.cams}      # 카메라: (그린 재료의 번호, 그린 화면)
         w = 2 * VIEW_W
@@ -226,6 +222,36 @@ class Screen:
         """오른쪽 옆 초음파 거리 [m]. 못 읽으면 None."""
         return None if self.side is None else self.side.read()
 
+    def receive(self):
+        """ZeroMQ로 최신 값을 받음. 안 들어오거나 오래됐으면 None."""
+        self.workers = recv(self.mq, self.cache, WORKERS)
+        self.lane = recv(self.mq, self.cache, LANE)
+        self.car = recv(self.mq, self.cache, CAR)
+        self.cones = recv(self.mq, self.cache, CONES)
+        self.ultrasonics = recv(self.mq, self.cache, ULTRASONICS)
+        self.target = recv(self.mq, self.cache, TARGET)
+        self.got_mode = recv(self.mq, self.cache, MODE)
+
+    def cone_boxes(self, name):
+        """받은 라바콘을 (받은 시간, [(이름, 점수, 네모)])로. 전방 카메라 값만 들어옴."""
+        if name != "front" or self.cones is None:
+            return 0, []
+        return self.cache[CONES]["timestamp"], [
+            ("cone" if c["d"] is None else f"cone {c['d'] * 100:.0f}cm", c["score"], c["bbox"]) for c in self.cones["cones"]]
+
+    def received_text(self):
+        """받은 값 두 줄. 위치는 앞쪽/옆 [cm], LANE = 로봇에서 왼쪽 테이프까지. 안 들어온 값은 --."""
+        cm = lambda v: "--" if v is None else f"{v * 100:.0f}"
+        lane, car, target = self.lane or {}, self.car or {}, self.target or {}
+        people = "--" if self.workers is None else " ".join(
+            [str(len(self.workers["workers"]))] + [f"#{w['id']} {cm(w['x'])}/{cm(w['y'])}" for w in self.workers["workers"][:3]])
+        cones = "--" if self.cones is None else len(self.cones["cones"])
+        who = "--" if target.get("target_id") is None else \
+            f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
+        mode = "--" if self.got_mode is None else self.got_mode["mode"]
+        return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}",
+                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  MODE {mode}")
+
     def render(self):
         img = np.full((VIEW_H + PANEL_H, 2 * VIEW_W, 3), 40, np.uint8)
         for i, (name, cam) in enumerate(self.cams.items()):
@@ -234,7 +260,7 @@ class Screen:
                 view = np.zeros((VIEW_H, VIEW_W, 3), np.uint8)
                 cv2.putText(view, "NO CAMERA", (VIEW_W // 2 - 110, VIEW_H // 2), FONT, 1.2, (0, 0, 255), 2)
             else:
-                (pn, persons), (cn, cones) = self.person.boxes(name), self.cone.boxes(name)
+                (pn, persons), (cn, cones) = self.person.boxes(name), self.cone_boxes(name)
                 key = (n, pn, cn, len(persons), len(cones))
                 if key != self.drawn[name][0]:       # 카메라 화면이나 네모칸이 바뀐 때만 다시 계산
                     self.drawn[name] = key, cv2.resize(self.views[name].draw(frame, pn, persons, cones), (VIEW_W, VIEW_H))
@@ -242,10 +268,13 @@ class Screen:
             cv2.putText(view, name.upper(), (10, 26), FONT, 0.8, (0, 0, 0), 4)
             cv2.putText(view, name.upper(), (10, 26), FONT, 0.8, (0, 255, 255), 2)
             img[:VIEW_H, i * VIEW_W:(i + 1) * VIEW_W] = view
-        side = "--" if self.side_d is None else f"{self.side_d * 100:.1f} cm"
-        cv2.putText(img, f"SIDE {side}", (16, VIEW_H + 45), FONT, 1.1, (255, 255, 255), 2)
-        off = [text for f, text in ((self.person, "PERSON AI OFF"), (self.cone, "CONE AI OFF")) if f.error]
-        cv2.putText(img, "  ".join(off), (16, VIEW_H + 85), FONT, 0.7, (0, 0, 255), 2)
+        side_d = (self.ultrasonics or {}).get("side_d")
+        side = "--" if side_d is None else f"{side_d * 100:.1f} cm"
+        cv2.putText(img, f"SIDE {side}", (16, VIEW_H + 34), FONT, 1.0, (255, 255, 255), 2)
+        for i, line in enumerate(self.received_text()):
+            cv2.putText(img, line, (16, VIEW_H + 58 + 20 * i), FONT, 0.5, (255, 255, 255), 1)
+        off = [text for bad, text in ((self.person.error, "PERSON AI OFF"), (self.cones is None, "NO CONE DATA")) if bad]
+        cv2.putText(img, "  ".join(off), (16, VIEW_H + 102), FONT, 0.6, (0, 0, 255), 2)
         for m, (x1, y1, x2, y2) in self.buttons.items():
             on = (0, 0, 200) if m == "STOP" else (0, 150, 0)
             cv2.rectangle(img, (x1, y1), (x2, y2), on if m == self.mode else (110, 110, 110), -1)
@@ -258,21 +287,22 @@ class Screen:
         window = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
         if not window:
             print("[screen] 연결된 모니터(데스크톱)가 없음 → 화면 없이 초음파·모드만 보냄 (Ctrl+C로 종료)", flush=True)
-        workers = (*self.cams.values(), self.person, self.cone) if window else ()
-        mq, title, next_send = MQ(), "main", 0.0
+        threads = (*self.cams.values(), self.person) if window else ()
+        title, next_send = "main", 0.0
         try:
             self.set_mode("STOP")
-            for w in workers:
+            for w in threads:
                 w.start()
             if window:
                 cv2.namedWindow(title)
                 cv2.setMouseCallback(title, self.click)
             while True:
+                self.receive()
                 now = time.monotonic()
                 if now >= next_send:
                     next_send, self.side_d = now + 1 / SEND_HZ, self.read_side()
-                    send(mq, ULTRASONIC, side_d=self.side_d)
-                    send(mq, MODE, mode=self.mode)
+                    send(self.mq, ULTRASONICS, side_f=None, side_d=self.side_d)
+                    send(self.mq, MODE, mode=self.mode)
                 if not window:
                     time.sleep(0.02)
                     continue
@@ -283,11 +313,11 @@ class Screen:
                 if chr(key) in "123":
                     self.set_mode(MODES[int(chr(key)) - 1])
         finally:
-            for w in reversed(workers):              # 물체 찾기를 먼저 끄고 카메라를 닫음
+            for w in reversed(threads):              # 물체 찾기를 먼저 끄고 카메라를 닫음
                 w.stop()
             self.set_mode("STOP")
             if self.side is not None:
                 self.side.close()
-            mq.close()
+            self.mq.close()
             if window:
                 cv2.destroyAllWindows()

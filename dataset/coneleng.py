@@ -1,4 +1,4 @@
-# 라바콘 인식 (AI HAT) + 카메라와 라바콘 사이 거리 → ZeroMQ로 보냄 (perception.cone)
+# 라바콘 인식 (AI HAT) + 카메라와 라바콘 사이 거리 → ZeroMQ로 보냄 (perception.cones)
 
 # 12.24 최초 생성
 
@@ -18,7 +18,7 @@ sys.path.append(str(Path.home() / "raspbot_examples"))      # 키트의 hailo_yo
 from hailo_yolo import HailoYolo
 
 from communication.interface import send
-from communication.topics import CONE
+from communication.topics import CONES
 
 HEF = HERE / "best_cone.hef"
 CALIB = HERE.parent / "manual" / "mode1_team" / "calib_pan90_tilt10.npz"
@@ -38,15 +38,15 @@ class ConeLength:
         return [(label, score, (x1, y1 - PAD, x2, y2 - PAD)) for label, score, (x1, y1, x2, y2) in self.yolo.detect(square)]
 
     def find(self, mq, frame, t):
-        """전방 화면에서 찾아 보내고 돌려줌. 가까운 순서, 거리를 모르는 것(distance None)이 맨 앞."""
+        """전방 화면에서 찾아 보내고 돌려줌. 가까운 순서, 거리를 모르는 것(d None)이 맨 앞."""
         cones = []
         for _, score, (x1, y1, x2, y2) in self.boxes(frame):
             right, ahead, k = self.H @ ((x1 + x2) / 2, y2, 1)
-            x = y = distance = None
+            x = y = d = None
             if y2 < 477 and ahead / k > 0:                  # 바닥에 닿은 곳이 화면 안에 보일 때만
                 x, y = float(ahead / k), float(-right / k)
-                distance = math.hypot(x, y)
-            cones.append(dict(distance=distance, x=x, y=y, bbox=[x1, y1, x2, y2], score=score))
-        cones.sort(key=lambda c: c["distance"] or 0)
-        send(mq, CONE, t=t, cones=cones)      # 없을 때도 빈 목록을 보냄
+                d = math.hypot(x, y)
+            cones.append(dict(x=x, y=y, d=d, bbox=[x1, y1, x2, y2], score=score))
+        cones.sort(key=lambda c: c["d"] or 0)
+        send(mq, CONES, t=t, cones=cones)      # 없을 때도 빈 목록을 보냄
         return cones

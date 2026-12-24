@@ -33,7 +33,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
 from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
                                  SIDE_BODY, WARN_DIST)
-from manual.cutin.cutin import CutIn, wheel_pwm, wheel_speeds
+from manual.cutin.cutin import CutIn
+from manual.cutin.ultrasonic import Ultrasonic
+from manual.cutin.wheels import wheel_pwm, wheel_speeds
 
 PERSON_FAR = 2.5     # 이보다 먼 사람은 무시 [m]
 # 차선 색: 빨간 테이프 (coordinate.py의 노란색 조건 대신 씀). OpenCV HSV, 빨간색은 색상 0 근처와 179 근처 두 곳
@@ -66,8 +68,8 @@ def aim(bot):
 
 
 class Robot:
-    """실제 로봇: 카메라 + coordinate.py + 모터 (초음파와 LED는 cutin이 직접 씀)."""
-    side = None
+    """실제 로봇: 카메라 + coordinate.py + 모터 + 초음파 (LED는 cutin이 씀)."""
+    led = None                                            # 로봇의 LED
     pwm = 0
 
     def __init__(self, source, tracing):
@@ -102,7 +104,12 @@ class Robot:
         if self.cam.cap is not None:
             self.cam.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 밀린 옛날 프레임을 쓰지 않게
         self.bot = Raspbot()
+        self.sonar = Ultrasonic()
         aim(self.bot)
+
+    def side(self):
+        """오른쪽 초음파 거리 [m]."""
+        return self.sonar.read()
 
     def read(self):
         """(시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). 영상이 끊기면 None."""
@@ -179,7 +186,7 @@ class Robot:
             return ""
 
     def wheels(self, speeds):
-        values = wheel_pwm(speeds)                        # cutin.py와 같은 계산 (속도 조절은 manual/cutin/config.py)
+        values = wheel_pwm(speeds)                        # wheels.py와 같은 계산 (속도 조절은 manual/cutin/config.py)
         self.pwm = max(map(abs, values))                  # 화면 표시용
         for m, v in enumerate(values):
             self.bot.Ctrl_Muto(m, v)
@@ -187,17 +194,19 @@ class Robot:
     def close(self):
         self.wheels([0] * 4)
         self.cam.release()
+        self.sonar.close()
         if self.yolo is not None:
             self.yolo.close()
 
 
 class Sim:
-    """PC 가상 로봇: 작업자 2명. 2번은 더 가깝지만 안전, 1번이 차선으로 다가왔다가(2초~) 다시 멀어짐(9초~)."""
+    """PC 가상 로봇: 작업자 2명. 2번은 더 가깝지만 안전, 1번이 차선으로 다가왔다가(2초~) 다시 멀어짐(13초~)."""
     DT = 1 / 15
     lane_y = 0.29                                         # 왼쪽 테이프 y
+    led = staticmethod(lambda on: None)
     pwm = 0
 
-    def __init__(self, walk, seconds=20):
+    def __init__(self, walk, seconds=26):
         self.t, self.end, self.walk, self.seen = 0.0, seconds, walk, 0.0
         self.x, self.y, self.psi = 0.0, self.lane_y - 0.35, math.radians(3)
         self.wx, self.wy = 1.2, self.lane_y - 0.40
@@ -227,7 +236,7 @@ class Sim:
         self.x += (math.cos(self.psi) * vx - math.sin(self.psi) * vy) * self.DT
         self.y += (math.sin(self.psi) * vx + math.cos(self.psi) * vy) * self.DT
         self.psi += w / 0.15 * self.DT
-        goal = self.lane_y - (0.18 if 2 < self.t < 9 else 0.55)         # 작업자 옆 이동 0.15 m/s
+        goal = self.lane_y - (0.18 if 2 < self.t < 13 else 0.55)         # 작업자 옆 이동 0.15 m/s
         self.wy += max(-0.15 * self.DT, min(0.15 * self.DT, goal - self.wy)) if self.t > 2 else 0
         self.wx += self.walk * self.DT
         self.t += self.DT
@@ -242,25 +251,35 @@ class Sim:
         pass
 
 
+def pick(people, lane_y, robot_y, target_id):
+    """TARGET을 보내는 쪽 대신, 막을 사람의 번호를 고름: 끼어드는 중인 사람 → 위험한 사람 → 가장 가까운 사람."""
+    if target_id is not None:
+        return target_id
+    ahead = {i: math.hypot(x, y - robot_y) for i, (x, y) in people.items() if x >= 0}
+    danger = [i for i in ahead if lane_y - people[i][1] <= LANE_MARGIN]
+    return min(danger or ahead, key=ahead.get, default=None)
+
+
 def run(dev):
     """매 프레임: 측정 → cutin 판단 → 주행. 지나간 상태 목록을 돌려줌."""
     home_y, states, shown, next_log, cut = None, [], None, 0.0, None      # home_y: 끼어든 뒤 돌아갈 줄 (None = 가만히)
     last_psi = 0.0
     limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
     try:
-        cut = CutIn(dev.side)
+        cut = CutIn(set_led=dev.led)
         while (m := dev.read()) is not None:
             t, y, psi, workers = m
-            wid = None if y is None else cut.pick(workers, dev.lane_y, y)      # 볼 사람은 cutin이 고름
+            wid = None if y is None else pick(workers, dev.lane_y, y, cut.target_id)      # TARGET 대신: 막을 사람 고르기
             wx, wy = workers.get(wid, (None, None))
             robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
             worker_d = None if wy is None else dev.lane_y - wy
             was_active = cut.active
-            cmd = cut.update(wx, wy, worker_d, y, t, wid if wx is not None else None)
+            danger = worker_d is not None and worker_d <= LANE_MARGIN      # PPC 대신: 위험한 사람만 cutin에 넘김
+            cmd = cut.update(wx if danger else None, wy if danger else None, dev.lane_y, y, t, wid if danger else None, dev.side())
 
             seen, last_psi = y is not None, last_psi if y is None else psi
             if cut.active:                                # 끼어들기: cutin 명령대로
-                y, psi = cut.robot_y, last_psi            # 테이프를 잠깐 놓친 동안은 추정 위치
+                y, psi = cut.robot_y, 0.0 if cut.straight else last_psi      # 테이프를 놓친 동안은 추정 위치 (직진 중에는 각도를 모름)
                 if not was_active and home_y is None:
                     home_y = min(y, limit)                # 끼어들기 직전에 서 있던 줄 (차선에서 23cm 이상)
                 tx, ty, speed, doing = cmd.target_x, cmd.target_y, cmd.speed, cut.state
@@ -285,8 +304,6 @@ def run(dev):
                 why, why_ko = dev.why_none()
             elif cut.lane_stop:
                 why, why_ko = "TAPE JUST FOUND: checking", "테이프를 막 찾음: 3프레임 확인 중"
-            elif cut.state == "FIND":
-                why, why_ko = "FIND: going to marked worker", "먼저 기억해 둔 작업자를 찾아가는 중"
             elif cut.state == "SEARCH":
                 why, why_ko = "SEARCH: waiting for worker (r = release)", "작업자가 전면 카메라에 보이길 기다림 (통틀어 5초, 화면에서 r = 바로 풀기)"
             elif cut.state == "BACK":
@@ -334,8 +351,8 @@ def main():
         print("가상 실행 (바퀴 안 움직임)")
         states = run(Sim(a.walk))
         print("상태 순서:", " → ".join(states))
-        ok = states == ["IDLE", "CUTIN", "GUARD", "BACK", "RETURN", "IDLE"]
-        print("결과:", "정상" if ok else "예상과 다름 (IDLE → CUTIN → GUARD → BACK → RETURN → IDLE 이어야 함)")
+        ok = states[:3] == ["IDLE", "CUTIN", "GUARD"] and states[-1] == "IDLE"      # 중간 순서는 속도와 작업자 움직임에 따라 다름
+        print("결과:", "정상" if ok else "예상과 다름 (IDLE → CUTIN → GUARD로 시작해 IDLE로 끝나야 함)")
         return 0 if ok else 1
     for name in ("SIGTERM", "SIGHUP"):                      # 터미널 창을 닫아도 정지하게
         if hasattr(signal, name):

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최�
 from communication import broker
 from communication.interface import recv
 from communication.MQ import MQ
-from communication.topics import CONE
+from communication.topics import CONES
 from dataset.coneleng import ConeLength
 
 CAMERA = 0      # 전방 USB 카메라 번호
@@ -36,7 +36,7 @@ def look_front():
 def draw(frame, data, fps):
     for c in data["cones"]:
         x1, y1, x2, y2 = c["bbox"]
-        text = "too close?" if c["distance"] is None else f"{c['distance'] * 100:.0f}cm"
+        text = "too close?" if c["d"] is None else f"{c['d'] * 100:.0f}cm"
         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 140, 255), 2)
         cv2.putText(frame, f"{text} {c['score']:.2f}", (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
     cv2.putText(frame, f"FPS {fps:.1f}  count {len(data['cones'])}", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
@@ -44,7 +44,7 @@ def draw(frame, data, fps):
 
 def main():
     broker.start()
-    mq, cache, cone, cap = MQ((CONE,)), {}, None, None
+    mq, cache, cone, cap = MQ((CONES,)), {}, None, None
     try:
         look_front()
         cone = ConeLength()
@@ -59,7 +59,7 @@ def main():
                 print("카메라 영상이 없음 (다른 프로그램이 쓰는 중인지 확인)")
                 break
             cone.find(mq, frame, time.monotonic())
-            got = recv(mq, cache, CONE)            # ZeroMQ를 거쳐 돌아온 값
+            got = recv(mq, cache, CONES)            # ZeroMQ를 거쳐 돌아온 값
             now = time.monotonic()
             fps, last = 1 / max(1e-6, now - last), now
             if now - told > 1:

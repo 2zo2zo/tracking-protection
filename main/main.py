@@ -4,15 +4,14 @@
 # 12.24 코드 작성
 
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 어디서 실행해도 communication을 찾게
 
-from communication import broker
-
-import time
 from Raspbot_Lib import Raspbot
+
+from communication import broker
+from screen import Screen
 
 
 if __name__ == "__main__":
@@ -22,7 +21,7 @@ if __name__ == "__main__":
         bot.Ctrl_Servo(1, 90)   # 팬
         bot.Ctrl_Servo(2, 10)  # 틸트
 
-        time.sleep(365 * 24 * 3600)   # 반복 없이 대기. join()은 윈도우에서 Ctrl+C를 못 받는다
+        Screen(bot).run()   # 창을 닫거나 q를 누르면 끝남
     except KeyboardInterrupt:
         pass
     finally:

@@ -577,16 +577,68 @@ def camera_view(args):
         cv2.destroyAllWindows()
 
 
+# Resolve from the repository, independent of the TigerVNC terminal cwd.
+# The screenshot shows a manual/mode1_team (font may read as model_team)
+# folder. Support both spellings, and the previous coordinate/ location.
+REPO_ROOT = ALGORITHM_DIR.parent
+
+
+def resolve_test_calibration(which, override=None):
+    """Find exactly the named camera file; never use a front file for rear."""
+    if which not in ("front", "rear"):
+        raise ValueError("unknown calibration camera")
+    filename = cfg.FRONT_CALIBRATION if which == "front" else cfg.REAR_CALIBRATION
+    if override is not None:
+        path = Path(override).expanduser()
+        candidates = [path] if path.is_absolute() else [REPO_ROOT / path, Path.cwd() / path]
+        if not path.is_absolute() and len(path.parts) == 1:
+            candidates.extend([REPO_ROOT / "manual" / "mode1_team" / path,
+                               REPO_ROOT / "manual" / "model_team" / path,
+                               REPO_ROOT / "coordinate" / path, ALGORITHM_DIR / path])
+            if which == "rear":
+                candidates.append(REPO_ROOT / "avoidance_rear" / path)
+    else:
+        name = Path(filename)
+        if name.is_absolute():
+            candidates = [name]
+        elif len(name.parts) > 1:
+            candidates = [REPO_ROOT / name]
+        else:
+            candidates = [
+                REPO_ROOT / "manual" / "mode1_team" / name,
+                REPO_ROOT / "manual" / "model_team" / name,
+                REPO_ROOT / "coordinate" / name,
+                ALGORITHM_DIR / name,
+            ]
+            if which == "rear":
+                candidates.append(REPO_ROOT / "avoidance_rear" / name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    flag = "--coordinate-calib" if which == "front" else "--rear-calib"
+    raise FileNotFoundError(
+        f"{which} calibration missing: {filename}; searched "
+        + "; ".join(str(c) for c in candidates)
+        + f". Set {flag} to the correct NPZ path.")
+
+
 def calibration_inspect(path=None):
     """Inspect the active calibration (no camera or motor)."""
-    return load_front_calibration(path)
+    return load_front_calibration(resolve_test_calibration("front", path))
+
+
+def load_test_rear_calibration(path=None):
+    return load_rear_calibration(resolve_test_calibration("rear", path))
 
 
 def inspect_calibrations(args):
-    path = resolve_front_calibration(args.coordinate_calib)
+    path = resolve_test_calibration("front", args.coordinate_calib)
     h, size = load_front_calibration(path)
-    print("FRONT:", path, size, h)
-    rear = load_rear_calibration(args.rear_calib)
+    print("FRONT:", path, size, h, flush=True)
+    if args.front_only:
+        print("Front-only calibration check: rear not requested.", flush=True)
+        return
+    rear = load_test_rear_calibration(args.rear_calib)
     print("REAR:", rear.path, rear.image_size)
     print("H (ground):", rear.H)
     print("H_worker (worker-foot diagnostic):", rear.H_worker)
@@ -637,7 +689,7 @@ def draw_rear_diagnostic(frame, calibration, model=None, args=None):
 def rear_camera_test(args):
     """Standalone rear calibrated preview, with optional local YOLO; no motors."""
     import cv2
-    calibration = load_rear_calibration(args.rear_calib)
+    calibration = load_test_rear_calibration(args.rear_calib)
     if (args.rear_width,args.rear_height) != calibration.image_size:
         raise ValueError("rear capture must match 1280x720 calibration")
     model = None
@@ -715,8 +767,8 @@ def camera_run(args, drive=False):
     provider = load_coordinate_provider()
     from coordinate_transform import adapt_coordinate_result
     from prediction_side import select_most_dangerous
-    path=resolve_front_calibration(args.coordinate_calib)
-    if drive and path != resolve_front_calibration():
+    path=resolve_test_calibration("front", args.coordinate_calib)
+    if drive and path != resolve_test_calibration("front"):
         raise ValueError("physical trial must use the configured active front calibration")
     H,size=calibration_inspect(path)
     if not math.isclose(provider.BOARD_WIDTH,cfg.BOARD_WIDTH,abs_tol=1e-9) or not math.isclose(provider.LANE_WIDTH,cfg.LANE_WIDTH,abs_tol=1e-9):
@@ -758,7 +810,7 @@ def camera_run(args, drive=False):
     print(f'FRONT calibration: {path}; {size}')
     rear_calibration = None
     if not args.front_only:
-        rear_calibration = load_rear_calibration(args.rear_calib)
+        rear_calibration = load_test_rear_calibration(args.rear_calib)
         if (args.rear_width,args.rear_height) != rear_calibration.image_size:
             raise ValueError('rear capture resolution does not match calibration')
         print(f'REAR calibration: {rear_calibration.path}; {rear_calibration.image_size}; diagnostic only')
@@ -902,15 +954,19 @@ def preflight(args):
         print(f'{name:32} {"FOUND" if ok else "NOT FOUND"} (module discovery only)')
     for name in (cfg.FRONT_CALIBRATION,):
         try:
-            _, size = calibration_inspect()
-            print(f'{name:32} OK {size}')
+            resolved = resolve_test_calibration("front", args.coordinate_calib)
+            _, size = calibration_inspect(resolved)
+            print(f'{name:32} OK {size} | {resolved}')
         except (OSError, ValueError, KeyError, ImportError) as exc:
             print(f'{name:32} NOT READY: {exc}')
-    try:
-        rear = load_rear_calibration()
-        print(f'{cfg.REAR_CALIBRATION:32} OK {rear.image_size} (H and H_worker)')
-    except (OSError, ValueError, KeyError, ImportError) as exc:
-        print(f'{cfg.REAR_CALIBRATION:32} NOT READY: {exc}')
+    if args.front_only:
+        print("Rear calibration not requested (--front-only).")
+    else:
+        try:
+            rear = load_test_rear_calibration(args.rear_calib)
+            print(f'{cfg.REAR_CALIBRATION:32} OK {rear.image_size} (H and H_worker) | {rear.path}')
+        except (OSError, ValueError, KeyError, ImportError) as exc:
+            print(f'{cfg.REAR_CALIBRATION:32} NOT READY: {exc}')
     print('Rear coordinate frame verified:',cfg.REAR_COORDINATE_FRAME_VERIFIED)
     print(f'Board: {cfg.STRAIGHT_TEST_LENGTH:.2f} x {cfg.AREA_WIDTH:.2f} m')
     print(f'Robot: {cfg.ROBOT_LENGTH:.5f} x {cfg.ROBOT_WIDTH:.5f} m')
@@ -1222,9 +1278,9 @@ def main():
     p.add_argument('--rear-calib',help='Rear calibration override; default calib_rear.npz')
     p.add_argument('--width',type=int,default=cfg.COORDINATE_IMAGE_SIZE[0])
     p.add_argument('--height',type=int,default=cfg.COORDINATE_IMAGE_SIZE[1])
-    p.add_argument('--coordinate-calib',help='Front calibration override for preview; default: calib_pan90_tilt10.npz')
+    p.add_argument('--coordinate-calib',help='Front calibration path override; searches manual/mode1_team first')
     p.add_argument('--lane-only',action='store_true',help='Preview red tape lane without YOLO')
-    p.add_argument('--front-only',action='store_true',help='Do not open rear display in preview')
+    p.add_argument('--front-only',action='store_true',help='Front calibration/preview only; skip rear file and camera')
     p.add_argument('--manual-world-x',action='store_true',help='Supervised camera-drive: independently measure chassis X before each pulse')
     p.add_argument('--weights',help='Local installed YOLO detection model path')
     p.add_argument('--person-class',type=int,default=0)

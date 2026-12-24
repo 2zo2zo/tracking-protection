@@ -13,10 +13,9 @@
 #     --tracing  "모듈:함수" (frame → 사람 박스 리스트). 없으면 키트의 hailo_yolo로 "person"을 찾음
 #
 # 로봇 실행 전 준비
-#   - 카메라 보정은 필요 없음 (아래 CAM_ 값 사용. calib.npz를 새로 만들었으면 USE_CALIB_NPZ = True)
-#   - 카메라 방향은 CAM_ 값을 맞춘 때(12.23 화면)와 같아야 함. 바꾸면 CAM_HORIZON을 다시 맞춤
+#   - 카메라는 시작할 때 팬 90, 틸트 10으로 맞춰짐 (이 각도의 보정 파일을 씀). 손으로 돌리면 거리가 틀림
 #   - 키트 설치가 끝난 로봇의 터미널에서 실행 (~/venv가 Raspbot_Lib, hailo_yolo를 찾아 줌)
-#   - 초음파가 로봇 오른쪽을 보고 있어야 함
+#   - 오른쪽 초음파는 라즈베리파이 핀 23/24에 연결. 5cm 이하면 빨간 LED가 깜빡이고 바퀴가 멈춤
 # 카메라 화면 (로봇): 진한 분홍 칠 = 빨간색으로 본 곳, 선 = 찾은 테이프와 가운데 선, 노란 박스 = 지금 보는 작업자, 초록 = 다른 사람
 #   하늘색 선과 큰 숫자 = 작업자와 왼쪽 테이프 사이 거리 (20cm 이하면 빨간색)
 #   맨 윗줄 = 하는 일, 둘째 줄 = 움직이거나 안 움직이는 이유 (터미널에는 한글로 나옴)
@@ -33,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
 from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
-                                 SIDE_BODY)
+                                 SIDE_BODY, WARN_DIST)
 from manual.cutin.cutin import CutIn, wheel_pwm, wheel_speeds
 
 PERSON_FAR = 2.5     # 이보다 먼 사람은 무시 [m]
@@ -42,12 +41,8 @@ RED_H = 8            # 색상 0~8, 171~179를 빨간색으로 봄. 피부가 차
 RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 안 봄. 테이프를 못 찾으면 낮춤
 WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 봄. 바닥이 흰색이 아니면 False
 WHITE_S, WHITE_V = 100, 80   # 흰 바닥으로 보는 범위: 색 진하기 100 이하, 밝기 80 이상 (0~255). 그래도 못 찾으면 WHITE_S를 올리고 WHITE_V를 낮춤
-# 카메라 기본 보정값: 흰 판의 테두리와 이음새가 직선·직각이 되도록 맞춤 (640x480)
-USE_CALIB_NPZ = False   # True = 아래 CAM_ 값 대신 coordinate/calib.npz 사용. 지금 파일은 현재 카메라 자세와 안 맞아서 끔
-CAM_F = 600          # 초점 거리 [px]. 앞 거리가 실제보다 멀게 나오면 줄이고, 가깝게 나오면 키움
-CAM_H = 0.125        # 카메라 높이 [m]. 두 테이프 바깥 폭이 실측 0.60 m로 나오게 맞춤
-CAM_HORIZON = 254    # 지평선이 보이는 화면 세로 위치 [px] (렌즈 왜곡을 편 화면 기준)
-CAM_K = -0.37        # 렌즈 왜곡. 화면에서 바닥의 직선이 활처럼 휘면 조정 (0 = 보정 안 함)
+PAN, TILT = 90, 10   # 카메라 받침 각도 (고정). 아래 보정 파일은 이 각도에서만 맞음
+CALIB = Path(__file__).resolve().parent.parent / "manual" / "mode1_team" / "calib_pan90_tilt10.npz"      # 화면 위치 → 바닥 위치
 
 
 def red_mask(bgr):
@@ -58,26 +53,20 @@ def red_mask(bgr):
         cv2.inRange(hsv, (179 - RED_H, RED_S, RED_V), (179, 255, 255))
 
 
-def default_calib(yaw_deg):
-    """CAM_ 값으로 만드는 변환 행렬 (화면 px → 바닥 m). yaw_deg = 카메라가 왼쪽으로 틀어져 달린 각도."""
+def load_calib():
+    """카메라 보정값 (화면 px → 바닥 m)."""
     import numpy as np
-    p, a = math.atan((240 - CAM_HORIZON) / CAM_F), math.radians(yaw_deg)
-    ray = np.array([[1 / CAM_F, 0, -320 / CAM_F], [0, 1 / CAM_F, -240 / CAM_F], [0, 0, 1]])
-    floor = np.array([[CAM_H, 0, 0], [0, -CAM_H * math.sin(p), CAM_H * math.cos(p)], [0, math.cos(p), math.sin(p)]])
-    turn = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
-    return turn @ floor @ ray
+    return np.load(CALIB)["H"]
 
 
-def undistort_maps():
-    """렌즈 왜곡을 펴는 표 (cv2.remap용)."""
-    import cv2
-    import numpy as np
-    K = np.array([[CAM_F, 0, 320], [0, CAM_F, 240], [0, 0, 1]], float)
-    return cv2.initUndistortRectifyMap(K, np.array([CAM_K, 0, 0, 0], float), None, K, (640, 480), cv2.CV_16SC2)
+def aim(bot):
+    """카메라를 보정한 각도로 맞춤."""
+    bot.Ctrl_Servo(1, PAN)
+    bot.Ctrl_Servo(2, TILT)
 
 
 class Robot:
-    """실제 로봇: 카메라 + coordinate.py + 모터 (초음파는 cutin이 직접 읽음)."""
+    """실제 로봇: 카메라 + coordinate.py + 모터 (초음파와 LED는 cutin이 직접 씀)."""
     side = None
     pwm = 0
 
@@ -86,7 +75,7 @@ class Robot:
         # 로봇에 이름이 같은 다른 coordinate.py가 있어도 레포의 파일을 쓰게, 그 폴더를 맨 앞에 넣고 불러옴
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "coordinate"))
         import coordinate as coord
-        from coordinate import CALIB_FILE, CAMERA, Camera, CoordinateProcessor
+        from coordinate import Camera, CoordinateProcessor
         from Raspbot_Lib import Raspbot
         self.yolo = None
         if tracing:
@@ -108,18 +97,12 @@ class Robot:
         if not self.window:
             print("연결된 모니터(데스크톱)가 없음 → 카메라 화면 없이 실행")
         self.t0 = time.monotonic()
-        self.maps = None                                  # calib.npz를 쓸 때는 화면을 펴지 않음
-        if USE_CALIB_NPZ and Path(CALIB_FILE).exists():
-            print("calib.npz 사용 → 이 파일의 CAM_ 값은 안 씀")
-            self.proc = CoordinateProcessor()
-        else:
-            print("이 파일의 CAM_ 보정값 사용")
-            self.proc = CoordinateProcessor(H=default_calib(CAMERA["mount_yaw_deg"]), img_size=(640, 480))
-            self.maps = undistort_maps()
+        self.proc = CoordinateProcessor(H=load_calib(), img_size=(640, 480))
         self.cam = Camera(source, *self.proc.img_size)
         if self.cam.cap is not None:
             self.cam.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 밀린 옛날 프레임을 쓰지 않게
         self.bot = Raspbot()
+        aim(self.bot)
 
     def read(self):
         """(시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). 영상이 끊기면 None."""
@@ -129,8 +112,6 @@ class Robot:
             return None
         if frame.shape[1::-1] != self.proc.img_size:      # 박스와 화면을 같은 크기로
             frame = cv2.resize(frame, self.proc.img_size)
-        if self.maps is not None:                         # 렌즈 왜곡 펴기 (사람 찾기와 차선 찾기 모두 편 화면을 씀)
-            frame = cv2.remap(frame, *self.maps, cv2.INTER_LINEAR)
         t = time.monotonic() - self.t0
         self.frame, self.boxes = frame, self.detect(frame)
         self.res = res = self.proc.process(frame, self.boxes, t)
@@ -289,13 +270,16 @@ def run(dev):
                     home_y = None
                 blocked = home_y is not None and y is not None and home_y < y and \
                     cut.side_d is not None and cut.side_d <= RETURN_GAP      # 오른쪽 바로 옆에 사람
-                go = home_y is not None and y is not None and not blocked
+                go = home_y is not None and y is not None and not blocked and not cut.near
                 tx, ty, speed, doing = 0.0, home_y, NORMAL_SPEED if go else 0.0, "GO BACK" if go else "WAIT"
             stop = speed == 0 or ty is None or y is None
             dev.wheels([0.0] * 4 if stop else wheel_speeds(tx, ty - y, speed, psi))
 
             tape = "NO TAPE" if not seen else f"tape {robot_d * 100:.0f}cm"
-            if not seen and y is not None:
+            if cut.near:
+                why = f"TOO CLOSE: {WARN_DIST * 100:.0f}cm or less on the right, LED on"
+                why_ko = f"오른쪽 {WARN_DIST * 100:.0f}cm 이내에 무언가 있음: 빨간 LED 깜빡임, 바퀴 정지"
+            elif not seen and y is not None:
                 why, why_ko = "TAPE LOST: short, keep going", "테이프를 잠깐 놓침: 추정 위치로 이어 감"
             elif not seen or (wx is None and not cut.active):
                 why, why_ko = dev.why_none()
@@ -319,7 +303,7 @@ def run(dev):
                 break
             if key == "r" and cut.active:                 # 기다리지 않고 바로 풀기
                 cut.release()
-            if key == "m" and not cut.active and stop:    # 모터 확인
+            if key == "m" and not cut.active and stop and not cut.near:    # 모터 확인
                 print(f"모터 확인: 모터값 {LOW_PWM}으로 0.5초 전진 (바퀴가 안 돌면 LOW_PWM을 올리거나 모터 전원 확인)", flush=True)
                 dev.wheels([NORMAL_SPEED] * 4)
                 time.sleep(0.5)
@@ -335,7 +319,7 @@ def run(dev):
     finally:
         dev.close()                                       # 오류·Ctrl+C에도 반드시 정지
         if cut is not None:
-            cut.close()                                   # 초음파 끄기
+            cut.close()                                   # 초음파와 LED 끄기
     return states
 
 

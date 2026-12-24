@@ -21,7 +21,7 @@ if __name__ == "__main__":
     try:
         bot = Raspbot()
         bot.Ctrl_Servo(1, 90)   # 팬
-        bot.Ctrl_Servo(2, 100)  # 틸트
+        bot.Ctrl_Servo(2, 10)  # 틸트
 
 
         time.sleep(365 * 24 * 3600)   # 반복 없이 대기. join()은 윈도우에서 Ctrl+C를 못 받는다

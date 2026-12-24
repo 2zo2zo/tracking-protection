@@ -9,8 +9,8 @@ import math
 import time
 
 CAMERAS = ("front", "rear")
-CLASSES = ("person", "car", "truck", "bus", "motorcycle")
-VEHICLE_CLASSES = CLASSES[1:]
+VEHICLE_CLASSES = ("car", "truck", "bus", "motorcycle")
+CLASSES = ("person", *VEHICLE_CLASSES, "cone")     # cone = 라바콘 (설계서에 추가한 종류)
 ZONES = ("observe", "approach", "block")
 MOVES = ("to_line", "away", "along", "still")     # 라인 쪽, 멀어짐, 라인을 따라, 멈춤 (설계서에 없음)
 DIRECTIONS = ("forward", "backward")
@@ -83,8 +83,20 @@ def make_worker(id, x, y, vx, vy, dist_to_line, zone, visible, move=None, enter_
     return out
 
 
-def make_workers(workers, target_id, t=None):
-    return {"t": _t(t), "workers": list(workers), "target_id": target_id}
+def make_cone(id, x, y, visible):
+    """workers의 cones 항목(라바콘). x, y의 원점은 make_worker와 같다. id는 작업자와 따로 센다.
+
+    visible=False는 지금 보이지 않아 기억한 위치라는 뜻이다.
+    """
+    return {"id": int(id), "x": float(x), "y": float(y), "visible": bool(visible)}
+
+
+def make_workers(workers, target_id, t=None, cones=None):
+    """cones = 라바콘 목록(make_cone). 설계서에 추가한 선택 키라 주지 않으면 메시지에 넣지 않는다."""
+    out = {"t": _t(t), "workers": list(workers), "target_id": target_id}
+    if cones is not None:
+        out["cones"] = list(cones)
+    return out
 
 
 def make_vehicle_risk(level, ttc=None, distance=None, track_id=None, t=None):
@@ -162,13 +174,15 @@ _OBJECT = {"cls": _enum(*CLASSES), "conf": NUM, "bbox": (_vec(4), "숫자 4개")
 _WORKER = {"id": INT, "x": NUM, "y": NUM, "vx": NUM, "vy": NUM, "dist_to_line": NUM,
            "zone": _enum(*ZONES), "visible": BOOL}
 _WORKER_EXTRA = {"move": _enum(*MOVES), "enter_prob": (lambda v: _is_num(v) and 0 <= v <= 1, "0~1 숫자"),
-                 "move_probs": (_is_probs, _PROBS)}     # 없어도 된다
+                 "move_probs": (_is_probs, _PROBS)}
+_CONE = {"id": INT, "x": NUM, "y": NUM, "visible": BOOL}
+_OPTIONAL = {*_WORKER_EXTRA, "cones"}       # 없어도 되는 키
 
 # 채널 -> {키: (검사 함수, 설명) 또는 목록 항목의 스키마}
 SCHEMAS = {
     "detections": {"t": NUM, "camera": _enum(*CAMERAS), "objects": _OBJECT},
     "line_state": {"t": NUM, "valid": BOOL, "camera": _enum(*CAMERAS), "offset": NUM_NULL, "angle": NUM_NULL},
-    "workers": {"t": NUM, "workers": {**_WORKER, **_WORKER_EXTRA}, "target_id": INT_NULL},
+    "workers": {"t": NUM, "workers": {**_WORKER, **_WORKER_EXTRA}, "target_id": INT_NULL, "cones": _CONE},
     "vehicle_risk": {"t": NUM, "level": _enum(0, 1, 2, 3), "ttc": NUM_NULL, "distance": NUM_NULL,
                      "track_id": INT_NULL},
     "ultrasonic": {"t": NUM, "front": NUM_NULL, "right": NUM_NULL},
@@ -184,7 +198,7 @@ FRAME_HEADER = {"t": NUM}    # 영상 헤더는 설계서에 t만 정해져 있�
 def _check(schema, msg, where="", extra_ok=False):
     if not isinstance(msg, dict):
         return [f"{where or '메시지'}: 객체가 아님"]
-    errors = [f"{where}{k}: 키 없음" for k in schema if k not in msg and k not in _WORKER_EXTRA]
+    errors = [f"{where}{k}: 키 없음" for k in schema if k not in msg and k not in _OPTIONAL]
     if not extra_ok:
         errors += [f"{where}{k}: 설계서에 없는 키" for k in msg if k not in schema]
     for k, rule in schema.items():

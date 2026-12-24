@@ -24,7 +24,8 @@ from camera.__main__ import run as run_camera  # noqa: E402
 from detector.__main__ import run as run_detector  # noqa: E402
 from detector.__main__ import to_message  # noqa: E402
 from detector.ground import Ground  # noqa: E402
-from detector.yolo import HailoYolo, OnnxYolo  # noqa: E402
+from detector.yolo import ConeYolo, HailoYolo, OnnxYolo  # noqa: E402
+from sim.world import Cone  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +86,7 @@ def while_drawing(view, work, seconds=8):
 
 
 @pytest.mark.parametrize("camera", ["front", "rear"])
-@pytest.mark.parametrize("spot", [(0.3, 0.05), (0.6, -0.2), (1.0, 0.15)])
+@pytest.mark.parametrize("spot", [(0.4, 0.05), (0.6, -0.2), (1.0, 0.15)])
 def test_ground_matches_drawn_camera(view, camera, spot):
     """바닥의 한 점이 영상에 찍히는 픽셀을 다시 바닥 좌표로 바꾸면 원래 자리다."""
     view.draw()
@@ -208,6 +209,39 @@ def test_photos_to_detections(view):
 def test_empty_picture_finds_nothing():
     d = load_config()["DETECTOR"]
     assert OnnxYolo(d)(np.full((480, 640, 3), 200, np.uint8)) == []
+    assert ConeYolo(d)(np.full((480, 640, 3), 200, np.uint8)) == []
+
+
+@pytest.mark.parametrize("camera, x", [("front", 0.2), ("rear", 1.6)])
+def test_cone_model_finds_cone(view, monkeypatch, camera, x):
+    """화면에 그린 라바콘을 찾아 바닥판 근처를 가리키고, 메시지와 화면에 나온다."""
+    w, cfg = view.sim.world, view.cfg
+    monkeypatch.setattr(w, "workers", [])
+    monkeypatch.setattr(w, "cones", [])
+    w.place_robot(x, -0.25, 0.0)
+    side = w.cameras[camera][1]
+    spot = w.cameras[camera][0] + side * 0.5, 0.05
+    net = ConeYolo(cfg["DETECTOR"])
+    buf, tex = view._shot("cone-" + camera, view.pips[camera].getCamera())
+    buf.setActive(True)
+
+    def shoot():
+        for _ in range(2):
+            view.draw()
+        return np.frombuffer(bytes(tex.getRamImageAs("BGR")), np.uint8).reshape(480, 640, 3)[::-1].copy()
+    try:
+        assert net(shoot()) == []
+        w.cones.append(Cone(*w.to_track(*spot)))
+        found = net(shoot())
+    finally:
+        view.base.graphicsEngine.removeWindow(buf)
+    assert [cls for cls, _, _ in found] == ["cone"]
+    msg = to_message(camera, found, Ground(cfg, camera, 640, 480), 1.0)
+    assert messages.validate("detections", msg) == []
+    assert math.dist(msg["objects"][0]["ground"], spot) < 0.08
+    monkeypatch.setitem(view.sim.boxes, camera, (time.monotonic(), msg["objects"]))
+    view.draw()
+    assert "라바콘 1" in view.pip_text[camera].getText() and "차량" not in view.pip_text[camera].getText()
 
 
 def test_hailo_result_parsing():

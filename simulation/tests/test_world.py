@@ -72,7 +72,7 @@ def test_ultrasonic(world):
     u = world.ultrasonic(0)
     assert u["front"] is None and u["right"] is None
     world.workers = [Worker(world.x + world.cfg["FRONT_US_X"] + 0.14, world.y),
-                     Worker(world.x, world.y + world.cfg["RIGHT_US_Y"] - 0.12)]
+                     Worker(world.x + world.cfg["RIGHT_US_X"], world.y + world.cfg["RIGHT_US_Y"] - 0.12)]
     u = world.ultrasonic(0)
     assert u["front"] == near(0.10) and u["right"] == near(0.08)
 
@@ -82,7 +82,7 @@ def test_fov_edges(world, camera, sign, low, high, gap):
     """전방은 왼쪽으로 10.35도 틀어져 달려 있어 왼쪽이 더 넓게 보인다."""
     for deg, seen in ((high - gap, True), (high + gap, False), (low + gap, True), (low - gap, False)):
         a = math.radians(deg)
-        p = world.to_track(sign * (0.10437 + 0.5 * math.cos(a)), 0.5 * math.sin(a))
+        p = world.to_track(world.cameras[camera][0] + sign * 0.5 * math.cos(a), 0.5 * math.sin(a))
         world.workers = [Worker(*p)]
         assert bool(world.visible_workers(camera)) is seen
 

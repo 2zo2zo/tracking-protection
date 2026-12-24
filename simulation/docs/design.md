@@ -174,7 +174,7 @@ detections — YOLO 결과. 카메라마다 따로 보낸다.
 ```
 
 - bbox = [x1, y1, x2, y2] 픽셀. ground = 박스 아랫변 중앙을 호모그래피로 바꾼 로봇 좌표 [x, y] m.
-- cls는 person, car, truck, bus, motorcycle만 보낸다.
+- cls는 person, car, truck, bus, motorcycle, cone(라바콘)만 보낸다.
 
 line_state
 
@@ -200,6 +200,7 @@ workers
 
 - x, y = 로봇 좌표 m, vx, vy = 속도 m/s. zone = observe / approach / block.
 - visible=false = 사각지대에서 예측한 값. target_id = 막아야 할 작업자, 없으면 null.
+- cones = 추적한 라바콘 목록(선택 키). 예: `"cones": [{"id": 1, "x": 0.62, "y": -0.18, "visible": true}]`. x, y의 기준은 workers와 같고 id는 작업자와 따로 센다. visible=false = 지금 보이지 않아 기억한 위치.
 
 vehicle_risk
 

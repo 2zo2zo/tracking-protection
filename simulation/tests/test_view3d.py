@@ -201,7 +201,8 @@ def test_robot_model_size_and_pose(view):
     c = view.cfg
     assert hi.x - lo.x == pytest.approx(c["ROBOT_LENGTH"], abs=0.0015)
     assert hi.y - lo.y == pytest.approx(c["ROBOT_WIDTH"], abs=0.0015)
-    assert hi.z == pytest.approx(view.v["ROBOT_HEIGHT"], abs=0.001) and lo.z == pytest.approx(0, abs=0.0015)
+    top = max(view.v["ROBOT_HEIGHT"], c["REAR_CAM_Z"] + 0.012)      # 후방 카메라 기판의 위쪽 끝
+    assert hi.z == pytest.approx(top, abs=0.001) and lo.z == pytest.approx(0, abs=0.0015)
 
 
 def test_events_and_buttons(view):
@@ -500,6 +501,39 @@ def test_track_labels(view):
         sim.poses.clear()
 
 
+def test_tracked_cones(view):
+    """추적된 라바콘은 렌즈 기준 좌표를 트랙으로 바꾼 자리에 주황 테두리와 이름표로 나오고, 작업자 표시와 함께 꺼진다."""
+    sim, w = view.sim, view.sim.world
+
+    def shown():
+        return [n[4].node().getText() for n in view.cone_marks if not n[0].isHidden()]
+    try:
+        sim.tracking = True
+        cones = [messages.make_cone(1, 0.62, -0.18, True), messages.make_cone(2, -0.4, -0.3, False)]
+        sim._remember("workers", messages.make_workers([], None, cones=cones))
+        view.draw()
+        assert shown() == ["라바콘 1번\nx +0.62  y -0.18", "라바콘 2번 예측\nx -0.40  y -0.30"]
+        (root, _, edge, _, label), lost = view.cone_marks[:2]
+        assert (root.getX(), root.getY()) == pytest.approx((w.x + sim.cfg["FRONT_CAM_X"] + 0.62, w.y - 0.18), abs=1e-5)
+        assert tuple(edge.getColor())[:3] == pytest.approx(ORANGE[:3])
+        assert edge.getColor()[3] > 0.8 and lost[2].getColor()[3] < 0.5 and label.getZ() < 0.25
+        view.base.messenger.send("t")
+        view.draw()
+        assert shown() == []
+        view.base.messenger.send("t")
+        view.draw()
+        assert len(shown()) == 2
+        sim.shown["cones"] = time.monotonic() - 1, sim.shown["cones"][1]     # 추적이 끊김
+        view.draw()
+        assert shown() == []
+        sim._remember("workers", messages.make_workers([], None, cones=cones))
+        sim._remember("workers", messages.make_workers([], None))       # cones를 안 보내는 추적기
+        view.draw()
+        assert shown() == []
+    finally:
+        sim.tracking, sim.shown, view.show_tracks = False, {}, True
+
+
 def test_overlapping_labels_are_spread(view):
     """두 사람이 앞뒤로 서면 뒤쪽 이름표가 올라가고, 떨어지면 다시 내려온다."""
     sim = view.sim
@@ -600,3 +634,28 @@ def test_turn_camera_with_keys_and_mouse(view, aim):
     assert (math.degrees(w.pan), math.degrees(w.tilt)) == pytest.approx((home[0] - wide / 4, home[1] - wide * 0.75 / 10))
     view._release()
     assert view.aim is None
+
+
+def test_cones_on_screen(view):
+    cones, c = view.sim.world.cones, view.cfg["SIM"]["CONE"]
+    cones.clear()
+    view.button["라바콘 +"].commandFunc(None)
+    view.base.messenger.send("o")
+    view.draw()
+    assert len(cones) == 2 and view.cone_text.getText() == "2개"
+    low, high = view.cone_nodes[0].getTightBounds(view.render)
+    assert tuple(high - low) == pytest.approx((c["BASE"], c["BASE"], c["HEIGHT"]), abs=1e-4)
+    o = cones[0]
+    assert ((low.x + high.x) / 2, (low.y + high.y) / 2, low.z) == pytest.approx((o.x, o.y, 0), abs=1e-4)
+    o.x, o.y = 0.3, 0.2         # 앞에 아무도 없는 곳
+    view.draw()
+    view.grab(*project(view, 0.3, 0.2, 0.06))
+    assert view.drag and view.drag[0] is o and o.held
+    z, dx, dy = view.drag[1:]
+    view.drag_to(*project(view, 0.5 - dx, 0.3 - dy, z))
+    assert (o.x, o.y) == pytest.approx((0.5, 0.3), abs=1e-3)
+    view._release()
+    view.base.messenger.send("p")
+    view.button["라바콘 -"].commandFunc(None)
+    view.draw()
+    assert not cones and not o.held and all(n.isHidden() for n in view.cone_nodes)

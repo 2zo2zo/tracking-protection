@@ -167,7 +167,6 @@ class View:
         img = frame.copy()
         k = frame.shape[1] / 640                     # 큰 화면은 줄여서 보여 주므로 글자와 선을 그만큼 크게
         thick = round(2 * k)
-        cut = max(0, (frame.shape[1] - frame.shape[0] * 4 // 3) // 2)      # 4:3으로 보이게 좌우에서 자를 폭 (계산은 원래 화면으로)
         boxes = [b for _, _, b in persons]
         if self.proc is None:
             img[self.red_tape(frame, boxes + [b for _, _, b in cones])] = (255, 0, 255)
@@ -185,7 +184,7 @@ class View:
                     side = 1 if self.name == "front" else -1     # 위험한 차선(로봇 왼쪽)이 후방 화면에서는 오른쪽
                     self.feet = {(round(w.u), round(w.v)): coord.LANE_WIDTH / 2 - side * w.y for w in res.workers if w.u is not None}
             if not res.lane.ok:
-                cv2.putText(img, "NO LANE", (cut + round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
+                cv2.putText(img, "NO LANE", (round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
         for found, color in ((persons, (0, 220, 0)), (cones, (0, 140, 255))):
             for label, score, b in found:
                 x1, y1, x2, y2 = map(int, b)
@@ -195,7 +194,7 @@ class View:
             d = self.feet.get((round((b[0] + b[2]) / 2), round(b[3])))
             if d is not None:
                 cv2.putText(img, f"{d * 100:.0f}cm", (int(b[0]), min(int(b[3] + 24 * k), img.shape[0] - 8)), FONT, 0.8 * k, (0, 0, 255), thick)
-        return img[:, cut:img.shape[1] - cut]
+        return img
 
     @staticmethod
     def red_tape(frame, boxes):

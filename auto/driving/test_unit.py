@@ -286,6 +286,66 @@ class Cone(Case):
         self.assertEqual((st.state, st.direction), ("PASS", -1))
         self.assertLess(cmd.vx, 0)
 
+    def turn_after_pass(self):
+        """라바콘을 지나 라인으로 돌아온 직후, 차선 끝에서 후진으로 바뀐 상태까지 진행"""
+        feed(self.t, see(cone=(self.NEAR, 0.0)))
+        while feed(self.t, see(self.ASIDE))[1].state != "ALIGN_LAT":
+            pass
+        feed(self.t, see(x_far=driving.X_END - 0.05), driving.END_FRAMES)
+        self.assertEqual((self.t.state, self.t.direction), ("DRIVE", -1))
+
+    def test_16(self):
+        """라바콘을 지난 직후 방향이 바뀌어도, 보이면 기준 거리까지 다가간 뒤 비킴"""
+        self.turn_after_pass()
+        feed(self.t, see(-HOME), 5)                                      # YOLO 결과가 아직 없는 프레임
+        self.check(feed(self.t, see(-HOME, cone=(driving.AVOID_DIST + 0.2, 0.0)), 20), "DRIVE", vx=-1)
+        self.assertEqual(feed(self.t, see(-HOME, cone=(self.NEAR, 0.0)))[1].state, "AVOID")
+
+    def test_17(self):
+        """방향이 바뀐 뒤 라바콘이 안 보이면 다가가지 않고 서서 찾다가, 끝까지 안 보이면 미리 비킴"""
+        self.turn_after_pass()
+        for _ in range(100):
+            cmd, st = feed(self.t, see(-HOME))
+            if st.state != "DRIVE":
+                break
+            self.assertGreaterEqual(cmd.vx, 0)                           # 라바콘 쪽(뒤)으로 가지 않음
+        self.assertEqual(st.state, "AVOID")
+
+    def test_18(self):
+        """방향이 바뀐 뒤 멀리 다른 라바콘이 보여도, 방금 지난 라바콘으로 착각해 달리지 않음"""
+        self.turn_after_pass()
+        far = driving.AVOID_DIST + 2 * driving.PASS_EXTRA + 0.1
+        cmd, _ = feed(self.t, see(-HOME, cone=(far, 0.0)), 10)
+        self.assertGreaterEqual(cmd.vx, 0)
+
+    def test_19(self):
+        """다가가던 라바콘을 YOLO 가 놓쳐도, 기억한 위치로 기준 거리에서 비킴"""
+        feed(self.t, see(), 20)
+        feed(self.t, see(cone=(driving.AVOID_DIST + 0.10, 0.0)))
+        gone = 0.0
+        while gone < 0.2:
+            cmd, st = feed(self.t, see())
+            if st.state == "AVOID":
+                break
+            gone += cmd.vx * DT
+        self.assertAlmostEqual(gone, 0.10, delta=0.02)
+
+    def test_20(self):
+        """오래 안 보이는 라바콘은 잊고 계속 주행 (치웠거나 잘못 본 것)"""
+        feed(self.t, see(), 20)
+        feed(self.t, see(cone=(driving.AVOID_DIST + 0.45, 0.0)))
+        for _ in range(100):
+            self.assertEqual(feed(self.t, see())[1].state, "DRIVE")
+
+    def test_21(self):
+        """라바콘에 다가가다 차선 끝에서 방향을 바꾸면, 멀어지는 라바콘은 잊음"""
+        feed(self.t, see(), 20)
+        feed(self.t, see(cone=(driving.AVOID_DIST + 0.10, 0.0)))
+        feed(self.t, see(x_far=driving.X_END - 0.05), driving.END_FRAMES)
+        for _ in range(60):
+            _, st = feed(self.t, see(-HOME))
+            self.assertEqual((st.state, st.direction), ("DRIVE", -1))
+
 
 class Pwm(Case):
     def setUp(self):

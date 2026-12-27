@@ -54,14 +54,17 @@ V_SEARCH = 0.05                      # 복귀 중 차선을 못 찾을 때 되�
 LANE_WIDTH = 0.58                    # lane_width가 없을 때 쓰는 값 (coordinate.LANE_WIDTH)
 
 # ---- 라바콘 회피 (임시값, 실차 시험으로 조정) ----
-AVOID_DIST = 0.40                    # 카메라에서 라바콘까지 이 거리[m] 안이면 피하기 시작
+AVOID_DIST = 0.30                    # 카메라에서 라바콘까지 이 거리[m] 안이면 피하기 시작
 CONE_GAP = 0.05                      # 지나갈 때 로봇과 라바콘 사이 틈 [m]
 CONE_HALF = 0.057                    # 라바콘 바닥판 8x8 cm 가 비스듬히 놓였을 때의 반폭 [m]
 ROBOT_HALF_W, ROBOT_HALF_L = 0.083, 0.105   # 로봇 폭, 길이의 절반 [m] (카메라는 앞뒤 끝에 있다고 봄)
 PATH_MARGIN = 0.02                   # 로봇 폭보다 이만큼 더 넓은 길 안의 라바콘만 피함. CONE_GAP 보다 작아야 함 [m]
+BLIND_X = ROBOT_HALF_L + CONE_HALF + AVOID_DIST      # 이보다 멀면 카메라에 보인다고 봄. 로봇 중심 기준 [m]
 PASS_EXTRA = 0.25                    # 다 지나갔다고 보기 전에 더 가는 거리 [m]. 엔코더가 없어 전진 거리가 틀리는 만큼의 여유
 LINE_GAP = 0.02                      # 비킬 때 반대쪽 라인과 남길 틈 [m]
 BLOCK_SEC = 1.0                      # 비킬 자리가 없어 멈춘 뒤, 라바콘이 이 시간[s] 동안 안 보이면 다시 주행
+KEEP_SEC = 2.0                       # 다가가던 라바콘을 YOLO 가 놓쳐도 이 시간[s] 동안은 위치를 기억
+LOOK_SEC = 1.0                       # 방금 지난 라바콘 쪽으로 방향을 바꾼 뒤, 서서 카메라로 찾는 시간 [s]. YOLO 가 두세 번은 돌아야 함
 
 # ---- PWM 변환 (바퀴별 -255~255). 실차에서 측정해서 고칠 것 ----
 PWM_MIN = 0                          # 바퀴가 돌기 시작하는 최소 PWM. 미측정(0 = 보정 안 함) → test_pwm.py 로 측정해서 입력
@@ -133,6 +136,8 @@ class LineTracker:
         self._avoiding = False       # 라바콘을 피하는 중 (AVOID, PASS). HOLD, YIELD 를 거쳐도 유지
         self._goal = 0.0             # 피하는 동안의 목표 옆 위치 y [m]
         self._cone_x = None          # 마지막으로 피한 라바콘의 앞뒤 위치, 로봇 중심 기준 [m], 정면 + (명령값 적분)
+        self._ahead = None           # 다가가는 중인 라바콘 [남은 거리 m, 옆 위치 y m, 안 보인 시간 s]
+        self._look = 0.0             # 방향을 바꾼 뒤 서서 라바콘을 찾을 남은 시간 [s]
         self._blocked = 0.0          # 비킬 자리가 없어 멈춰 있을 남은 시간 [s]
         self._prev = DriveCommand()  # 직전에 내보낸 명령 (변화율 제한용)
         self._i = {}                 # (상태, 방향)별 적분항 [횡 m/s, 요 rad/s]
@@ -164,6 +169,8 @@ class LineTracker:
             self._y += dy
         if self._cone_x is not None:
             self._cone_x -= dx
+        if self._ahead:
+            self._ahead[0] -= self.direction * dx
 
     def _fix_side(self, robot):
         """라인 바깥에서는 한쪽 라인만 보여 coordinate.py 가 왼쪽·오른쪽을 착각할 수 있고, 그러면 y 가
@@ -234,7 +241,13 @@ class LineTracker:
         self.alarm = False
 
         y, psi, W = self._read(robot)
-        self._watch_cone(robot.get("cone"), y, W)
+        self._watch_cone(self._remember(robot.get("cone"), y, dt), y, W)
+        if self._look > 0:                             # 방향을 바꾼 직후: 보이면 평소대로, 끝까지 안 보이면 사각지대에 있다고 봄
+            cone = robot.get("cone")                   # 더 멀리 보이는 것은 방금 지난 라바콘이 아님
+            found = self._avoiding or (cone and (cone["dist"] or 0) < AVOID_DIST + 2 * PASS_EXTRA)
+            self._look = 0.0 if found else self._look - dt
+            if self._look <= 0 and not found:
+                self._assume_blind()
         if self._blocked > 0:                          # 라바콘을 비킬 자리가 없음 → 정지 + 경고
             self.state, self.alarm, self._end_count = "HOLD", True, 0
             return DriveCommand(), self._status(True, False)
@@ -270,9 +283,22 @@ class LineTracker:
             return DriveCommand(0, vy, wz), self._status(True, False)    # 옆으로 가는 동안 헤딩 유지
         # DRIVE, PASS: 달리면서 미세 보정. |e| <= A_D, |psi| <= A_PSI 라 보정량도 작다.
         # 메카넘은 vy, wz 가 vx 와 독립이라 후진할 때도 부호가 같다.
-        return DriveCommand(self.direction * self.speed, vy, wz), self._status(True, False)
+        vx = 0.0 if self._look > 0 else self.direction * self.speed
+        return DriveCommand(vx, vy, wz), self._status(True, False)
 
     # ------------------------------------------------------------------
+    def _remember(self, cone, y, dt):
+        """YOLO 가 라바콘을 놓친 프레임에는, 마지막으로 본 위치에서 움직인 만큼 뺀 값을 대신 돌려준다."""
+        if cone:
+            self._ahead = [cone["dist"], y + cone["dy"], 0.0] if cone["dist"] is not None else None
+        elif self._ahead:
+            self._ahead[2] += dt
+            if self._avoiding or self._ahead[2] > KEEP_SEC:
+                self._ahead = None
+            else:
+                return {"dist": max(0.0, self._ahead[0]), "dy": self._ahead[1] - y}
+        return cone
+
     def _watch_cone(self, cone, y, W):
         """라바콘을 보고 피할지(_avoiding), 어디로 비킬지(_goal), 못 비키는지(_blocked) 정한다."""
         edge = ROBOT_HALF_L + CONE_HALF                 # 라바콘이 카메라 바로 앞에 있을 때의 앞뒤 거리
@@ -324,12 +350,17 @@ class LineTracker:
         self._end_count = self._end_count + 1 if (x_far is not None and x_far < X_END) else 0
         if self._end_count >= END_FRAMES:
             self.direction *= -1
-            self._end_count = 0
-            # 지나는 중이거나 방금 지나친 라바콘은 이제 진행 방향 카메라의 사각지대에 있을 수 있고, 계산한 위치는
-            # 엔코더가 없어 틀릴 수 있다. 사각지대의 가장 먼 끝에 있다고 보고 피함 (더 멀면 카메라에 보여서 고쳐짐)
-            blind = ROBOT_HALF_L + CONE_HALF + AVOID_DIST
-            if self._cone_x is not None and (self._avoiding or 0 < self.direction * self._cone_x < blind + PASS_EXTRA):
-                self._avoiding, self._cone_x = True, self.direction * blind
+            self._end_count, self._ahead = 0, None
+            # 지나는 중이거나 방금 지나친 라바콘은 이제 진행 방향 카메라의 사각지대에 있을 수 있고,
+            # 계산한 위치는 엔코더가 없어 틀릴 수 있다. 비킨 채면 그대로 다시 지나가고, 라인에 돌아왔으면 서서 찾아본다
+            if self._avoiding:
+                self._assume_blind()
+            elif self._cone_x is not None and 0 < self.direction * self._cone_x < BLIND_X + PASS_EXTRA:
+                self._look = LOOK_SEC
+
+    def _assume_blind(self):
+        """라바콘이 사각지대의 가장 먼 끝에 있다고 보고 피함 (더 멀면 카메라에 보여서 고쳐짐)"""
+        self._avoiding, self._cone_x = True, self.direction * BLIND_X
 
     @staticmethod
     def _read(robot):

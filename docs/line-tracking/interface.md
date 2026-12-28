@@ -153,7 +153,7 @@ class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; a
 | `V_LAT_MAX` / `WZ_MAX` | 0.15 m/s / 0.8 rad/s | 횡이동·회전 최대 |
 | `ACC_MAX` / `ALPHA_MAX` | 0.5 m/s² / 2.0 rad/s² | 명령 변화율 제한 (vx·vy / wz) |
 | `X_END` / `END_FRAMES` | 0.80 m / 5 | 라인이 이보다 짧게 5프레임 보이면 차선 끝까지 남은 거리를 세기 시작. 좌표 전처리가 차선으로 인정하는 최소 길이(약 0.65 m)보다 커야 함 |
-| `END_STOP` | 0.15 m | 카메라에서 차선 끝까지 이만큼 남으면 방향 반전. 실차는 0.25 m부터 시작 권장 |
+| `END_STOP` | 0.25 m | 카메라에서 차선 끝까지 이만큼 남으면 방향 반전. 엔코더가 없어 여유를 둔 값, 실차에서 확인 후 줄일 것 |
 | `X_LEARN` / `X_SKIP` | 1.5 / 0.10 m | 라인이 `X_LEARN`보다 짧게 보이면, 줄어드는 양으로 실제 속도를 배움. 방향을 바꾼 뒤 `X_SKIP`만큼은 제외 |
 | `LOST_SEC` | 0.15 s | 차선을 이 시간까지 놓친 것은 직전 명령을 유지하고, 넘으면 HOLD |
 | `V_SEARCH` | 0.05 m/s | 복귀 중 차선 찾기 횡속도 |

@@ -58,18 +58,18 @@ RIGHT_US_Y: -0.0829
 RIGHT_US_Z: 0.03        # 실측
 
 # ---------- 트랙 (원점 = 차량 진입쪽 끝, 추적 라인의 가운데) ----------
-# 900 x 600 mm 폼보드 4장(길이 2장 x 폭 2장). 판마다 긴 변 양쪽에 폭 10 mm 라인이 있다.
+# 900 x 600 mm 폼보드 6장(길이 3장 x 폭 2장). 판마다 긴 변 양쪽에 폭 10 mm 라인이 있다.
 # 판이 맞닿는 가운데 라인은 10 + 10 = 20 mm, 라인 사이 차로는 600 - 20 = 580 mm.
 SCALE: 5.95             # 실제 크기 / 모형 크기
 BOARD_LENGTH: 0.9
 BOARD_WIDTH: 0.6
 LINE_INSET: 0.0         # 판 가장자리에서 라인까지 띄운 거리
-TRACK_LENGTH: 1.8
+TRACK_LENGTH: 2.7       # 설계서는 1.8. BOARD_LENGTH의 배수여야 한다
 TRACK_WIDTH: 1.2
 LANE_WIDTH: 0.58
 LINE_WIDTH: 0.01
-WORK_ZONE_X: [0.45, 1.8] # 작업 구간 = 폼보드 1.5장 길이 (설계서는 1장)
-START_X: 1.125          # 로봇 시작 위치 (작업 구간 가운데)
+WORK_ZONE_X: [0.45, 2.7] # 작업 구간 = 폼보드 2.5장 길이 (설계서는 1장)
+START_X: 1.575          # 로봇 시작 위치 (작업 구간 가운데)
 WORK_LANE: 2            # 로봇이 작업하는 차로 (1 또는 2). 후방 차량 경고는 옆 차로에서 오는 차를 본다. 1이면 시뮬레이터의 로봇, 작업자, 차량도 좌우가 바뀐다
 
 # ---------- 판단 기준값 ----------
@@ -343,4 +343,4 @@ LAUNCH:                 # tools/launch.py
   PROGRAMS: [camera, detector, motor, sensors, line_follow, worker_tracker, vehicle_risk, alarm, behavior_manager]  # 만들어진 것만 켠다
   # 2D 화면일 때 창 위치 (화면 px)
   SIM_POS: [30, 40]
-  KEYBOARD_POS: [950, 40]
+  KEYBOARD_POS: [30, 830]

@@ -51,7 +51,7 @@ def test_drive_stop_and_leave(world):
     run(t, 1)
     assert v.x == pytest.approx(start + 0.3)
     v.held = False
-    run(t, 8)
+    run(t, 11)
     assert world.vehicles == [] and t.add()
 
 
@@ -175,7 +175,7 @@ def test_rear_camera_reports_front_of_car(world):
     assert objects[0]["ground"] == pytest.approx(world.to_robot(0.1, v.y))
     assert messages.validate("detections", world.detections("rear", 1.0)) == []
     assert world.detections("front", 1.0)["objects"] == []
-    v.x = 0.8                       # 옆에 가까이 오면 후방 화각을 벗어난다
+    v.x = world.x - 0.325           # 옆에 가까이 오면 후방 화각을 벗어난다
     assert world.detections("rear", 1.0)["objects"] == []
 
 

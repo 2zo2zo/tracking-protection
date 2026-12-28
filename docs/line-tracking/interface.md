@@ -166,4 +166,4 @@ class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; a
 | `PASS_EXTRA` | 0.20 m | 다 지나갔다고 보기 전에 더 가는 거리. 속도 오차에 대한 여유 |
 | `BLOCK_SEC` | 1.0 s | 비킬 자리가 없어 멈춘 뒤 라바콘이 이 시간 동안 안 보이면 다시 주행 |
 | `PWM_MIN` | 0 (미측정) | 바퀴가 돌기 시작하는 최소 PWM. 0이면 보정 안 함. `test_pwm.py`로 측정 |
-| `PWM_PER_MPS_X` / `PWM_PER_MPS_Y` / `PWM_PER_RADPS` | 400 / 400 / 120 (임시) | 전진 / 횡이동 / 회전 속도당 `PWM_MIN` 위로 더할 PWM. `test_speed.py`로 측정 |
+| `PWM_PER_MPS_X` / `PWM_PER_MPS_Y` / `PWM_PER_RADPS` | 400 / 400 / 16 (임시) | 전진 / 횡이동 / 회전 속도당 `PWM_MIN` 위로 더할 PWM. `test_speed.py`로 측정 |

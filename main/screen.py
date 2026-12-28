@@ -46,6 +46,7 @@ MODES = ("STOP", "MANUAL", "AUTO")           # 버튼 순서. AUTO = auto 폴더
 LABEL = {"STOP": "STOP", "MANUAL": "MODE 1", "AUTO": "MODE 2"}      # 화면에 보이는 이름 (보내는 값은 그대로 MANUAL, AUTO)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
+REAR_SENSOR = (2304, 1296)      # 후방 센서를 읽는 방식. 화각 전체를 씀 (안 정하면 가운데만 읽어 확대될 수 있고, 그러면 calib_rear.npz와 안 맞아 거리가 틀림)
 
 
 def open_front():
@@ -60,7 +61,8 @@ def open_rear():
     from picamera2 import Picamera2                  # 로봇에만 있음
     cam = Picamera2(REAR_NUM)
     # picamera2의 "RGB888"이 OpenCV가 쓰는 B, G, R 순서
-    cam.configure(cam.create_video_configuration(main={"size": SIZE["rear"], "format": "RGB888"}))
+    cam.configure(cam.create_video_configuration(main={"size": SIZE["rear"], "format": "RGB888"},
+                                                 raw={"size": REAR_SENSOR}))
     cam.start()
     return lambda: cv2.rotate(cam.capture_array(), cv2.ROTATE_180), cam.close      # 카메라가 거꾸로 달려 있어 180도 돌림
 

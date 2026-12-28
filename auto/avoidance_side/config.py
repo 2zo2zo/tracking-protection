@@ -178,6 +178,10 @@ CLEAR_DISTANCE = 0.25
 CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
+# 방호 중 종방향 X만 제어. 횡방향 오차가 허용치를 넘으면 정지.
+GUARD_Y_TOLERANCE = 0.005  # m, 실물 적용 전 검증 필요
+# 오프라인 소형 작업자 모형 시험에서만 사용할 초기 차선 깊이.
+SIM_GUARD_DEPTH = 0.095  # m; 실물 위치 자동 설정 아님
 
 # 7. Team MQ schema supplied in communication/topics.py (FIELDS).
 # x is robot-relative forward; worker y and robot_y are lane-centred.
@@ -186,7 +190,6 @@ MQ_FRONT_WORKER_TOPIC_NAME = None
 MQ_REAR_WORKER_TOPIC_NAME = None
 MQ_ROBOT_TOPIC_NAME = "LANE"
 MQ_ULTRASONIC_TOPIC_NAME = "ULTRASONICS"
-
 MQ_TARGET_TOPIC_NAME = "TARGET"  # legacy selected target; not the new tracking ID
 MQ_TRACKING_TOPIC_NAMES = (
     "WORKER_POSITION", "WORKER_VISIBLE",

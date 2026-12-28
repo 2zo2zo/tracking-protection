@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import config as cfg
 from prediction_side import CUTIN_DISTANCE, PredictionSide, select_most_dangerous
-from cutin_side import CutinSide
+from cutin_side import CutinSide, guard_warning_led
 
 DT = cfg.DT
 LENGTH = cfg.STRAIGHT_TEST_LENGTH
@@ -105,8 +105,8 @@ def pwm_to_velocity(cmd):
     No extrapolation to +/-255; unmeasured commands are rejected.
     """
     px, py, yaw = cmd
-    if yaw != 0 or (px != 0 and py != 0):
-        raise ValueError("Uncalibrated simultaneous motion or rotation")
+    if yaw != 0 or py != 0:
+        raise ValueError("Lateral/rotational motion is prohibited")
     if abs(px) > cfg.MOTOR_COMMAND_LIMIT or abs(py) > cfg.MOTOR_COMMAND_LIMIT:
         raise ValueError("PWM exceeds calibrated command limit")
     if px == py == 0:
@@ -166,7 +166,7 @@ def run(case="TC01", seed=42):
         allowance=PATH_ALLOWANCE
     )
 
-    r = np.array([.30, LKAS_LINE])
+    r = np.array([.30, ROAD_LINE - ROAD_SIDE*cfg.SIM_GUARD_DEPTH])
     released = False
     rows = []
     # Offline test fixture standing in for the teammate's observation/forecast.
@@ -192,13 +192,13 @@ def run(case="TC01", seed=42):
         last_id = wid
         if s.detected[k] and distance > 0:
             history.append((float(t), float(distance)))
-            history = history[-3:]
+            history = history[-11:]
         else:
             history.clear()
         horizon = max(1., eta if eta is not None else 0.)
         closing = None
         future = None
-        if len(history) == 3:
+        if len(history) >= 3:
             a = np.asarray(history)
             closing = -float(np.polyfit(a[:, 0]-a[0, 0], a[:, 1], 1)[0])
             future = distance - closing*horizon
@@ -230,13 +230,10 @@ def run(case="TC01", seed=42):
             area_clear=bool(s.area[k])
         )
 
-        # A short NORMAL motion is a placeholder, not an LKAS controller.
+        # No independent LKAS or return-to-start command in this trial.
         pwm = c.cmd
         if c.mode == "RELEASE":
             released = True
-        elif c.mode == "NORMAL" and not released:
-            if r[0] + pwm_to_velocity((7, 0, 0))[0] * DT <= NORMAL_END_X + 1e-9:
-                pwm = (7, 0, 0)
 
         velocity = pwm_to_velocity(pwm)
 
@@ -261,6 +258,7 @@ def run(case="TC01", seed=42):
             vx=velocity[0], vy=velocity[1],
             pwm_x=pwm[0], pwm_y=pwm[1], pwm_z=pwm[2],
             mode=NAMES.index(c.mode), alarm=int(c.alarm),
+            red_led_on=int(guard_warning_led(c.mode, t)),
             reason=c.reason, prediction_reason=q.reason,
             prediction_valid=int(q.distance is not None),
             request=int(q.cutin_request), clear=int(q.clear_confirmed),

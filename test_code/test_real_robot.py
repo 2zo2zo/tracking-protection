@@ -9,6 +9,7 @@ VNC에서 q는 미리보기 종료이며, DRIVE를 입력해야 실제 시험 �
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
 python test_real_robot.py --demo
+python test_code/test_real_robot.py --team-sim  # team simulation GUI, no hardware
 python3 test_code/test_real_robot.py --ultrasonic-test
 python3 test_code/test_real_robot.py --rear-camera --weights yolov8n.pt
 python test_real_robot.py --guard-drive --manual-world-x --guided-setup --weights <local.pt> --motor-ids <FL RL FR RR> --wheel-signs <FL RL FR RR>
@@ -61,7 +62,7 @@ from coordinate_transform import (CoordinateResultBridge, resolve_front_calibrat
                                   rear_display_to_calibration_pixel, MQGuardAdapter, TeamMQReader, team_payload_preview,
                                   tracking_payload_preview)
 from prediction_side import PredictionSide, PredictionResult, CUTIN_DISTANCE
-from cutin_side import CutinSide
+from cutin_side import CutinSide, guard_warning_led
 
 ZERO = (0, 0, 0)
 APPROACH_DISTANCE = cfg.APPROACH_DISTANCE
@@ -117,6 +118,8 @@ def check_lane_motion(robot, cut, cmd=ZERO, target=None, *, world_x=None):
         require_in_lane(None if world_x is None else world_x+tx, ty,
                         envelope, "target_outside_detected_lane")
     if tuple(cmd) != ZERO:
+        if cmd[1] or cmd[2]:
+            raise ValueError("non_longitudinal_guard_command")
         sx, sy = cmd_speed(cmd)
         a = math.radians(finite(robot["psi_deg"]))
         # Convert chassis-axis PWM nominal displacement to the lane frame.
@@ -324,7 +327,7 @@ class StationaryGuardTest:
                 r['mode']=='RELEASE' and r['pwm_x']==r['pwm_y']==r['pwm_z']==0
                 for r in rows[releases[0]:])),
             'No unexpected STOP': not self.fault,
-            'No rotation or mixed axis': bool(rows and all(r['pwm_z']==0 and not(r['pwm_x'] and r['pwm_y']) for r in rows)),
+            'Longitudinal only': bool(rows and all(r['pwm_z']==0 and r['pwm_y']==0 and abs(r['robot_y']-rows[0]['robot_y'])<1e-9 for r in rows)),
         }
 
 
@@ -346,7 +349,7 @@ def cmd_speed(cmd):
 
 def demo_frames(test):
     """Synthetic demonstration only: no actual motor/camera accesses."""
-    rx,ry = .45,0.
+    rx,ry = .45,test.line-test.side*cfg.SIM_GUARD_DEPTH
     previous = (.9, test.line-.49)
     for k in range(round(32./cfg.DT)+1):
         t = round(k*cfg.DT,9)
@@ -1472,9 +1475,340 @@ def vnc_guard_launch(args):
     return camera_run(drive_args, drive=True)
 
 
+# ---------- Team simulation/sim connection (virtual motor only) ----------
+class TeamSimulationGuard:
+    """Adapter for simulation/messages.py, not the physical MQ or GPIO API.
+
+    The simulator measures x from the track origin, y from the shared
+    centre boundary. Tracker x is front-camera-relative and its y is
+    chassis-relative. Only the adapter reconciles those two conventions.
+    """
+    def __init__(self, settings):
+        self.settings = settings
+        self.side = 1 if settings["WORK_LANE"] == 2 else -1
+        if settings["WORK_LANE"] not in (1, 2):
+            raise ValueError("WORK_LANE must be 1 or 2")
+        self.board = finite(settings["BOARD_WIDTH"])
+        self.length = finite(settings["TRACK_LENGTH"])
+        self.cam_x = finite(settings["FRONT_CAM_X"])
+        self.max_age = min(finite(settings["MSG_MAX_AGE"]), .3)
+        if self.max_age <= 0:
+            raise ValueError("invalid simulator message age")
+        # Virtual test values only: never written to avoidance_side/config.py.
+        self.pred = PredictionSide(0., self.side, cfg.CLEAR_DISTANCE,
+                                   cfg.CLEAR_HOLD, self.max_age)
+        self.cut = CutinSide(
+            line_y=0., road_side=self.side,
+            robot_length=finite(settings["ROBOT_LENGTH"]),
+            robot_width=finite(settings["ROBOT_WIDTH"]),
+            worker_radius=finite(settings["SIM"]["WORKER_RADIUS"]),
+            margin=.005, allowance=.002, dt=cfg.DT)
+        self.done = self.fault = False
+        self.selected = None
+
+    def _result(self, mode, reason, *, speed=(0., 0.), target=None, distance=None):
+        return dict(mode=mode, reason=reason, speed=speed, target=target,
+                    selected_id=self.selected, distance=distance)
+
+    def stop(self, reason, *, latch=False):
+        if latch or self.cut.active:
+            self.fault = self.cut.fault = True
+        return self._result("STOP", reason)
+
+    def _in_bounds(self, x, y, yaw):
+        # Outer tape edge: the shared board boundary at y=0; far edge
+        # at +/- BOARD_WIDTH. Include the rotated rectangular footprint.
+        c, s = abs(math.cos(yaw)), abs(math.sin(yaw))
+        pad = self.cut.margin + self.cut.allowance
+        hx = c*self.cut.length/2 + s*self.cut.width/2 + pad
+        hy = s*self.cut.length/2 + c*self.cut.width/2 + pad
+        depth = -self.side*y
+        return (hx-1e-9 <= x <= self.length-hx+1e-9 and
+                hy-1e-9 <= depth <= self.board-hy+1e-9)
+
+    def _fresh(self, packet, now):
+        if not isinstance(packet, dict):
+            return False
+        age = now-finite(packet["t"])
+        return -0.01 <= age <= self.max_age
+
+    def step(self, packets, now):
+        if self.done:
+            return self._result("RELEASE", "risk_cleared_stop_no_return")
+        if self.fault:
+            return self._result("STOP", "latched_stop")
+        try:
+            for channel in ("workers", "odom", "ultrasonic"):
+                if not self._fresh(packets.get(channel), now):
+                    return self.stop("missing_or_stale_" + channel)
+            wmsg, pose, sonar = (packets[k] for k in ("workers", "odom", "ultrasonic"))
+            t = finite(wmsg["t"])
+            if abs(t-finite(pose["t"])) > self.max_age:
+                return self.stop("unsynchronized_odom")
+            rx, ry, yaw = (finite(pose[k]) for k in ("x", "y", "yaw"))
+            yaw = math.atan2(math.sin(yaw), math.cos(yaw))
+            # Fixed-heading CutinSide is not a steering controller.
+            if abs(yaw) > math.radians(2):
+                return self.stop("robot_not_aligned")
+            if not self._in_bounds(rx, ry, yaw):
+                return self.stop("current_outside_work_lane")
+            right = sonar.get("right")
+            if right is not None and not 0 <= finite(right):
+                return self.stop("invalid_ultrasonic")
+            warning = self.cut.update_right_warning(
+                None if right is None else float(right)*100, now_ts=now)
+            if warning.proximity_detected or (right is not None and float(right) <= .05):
+                return self.stop("right_5cm")
+            front = sonar.get("front")
+            if front is not None and not 0 <= finite(front):
+                return self.stop("invalid_front_ultrasonic")
+
+            from prediction_side import select_most_dangerous, entry_time_20cm
+            c, s = math.cos(yaw), math.sin(yaw)
+            observations, unseen, obstacles = [], [], []
+            ids = set()
+            for w in wmsg["workers"]:
+                wid = w["id"]
+                if type(wid) is not int or wid in ids or type(w["visible"]) is not bool:
+                    return self.stop("invalid_worker_id_or_visibility")
+                ids.add(wid)
+                x, y = finite(w["x"])+self.cam_x, finite(w["y"])
+                lx, ly = c*x-s*y, ry+s*x+c*y
+                raw_d = finite(w["dist_to_line"])
+                geometric_d = -self.side*ly
+                if raw_d < 0 or abs(abs(geometric_d)-raw_d) > .08:
+                    return self.stop("worker_coordinate_mismatch")
+                # The tracker reports absolute line distance. Retain its
+                # crossing sign from world coordinates; don't hide crossings.
+                distance = min(raw_d, geometric_d)
+                line_time = w.get("time_to_line")
+                if line_time is not None:
+                    line_time = finite(line_time)
+                eta = entry_time_20cm(distance, line_time)
+                forecast = (
+                    (w.get("zone") == "approach" and w.get("move") == "to_line"
+                     and distance <= APPROACH_DISTANCE)
+                    or (eta is not None and eta <= 1.0 and distance <= APPROACH_DISTANCE)
+                )
+                row = dict(t=t, id=wid, x=lx, y=ly, distance=distance,
+                           will_enter_20cm=bool(forecast), valid=True, src="meas")
+                if w["visible"]:
+                    observations.append(row)
+                else:
+                    unseen.append(row)
+            # Conservatively keep unobserved people as path obstacles; don't
+            # start or switch a guard target based only on extrapolated data.
+            if any(w["id"] == self.selected or w["distance"] <= CUTIN_DISTANCE
+                   or w["will_enter_20cm"] for w in unseen):
+                return self.stop("dangerous_worker_not_visible")
+            if not observations:
+                return self.stop("worker_lost") if self.cut.active else self._result("NORMAL", "waiting_for_visible_worker")
+            best, all_ = select_most_dangerous(
+                observations, now_ts=max(t, now), max_age=self.max_age, snapshot_t=t)
+            if self.selected != best.id:
+                if self.cut.active:
+                    return self.stop("active_target_changed")
+                self.pred.reset()
+            if self.pred.last_t is not None:
+                if t <= self.pred.last_t:
+                    # Never execute another movement from a duplicate snapshot.
+                    return self._result("HOLD" if self.cut.active else "NORMAL", "waiting_for_new_workers")
+                if t-self.pred.last_t > self.max_age and not self.cut.active:
+                    self.pred.reset()
+            self.selected = best.id
+            q = self.pred.update((best.x, best.y), t, best.id, max(t, now),
+                                 distance=best.distance, will_enter_20cm=best.will_enter_20cm)
+            if best.distance <= CUTIN_DISTANCE and not self.cut.active:
+                return self.stop("already_in_20cm_stop", latch=True)
+            obstacles.extend((w.x, w.y) for w in all_ if w.id != best.id)
+            obstacles.extend((w["x"], w["y"]) for w in unseen)
+            # Simulated cones use the same front-camera-relative convention.
+            for cone in wmsg.get("cones", ()):
+                x, y = finite(cone["x"])+self.cam_x, finite(cone["y"])
+                obstacles.append((c*x-s*y, ry+s*x+c*y))
+            control = self.cut.update(q, (0., ry), robot_valid=True,
+                                      area_clear=True, other_workers=obstacles)
+            if control.mode == "STOP":
+                return self.stop(control.reason, latch=True)
+            if control.mode == "RELEASE":
+                self.done = True
+                return self._result("RELEASE", "risk_cleared_stop_no_return",
+                                    distance=best.distance)
+            speed = cmd_speed(control.cmd) if control.mode == "CUT_IN" else (0., 0.)
+            target = control.target
+            if target is not None and not self._in_bounds(rx+target[0], target[1], yaw):
+                return self.stop("target_outside_work_lane")
+            vx, vy = speed
+            # Include one timeout interval: if the publisher stops, the
+            # virtual motor may retain its last command until CMD_TIMEOUT.
+            horizon = max(cfg.DT, finite(self.settings["CMD_TIMEOUT"]))
+            if not self._in_bounds(rx+(c*vx-s*vy)*horizon,
+                                   ry+(s*vx+c*vy)*horizon, yaw):
+                # Virtual cmd is in m/s (not a hardware PWM). Reduce it
+                # near an edge instead of allowing a watchdog-sized step
+                # outside the board. This is simulation-only saturation.
+                lo, hi = 0., 1.
+                for _ in range(24):
+                    k = (lo+hi)/2
+                    if self._in_bounds(rx+(c*vx-s*vy)*horizon*k,
+                                       ry+(s*vx+c*vy)*horizon*k, yaw):
+                        lo = k
+                    else:
+                        hi = k
+                if lo <= 1e-6:
+                    return self.stop("next_step_outside_work_lane")
+                vx, vy = vx*lo, vy*lo
+                speed = (vx, vy)
+            if vx > 0 and front is not None and float(front) <= .05:
+                return self.stop("front_obstacle_5cm")
+            return self._result(control.mode, control.reason, speed=speed,
+                                target=target, distance=best.distance)
+        except (KeyError, ValueError, TypeError, OverflowError, AttributeError) as exc:
+            return self.stop("invalid_sim_input: " + str(exc))
+
+
+# Run the actual tracker core in a separate interpreter with simulation/
+# as cwd. Avoid the team's physical TeamSender and same-name config modules.
+_TEAM_SIM_TRACKER = r"""
+import time
+from config import load_config
+from bus import Publisher, Subscriber
+import messages
+from worker_tracker.core import WorkerTrackerCore
+cfg = load_config()
+core = WorkerTrackerCore(cfg)
+pub = Publisher(cfg, "worker_tracker")
+sub = Subscriber(cfg, ("odom", "line_state", "ultrasonic", "detections"))
+period = 1 / cfg["WORKER_TRACKER"]["HZ"]
+try:
+    due = time.monotonic()
+    while True:
+        due = max(due + period, time.monotonic())
+        while (left := due - time.monotonic()) > 0:
+            for channel, msg in sub.poll(left):
+                if not messages.validate(channel, msg):
+                    getattr(core, "on_" + channel)(msg, time.time())
+        out = core.update(time.time())
+        if out is not None:
+            pub.send("workers", out)
+except KeyboardInterrupt:
+    pass
+finally:
+    sub.close()
+    pub.close()
+"""
+
+
+def run_team_sim(args):
+    """Launch the team's simulator and connect our algorithms via its bus."""
+    import subprocess
+    import yaml
+    if not math.isfinite(args.team_sim_seconds) or args.team_sim_seconds < 0:
+        raise ValueError("--team-sim-seconds must be nonnegative")
+    sim_dir = REPO_ROOT / "simulation"
+    for file in ("config.yaml", "sim/__main__.py", "worker_tracker/core.py", "bus.py", "messages.py"):
+        if not (sim_dir / file).is_file():
+            raise FileNotFoundError(f"team simulator file missing: {sim_dir / file}")
+    settings = yaml.safe_load((sim_dir / "config.yaml").read_text(encoding="utf-8"))
+    # Refuse nonlocal destinations: this option is strictly simulation only.
+    if settings["HOST"] not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("team simulation requires a loopback HOST")
+    from simulation.bus import Publisher, Subscriber
+    from simulation import messages
+    guard = TeamSimulationGuard(settings)
+    channels = ("workers", "odom", "ultrasonic", "line_state")
+    pub = sub = None
+    children = []
+    deadline = None
+    last = None
+    try:
+        # Reserve the command port before spawning anything, preventing two
+        # active behavior managers from silently competing for the robot.
+        pub = Publisher(settings, "behavior_manager")
+        sub = Subscriber(settings, channels)
+        cmd = [sys.executable, "-u", "-m", "sim", "--real",
+               "worker_tracker,behavior_manager", "--no-keyboard",
+               "--view", args.team_sim_view]
+        if args.team_sim_headless:
+            cmd += ["--headless"]
+        if args.team_sim_seconds:
+            cmd += ["--seconds", str(args.team_sim_seconds)]
+            deadline = time.monotonic()+args.team_sim_seconds+15
+        children.append(subprocess.Popen(cmd, cwd=sim_dir))
+        children.append(subprocess.Popen([sys.executable, "-u", "-c", _TEAM_SIM_TRACKER], cwd=sim_dir))
+        print("[team-sim] Virtual robot only | workers -> prediction -> cutin -> cmd/state", flush=True)
+        print("[team-sim] Wait for tracking. Ctrl+C or close simulator to stop.", flush=True)
+        print(f"[team-sim] lane={settings['WORK_LANE']} board={guard.board:.2f} m "
+              f"length={guard.length:.2f} m worker radius={guard.cut.radius:.2f} m", flush=True)
+        packets = {}
+        due = time.monotonic()
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if (code := children[0].poll()) is not None:
+                return int(code != 0)
+            if children[1].poll() is not None:
+                raise RuntimeError("simulation worker_tracker exited")
+            due = max(due+cfg.DT, time.monotonic())
+            while (left := due-time.monotonic()) > 0:
+                for channel, msg in sub.poll(left):
+                    if not messages.validate(channel, msg):
+                        packets[channel] = msg
+                    else:
+                        packets.pop(channel, None)
+            result = guard.step(packets, time.time())
+            vx, vy = result["speed"]
+            if abs(vy) > 1e-9:
+                result = guard.stop("non_longitudinal_command", latch=True)
+                vx = vy = 0.0
+            # The simulation bus has no dedicated LED field. Log the virtual
+            # LED phase instead of inventing a new state message schema.
+            led = guard_warning_led(result["mode"], time.time())
+            mode = {"NORMAL": "idle", "CUT_IN": "intercept", "HOLD": "block",
+                    "STOP": "stop", "RELEASE": "stop"}[result["mode"]]
+            pub.send("cmd", messages.make_cmd(vx, vy, 0.0))
+            pub.send("state", messages.make_state(mode,
+                "backward" if vx < 0 else "forward", result["selected_id"]))
+            label = result["mode"], result["reason"], result["selected_id"], led
+            if label != last:
+                d = result["distance"]
+                line = packets.get("line_state", {}).get("valid", False)
+                print(f"[team-sim] {label[0]} id={label[2]} d={d} "
+                      f"vx={vx:.3f} vy={vy:.3f} LED={'ON' if led else 'OFF'} line_valid={line} | {label[1]}", flush=True)
+                last = label
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if pub is not None:
+            try:
+                pub.send("cmd", messages.make_cmd(0., 0., 0.))
+                pub.send("state", messages.make_state("stop", "forward"))
+            except Exception:
+                pass
+        # Only children owned by this test are terminated.
+        for child in reversed(children):
+            if child.poll() is None:
+                child.terminate()
+        for child in reversed(children):
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        if sub is not None:
+            sub.close()
+        if pub is not None:
+            pub.close()
+    return 0
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     group=p.add_mutually_exclusive_group()
+    group.add_argument('--team-sim',action='store_true',help='Launch team simulation/sim and our virtual-only guard controller')
+    p.add_argument('--team-sim-view',choices=('2d','3d'),default='3d')
+    p.add_argument('--team-sim-headless',action='store_true')
+    p.add_argument('--team-sim-seconds',type=float,default=0.,help='Virtual test duration; zero means until closed')
     group.add_argument('--preflight',action='store_true',help='Inspect configuration and dependencies without motion')
     group.add_argument('--vnc',action='store_true',help='Interactive preview and supervised guard setup (robot default)')
     group.add_argument('--axis-check',action='store_true',help='Single supervised empty-area calibrated axis pulse')
@@ -1518,6 +1852,12 @@ def main():
     group.add_argument('--input',help='Recorded JSONL frames; - for stdin. Replay, no motor output.')
     p.add_argument('--csv',default='results/stationary_guard.csv')
     args=p.parse_args()
+    if args.team_sim:
+        try:
+            return run_team_sim(args)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            print("TEAM SIM STOP:", exc, file=sys.stderr, flush=True)
+            return 2
     if args.demo_geometry and not args.mq_replay:
         p.error("--demo-geometry applies only to --mq-replay")
     explicit_mode = any((args.preflight, args.vnc, args.demo, args.motor_check,

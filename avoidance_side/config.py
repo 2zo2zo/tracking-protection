@@ -122,14 +122,13 @@ STOP_DISTANCE = None
 # 4. External coordinate interface (no calibration/vision here).
 # Active front calibration, re-measured at the pan90/tilt10 setting.
 # Values below denote servo settings from filename, not physical mount angles.
-FRONT_CALIBRATION = "calib_pan90_tilt10.npz"
+FRONT_CALIBRATION = "calib_front.npz"
 FRONT_PAN_SETTING = 90
 FRONT_TILT_SETTING = 10
 # Old files remain optional comparison references, never automatic fallbacks.
 FRONT_LEGACY_CALIBRATIONS = ("calib.npz", "calib_board.npz")
 FRONT_BOARD_CALIBRATION = "calib_board.npz"
-REAR_CALIBRATION = "calib_rear_share.npz"
-REAR_GROUND_EDGE_PX = 4  # reject feet clipped at image bottom
+REAR_CALIBRATION = "calib_rear.npz"
 COORDINATE_IMAGE_SIZE = (640, 480)  # front, kept for existing modules
 FRONT_COORDINATE_IMAGE_SIZE = COORDINATE_IMAGE_SIZE
 REAR_COORDINATE_IMAGE_SIZE = (1280, 720)
@@ -147,9 +146,8 @@ REAR_CAMERA_PITCH_DEG = -8.0  # downward, approximate
 REAR_CAMERA_YAW_DEG = 180.0
 REAR_CAMERA_ROLL_DEG = 0.0  # approximate after upright-image correction
 REAR_IMAGE_ROTATION_DEG = 180
-# Previous NPZ was raw; the new shared NPZ has no orientation metadata.
-# None until the new calibration capture orientation is confirmed.
-REAR_CALIBRATION_USES_ROTATED_IMAGE = None
+# User confirmed calibration uses the unrotated raw image.
+REAR_CALIBRATION_USES_ROTATED_IMAGE = False
 REAR_ORIGIN_OFFSET_LANE = None
 REAR_COORDINATE_FRAME_VERIFIED = False
 # Camera origin relative to chassis centre in lane axes, measured in metres.
@@ -181,47 +179,37 @@ CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
 
-# 7. Team MQ interface
-# communication/topics.py 최신 통신 규격 기준
-# 거리: m, 속도: m/s
-# X: 로봇 앞쪽 +, Y: 차선 중심 기준 왼쪽 +
-
+# 7. Team MQ schema supplied in communication/topics.py (FIELDS).
+# x is robot-relative forward; worker y and robot_y are lane-centred.
 MQ_WORKER_TOPIC_NAME = "WORKERS"
 MQ_FRONT_WORKER_TOPIC_NAME = None
 MQ_REAR_WORKER_TOPIC_NAME = None
-
 MQ_ROBOT_TOPIC_NAME = "LANE"
 MQ_ULTRASONIC_TOPIC_NAME = "ULTRASONICS"
-MQ_TARGET_TOPIC_NAME = "TARGET"
-
-# 방호 제어 출력 토픽은 현재 미확정
-MQ_GUARD_OUTPUT_TOPIC_NAME = None
-
-MQ_MONITOR_TOPIC_NAMES = (
-    "WORKERS",
-    "LANE",
-    "CAR",
-    "CONES",
-    "ULTRASONICS",
-    "TARGET",
-    "MODE",
+MQ_TARGET_TOPIC_NAME = "TARGET"  # legacy selected target; not the new tracking ID
+MQ_TRACKING_TOPIC_NAMES = (
+    "WORKER_POSITION", "WORKER_VISIBLE",
+    "WORKER_LINE_DISTANCE", "WORKER_LINE_TIME",
 )
-
-# 통신 데이터 유효시간 [s]
-MQ_TRANSPORT_TIMEOUT = 0.3
-
-# 우측 초음파 센서 거리 단위 [m]
-MQ_SIDE_D_UNIT = "m"
-
-# 센서 및 작업자 데이터 유효시간
+MQ_TRACKING_FORECAST_HORIZON = 1.0  # s, constant approach approximation
+MQ_TRACKING_LINE_TOLERANCE = 0.01  # m, provisional diagnostic consistency check
+# Confirm the tracker line is the tape OUTER edge and t uses monotonic time
+# before permitting physical control. Neither is verified by a schema alone.
+MQ_TRACKING_FRAME_VERIFIED = False
+# TARGET is upstream tracking data, not a drive/cutin output.
+MQ_GUARD_OUTPUT_TOPIC_NAME = None
+MQ_MONITOR_TOPIC_NAMES = (
+    "WORKERS", "REAR_WORKERS", "LANE", "CAR", "CONES", "ULTRASONICS", "TARGET", "MODE",
+    *MQ_TRACKING_TOPIC_NAMES,
+)
+MQ_TRANSPORT_TIMEOUT = 0.3  # publication age; not acquisition time
+MQ_SIDE_D_UNIT = "m"  # confirmed right-side sensor distance (0..4 m)
+# robot_d = left tape Y - robot_y; do not substitute for worker distance.
+# The schema does not carry pose heading or acquisition time for WORKERS/LANE.
 MQ_MAX_AGE = MAX_AGE
 MQ_ULTRASONIC_MAX_AGE = MAX_AGE
-
-# 후방 카메라 좌표계 검증 여부
-MQ_REAR_COMMON_FRAME_VERIFIED = False
-
-# 방호 제어 메시지 송신 허용 여부
-MQ_PUBLISH_ENABLED = False
+MQ_REAR_COMMON_FRAME_VERIFIED = False  # upstream rear/fused coordinates registered
+MQ_PUBLISH_ENABLED = False  # team output schema and receiver must be verified
 
 # 8. 기존 시뮬레이션 기준값 (실물에 자동 적용하지 않음)
 SIMULATION_BASELINE = {

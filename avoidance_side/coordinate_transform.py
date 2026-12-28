@@ -14,6 +14,12 @@ from prediction_side import PredictionSide, SelectedWorker, select_most_dangerou
 from cutin_side import CutinSide
 
 
+def _repository_root(module_dir):
+    """Support both repo/avoidance_side and repo/auto/avoidance_side."""
+    here = Path(module_dir).resolve()
+    return here.parent.parent if here.parent.name == "auto" else here.parent
+
+
 def resolve_front_calibration(path=None):
     """Find the active calibration beside the team's coordinate.py.
 
@@ -27,12 +33,7 @@ def resolve_front_calibration(path=None):
     elif path is not None and name.is_file():
         candidates = (name,)
     else:
-        candidates = (
-            here.parent / "manual" / "mode1_team" / name,
-            here.parent / "manual" / "model_team" / name,
-            here.parent / "coordinate" / name,
-            here / name
-        )
+        candidates = (_repository_root(here) / "coordinate" / name, here / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -64,8 +65,6 @@ class RearCalibration:
     H_worker: object
     image_size: tuple
     path: Path
-    ground: object
-    worker_ground: object
 
 
 def resolve_rear_calibration(path=None):
@@ -77,35 +76,11 @@ def resolve_rear_calibration(path=None):
     elif path is not None and name.is_file():
         candidates = (name,)
     else:
-        candidates = (here.parent / "coordinate" / name,
-                      here.parent / "avoidance_rear" / name,
-                      here / name)
+        candidates = (_repository_root(here) / "coordinate" / name, here / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
     raise FileNotFoundError(f"rear calibration missing: {name}; expected {candidates[0]}")
-
-
-def load_ground_h_provider():
-    """Load the shared helper from the repository, not an unrelated module."""
-    here = Path(__file__).resolve().parent
-    candidates = (here.parent / "coordinate" / "ground_h.py",
-                  here.parent / "avoidance_rear" / "ground_h.py",
-                  here / "ground_h.py")
-    filename = next((p for p in candidates if p.is_file()), None)
-    if filename is None:
-        raise FileNotFoundError(f"ground_h.py missing; expected {candidates[0]}")
-    key = "_avoidance_ground_h_provider"
-    existing = sys.modules.get(key)
-    if existing is not None and Path(existing.__file__).resolve() == filename.resolve():
-        return existing.GroundH
-    spec = importlib.util.spec_from_file_location(key, filename)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {filename}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    sys.modules[key] = module
-    return module.GroundH
 
 
 def load_rear_calibration(path=None):
@@ -125,16 +100,7 @@ def load_rear_calibration(path=None):
         size = (int(w), int(h))
     if size != tuple(cfg.REAR_COORDINATE_IMAGE_SIZE):
         raise ValueError(f"rear calibration resolution {size} differs from configured {cfg.REAR_COORDINATE_IMAGE_SIZE}")
-    GroundH = load_ground_h_provider()
-    ground = GroundH(filename, key="H")
-    worker_ground = GroundH(filename, key="H_worker")
-    for projector, matrix in zip((ground, worker_ground), matrices):
-        if ((projector.w, projector.h) != size or
-                not np.array_equal(projector.H, matrix) or
-                projector.sign not in (-1, 1)):
-            raise ValueError("invalid or changed rear projection calibration")
-    return RearCalibration(matrices[0], matrices[1], size, filename,
-                           ground, worker_ground)
+    return RearCalibration(matrices[0], matrices[1], size, filename)
 
 
 def project_rear_pixel(calibration, u, v, *, frame_size, worker=False):
@@ -151,63 +117,29 @@ def project_rear_pixel(calibration, u, v, *, frame_size, worker=False):
     w, h = calibration.image_size
     if not all(map(math.isfinite, (u, v))) or not (0 <= u < w and 0 <= v < h):
         raise ValueError("rear pixel outside image")
-    projector = calibration.worker_ground if worker else calibration.ground
-    # GroundH rejects the opposite side of the projective horizon.
-    result = projector.point(u, v)
-    if result is None or not all(map(math.isfinite, result)):
-        raise ValueError("rear pixel outside valid ground projection")
-    return result
+    H = calibration.H_worker if worker else calibration.H
+    point = H @ np.asarray([u, v, 1.0])
+    if not np.isfinite(point).all() or abs(point[2]) < 1e-9:
+        raise ValueError("rear pixel near projective horizon")
+    a, b = point[:2] / point[2]
+    if not all(map(math.isfinite, (a, b))):
+        raise ValueError("invalid projected rear point")
+    return float(a), float(b)
 
 
-def rear_display_to_calibration_pixel(u, v, *, frame_size, uses_rotated_image=None):
-    """Upright detection pixel -> the confirmed NPZ image orientation."""
-    if uses_rotated_image is None:
-        uses_rotated_image = cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE
+def rear_display_to_calibration_pixel(u, v, *, frame_size):
+    """Upright (180-degree rotated) detection pixel -> unrotated NPZ pixel."""
     w, h = frame_size
     u, v = float(u), float(v)
     if not all(map(math.isfinite, (u, v))) or not (0 <= u < w and 0 <= v < h):
         raise ValueError("rear display pixel outside image")
     if tuple(frame_size) != tuple(cfg.REAR_COORDINATE_IMAGE_SIZE):
         raise ValueError("rear display resolution mismatch")
-    if type(uses_rotated_image) is not bool:
+    if cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE is None:
         raise ValueError("rear calibration image orientation unverified")
-    if uses_rotated_image is False:
+    if cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE is False:
         return w - 1 - u, h - 1 - v
     return u, v
-
-
-def project_rear_worker_box(calibration, box, *, frame_size, uses_rotated_image=None):
-    """Project an upright bbox foot point; None if clipped/unprojectable.
-
-    Output is calibration-local only. Apply neither a second homography
-    nor an unverified camera-to-robot transform to this result.
-    """
-    if tuple(frame_size) != calibration.image_size:
-        raise ValueError("rear image resolution mismatch")
-    orientation = (cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE
-                   if uses_rotated_image is None else uses_rotated_image)
-    if type(orientation) is not bool:
-        raise ValueError("rear calibration image orientation unverified")
-    x1, y1, x2, y2 = map(float, box)
-    w, h = frame_size
-    if (not all(map(math.isfinite, (x1, y1, x2, y2))) or
-            not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h)):
-        raise ValueError("invalid rear worker bounding box")
-    edge = cfg.REAR_GROUND_EDGE_PX
-    if y2 >= h - edge:
-        return None
-    if orientation:
-        result = calibration.worker_ground.box(x1, y1, x2, y2, edge=edge)
-    else:
-        # The foot is the bottom of the upright detection box, not of the
-        # raw upside-down box. Map that single pixel before projection.
-        u, v = rear_display_to_calibration_pixel(
-            (x1 + x2) / 2, y2, frame_size=frame_size,
-            uses_rotated_image=False)
-        result = calibration.worker_ground.point(u, v)
-    if result is None or not all(map(math.isfinite, result)):
-        return None
-    return result
 
 
 def rear_local_to_robot(a, b):
@@ -225,7 +157,7 @@ def rear_local_to_robot(a, b):
 def load_coordinate_provider():
     """Use the team's coordinate/coordinate.py, or existing standalone copy."""
     here = Path(__file__).resolve().parent
-    paths = (here.parent / "coordinate" / "coordinate.py", here / "coordinate.py")
+    paths = (_repository_root(here) / "coordinate" / "coordinate.py", here / "coordinate.py")
     filename = next((p for p in paths if p.is_file()), None)
     if filename is None:
         raise FileNotFoundError("coordinate.py missing (team coordinate folder or standalone copy)")
@@ -614,7 +546,118 @@ class TeamMQReader:
         return self.read(topic)["data"]
 
 
-def team_payload_preview(states, *, line_y=None, road_side=None):
+def merge_tracking_workers(messages, *, now_ts, line_y, road_side,
+                           max_age=cfg.MQ_MAX_AGE,
+                           horizon=cfg.MQ_TRACKING_FORECAST_HORIZON,
+                           distance_tolerance=cfg.MQ_TRACKING_LINE_TOLERANCE):
+    """Join four strict tracking payloads by identical t and identical ID set.
+
+    X and Y are already in the common frame. Never reuse perception IDs or
+    apply camera offsets/rotation again. Invisible workers remain in the batch
+    but cannot authorize a measured position or release.
+    """
+    from prediction_side import entry_time_20cm
+
+    def number(value):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)):
+            raise ValueError("invalid_tracking_number")
+        return float(value)
+
+    now, line, max_age, horizon, distance_tolerance = map(
+        number, (now_ts, line_y, max_age, horizon, distance_tolerance))
+    if (road_side not in (-1, 1) or max_age <= 0 or horizon <= 0
+            or distance_tolerance < 0):
+        raise ValueError("invalid_tracking_configuration")
+    batches = {}
+    snapshot_t = None
+    for name in cfg.MQ_TRACKING_TOPIC_NAMES:
+        message = messages.get(name)
+        if not isinstance(message, dict):
+            raise ValueError("missing_tracking_topic:" + name)
+        t = number(message.get("t"))
+        if not 0 <= now - t <= max_age + 1e-9:
+            raise ValueError("stale_tracking_topic:" + name)
+        if snapshot_t is None:
+            snapshot_t = t
+        elif t != snapshot_t:
+            raise ValueError("unsynchronized_tracking_topics")
+        rows = message.get("workers")
+        if not isinstance(rows, list):
+            raise ValueError("invalid_tracking_worker_list:" + name)
+        index = {}
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("id")) is not int:
+                raise ValueError("invalid_tracking_id:" + name)
+            if row["id"] in index:
+                raise ValueError("duplicate_tracking_id:" + name)
+            index[row["id"]] = row
+        if batches and set(index) != set(next(iter(batches.values()))):
+            raise ValueError("tracking_id_sets_differ")
+        batches[name] = index
+
+    position, visible, distance, line_time = (batches[n] for n in cfg.MQ_TRACKING_TOPIC_NAMES)
+    observations = []
+    for wid, row in position.items():
+        x, y = number(row.get("x")), number(row.get("y"))
+        seen = visible[wid].get("visible")
+        if type(seen) is not bool:
+            raise ValueError("unknown_worker_visibility")
+        d = number(distance[wid].get("dist_to_line"))
+        if d < 0:
+            raise ValueError("negative_reported_line_distance")
+        if "time_to_line" not in line_time[wid]:
+            raise ValueError("missing_worker_line_time")
+        ttl = line_time[wid]["time_to_line"]
+        if ttl is not None:
+            ttl = number(ttl)
+            if ttl < 0:
+                raise ValueError("negative_worker_line_time")
+        # Coordinates are only a consistency/sign check, not a substitute
+        # for the tracker distance. Tracker distance may be zero after crossing.
+        signed_geometry = road_side * (line - y)
+        if (abs(abs(signed_geometry) - d) > distance_tolerance
+                and not (signed_geometry <= 0 and d == 0)):
+            raise ValueError("tracking_line_reference_mismatch")
+        if ttl == 0 and signed_geometry > distance_tolerance:
+            raise ValueError("inconsistent_crossing_status")
+        signed_distance = -d if signed_geometry <= 0 else d
+        if ttl == 0:
+            signed_distance = min(0.0, signed_distance)
+        entry = entry_time_20cm(signed_distance, ttl)
+        observations.append(dict(t=snapshot_t, id=wid, x=x, y=y,
+            distance=signed_distance, dist_to_line=d, visible=seen,
+            time_to_line=ttl, time_to_20cm=entry,
+            valid=seen, src="meas" if seen else "pred",
+            will_enter_20cm=entry is not None and entry <= horizon + 1e-9,
+            prediction_horizon=horizon))
+    return observations
+
+
+def tracking_payload_preview(states, *, now_ts, line_y, road_side):
+    """Read-only diagnostics; no motor, publication, auto release or ID fusion."""
+    try:
+        messages = {}
+        for name in cfg.MQ_TRACKING_TOPIC_NAMES:
+            state = states.get(name, {})
+            if state.get("fresh") is not True or state.get("schema_valid") is not True:
+                raise ValueError("waiting_for:" + name)
+            messages[name] = state["data"]
+        rows = merge_tracking_workers(messages, now_ts=now_ts, line_y=line_y,
+                                      road_side=road_side)
+    except (TypeError, ValueError, KeyError, OverflowError) as exc:
+        return dict(valid=False, reason=str(exc), workers=[], selected=None,
+                    motion_authorized=False)
+    try:
+        selected, _ = select_most_dangerous(rows, now_ts=now_ts, max_age=cfg.MQ_MAX_AGE)
+        return dict(valid=True, reason="tracking_ready", workers=rows,
+                    selected=selected.to_dict(), motion_authorized=False)
+    except (TypeError, ValueError, OverflowError) as exc:
+        return dict(valid=False, reason=str(exc), workers=rows, selected=None,
+                    motion_authorized=False)
+
+
+def team_payload_preview(states, *, line_y=None, road_side=None, now_ts=None):
     """Passive preview of the strict WORKERS/LANE/ULTRASONICS/TARGET schema.
 
     No synthesized acquisition timestamp, velocity, heading or corridor-clear.
@@ -671,6 +714,8 @@ def team_payload_preview(states, *, line_y=None, road_side=None):
     near = None if right_cm is None or right_cm >= 400 else right_cm <= cfg.ULTRASONIC_ALERT_DISTANCE_CM
 
     return dict(worker_batch_valid=batch_valid, workers=rows,
+                tracking=(tracking_payload_preview(states, now_ts=now_ts,
+                           line_y=line_y, road_side=road_side) if now_ts is not None else None),
                 nearest_by_signed_distance_id=nearest,
                 ranking="current_signed_distance_only",
                 robot_y=lane.get("robot_y"), robot_d=lane.get("robot_d"),
@@ -693,7 +738,7 @@ class MQGuardAdapter:
 
     def __init__(self, bridge, *, mq, cache, recv_fn, worker_topic=None,
                  worker_topics=None, robot_topic=None, ultrasonic_topic=None,
-                 output_topic=None, send_fn=None, publish=False):
+                 output_topic=None, send_fn=None, publish=False, tracking_topics=None):
         if not callable(recv_fn):
             raise TypeError("recv_fn must be callable")
         if (worker_topic is None) == (worker_topics is None):
@@ -710,12 +755,18 @@ class MQGuardAdapter:
         self.robot_topic,self.ultrasonic_topic=robot_topic,ultrasonic_topic
         self.output_topic,self.send,self.publish=output_topic,send_fn,publish
         self.last_ts=None
+        self.tracking_topics=tracking_topics
+        if tracking_topics is not None and set(tracking_topics) != set(cfg.MQ_TRACKING_TOPIC_NAMES):
+            raise ValueError("four_tracking_topics_required")
 
     @classmethod
     def from_team(cls, bridge, *, mq, cache, send_fn=None, publish=False):
         """Use real team's modules, but never guess MQ constructor or topics."""
         from communication.interface import recv
         from communication import topics
+        present = [hasattr(topics,name) for name in cfg.MQ_TRACKING_TOPIC_NAMES]
+        if any(present) and not all(present):
+            raise ValueError("incomplete_tracking_topic_schema")
         ft=_topic_from_module(topics,cfg.MQ_FRONT_WORKER_TOPIC_NAME)
         rt=_topic_from_module(topics,cfg.MQ_REAR_WORKER_TOPIC_NAME)
         separate=None if ft is None and rt is None else {"front":ft,"rear":rt}
@@ -731,7 +782,9 @@ class MQGuardAdapter:
             worker_topics=separate,robot_topic=_topic_from_module(topics,cfg.MQ_ROBOT_TOPIC_NAME),
             ultrasonic_topic=_topic_from_module(topics,cfg.MQ_ULTRASONIC_TOPIC_NAME),
             output_topic=_topic_from_module(topics,cfg.MQ_GUARD_OUTPUT_TOPIC_NAME),
-            send_fn=send_fn,publish=publish)
+            send_fn=send_fn,publish=publish,
+            tracking_topics={name:getattr(topics,name) for name in cfg.MQ_TRACKING_TOPIC_NAMES}
+            if all(hasattr(topics,name) for name in cfg.MQ_TRACKING_TOPIC_NAMES) else None)
 
     def step(self, *, now_ts, robot=None, area_clear=None, ultrasonic=None):
         """Return one validated command proposal using a shared acquisition clock.
@@ -755,7 +808,16 @@ class MQGuardAdapter:
             if ultrasonic is None and self.ultrasonic_topic is not None:
                 ultrasonic=self.recv(self.mq,self.cache,self.ultrasonic_topic)
             warning=control.update_right_warning_from_message(ultrasonic,now_ts=now)
-            if self.worker_topics is None:
+            if self.tracking_topics is not None:
+                tracking_messages={name:self.recv(self.mq,self.cache,topic)
+                                   for name,topic in self.tracking_topics.items()}
+                if cfg.MQ_TRACKING_FRAME_VERIFIED is not True:
+                    raise ValueError("tracking_frame_or_clock_unverified")
+                observations=merge_tracking_workers(tracking_messages, now_ts=now,
+                    line_y=self.bridge.prediction.line_y, road_side=self.bridge.prediction.side,
+                    max_age=min(cfg.MQ_MAX_AGE,self.bridge.prediction.max_age))
+                messages=[]
+            elif self.worker_topics is None:
                 message=self.recv(self.mq,self.cache,self.worker_topic)
                 messages=[(message,None)]
                 if isinstance(message,dict):
@@ -778,10 +840,11 @@ class MQGuardAdapter:
                 raise ValueError("right_ultrasonic_unknown_or_stale")
             if warning.proximity_detected:
                 raise ValueError("right_ultrasonic_near")
-            observations=adapt_mq_workers(messages,robot,now_ts=now,
-                line_y=self.bridge.prediction.line_y,road_side=self.bridge.prediction.side,
-                max_age=min(cfg.MQ_MAX_AGE,self.bridge.prediction.max_age),
-                distance_tolerance=control.allowance)
+            if self.tracking_topics is None:
+                observations=adapt_mq_workers(messages,robot,now_ts=now,
+                    line_y=self.bridge.prediction.line_y,road_side=self.bridge.prediction.side,
+                    max_age=min(cfg.MQ_MAX_AGE,self.bridge.prediction.max_age),
+                    distance_tolerance=control.allowance)
             decision=self.bridge.update(observations,robot,now_ts=now,area_clear=area_clear)
             c=decision.control
             reason=decision.reason if not decision.valid else c.reason

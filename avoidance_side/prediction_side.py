@@ -9,6 +9,27 @@ from numbers import Integral
 CUTIN_DISTANCE = 0.20
 
 
+def entry_time_20cm(distance, time_to_line):
+    """Convert upstream line arrival time to 20cm entry time [s].
+
+    Constant closing rate assumption; None means not approaching. This is
+    a decision threshold conversion, not a new worker tracking model.
+    """
+    if (isinstance(distance, bool) or not isinstance(distance, (int, float))
+            or not math.isfinite(distance)):
+        raise ValueError("invalid_worker_distance")
+    if time_to_line is not None and (
+            isinstance(time_to_line, bool)
+            or not isinstance(time_to_line, (int, float))
+            or not math.isfinite(time_to_line) or time_to_line < 0):
+        raise ValueError("invalid_line_time")
+    if distance <= CUTIN_DISTANCE + 1e-9 or time_to_line == 0:
+        return 0.0
+    if time_to_line is None:
+        return None
+    return time_to_line * ((distance - CUTIN_DISTANCE) / distance)
+
+
 def _field(obj, key):
     return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 

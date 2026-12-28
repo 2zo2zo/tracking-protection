@@ -9,7 +9,7 @@ from target_position import calculate_target
 from cutin_side import CutinSide
 from coordinate_transform import (CoordinateResultBridge, adapt_coordinate_result,
                                   resolve_front_calibration, load_front_calibration,
-                                  load_rear_calibration, project_rear_pixel, project_rear_worker_box,
+                                  load_rear_calibration, project_rear_pixel,
                                   rear_display_to_calibration_pixel, rear_local_to_robot, MQGuardAdapter)
 
 
@@ -460,7 +460,7 @@ class TestFrontCalibration(unittest.TestCase):
     def test_active_front_calibration(self):
         import numpy as np
         path = resolve_front_calibration()
-        self.assertEqual(path.name, "calib_pan90_tilt10.npz")
+        self.assertEqual(path.name, "calib_front.npz")
         H, size = load_front_calibration()
         self.assertEqual(size, (640, 480))
         self.assertEqual(H.shape, (3, 3))
@@ -495,7 +495,7 @@ class TestRearCalibration(unittest.TestCase):
     def test_supplied_rear_both_matrices(self):
         import numpy as np
         r = load_rear_calibration()
-        self.assertEqual(r.path.name, "calib_rear_share.npz")
+        self.assertEqual(r.path.name, "calib_rear.npz")
         self.assertEqual(r.image_size, (1280, 720))
         with np.load(r.path, allow_pickle=False) as data:
             np.testing.assert_array_equal(r.H, data["H"])
@@ -510,39 +510,6 @@ class TestRearCalibration(unittest.TestCase):
         for worker, H in ((False,c.H),(True,c.H_worker)):
             q = H @ pixel
             np.testing.assert_allclose(project_rear_pixel(c,640,600,frame_size=(1280,720),worker=worker),q[:2]/q[2])
-
-    def test_shared_horizon_rejects_opposite_side(self):
-        c = load_rear_calibration()
-        for worker in (False, True):
-            with self.assertRaises(ValueError):
-                project_rear_pixel(c,640,100,frame_size=(1280,720),worker=worker)
-
-    def test_shared_worker_box_upright(self):
-        c = load_rear_calibration()
-        result = project_rear_worker_box(c,(600,300,680,600),
-                         frame_size=(1280,720),uses_rotated_image=True)
-        self.assertEqual(result,project_rear_pixel(c,640,600,
-                         frame_size=(1280,720),worker=True))
-
-    def test_shared_worker_box_raw(self):
-        c = load_rear_calibration()
-        result = project_rear_worker_box(c,(600,30,680,100),
-                         frame_size=(1280,720),uses_rotated_image=False)
-        self.assertEqual(result,project_rear_pixel(c,639,619,
-                         frame_size=(1280,720),worker=True))
-
-    def test_shared_worker_box_clipped(self):
-        c = load_rear_calibration()
-        for orientation in (True, False):
-            self.assertIsNone(project_rear_worker_box(c,(600,300,680,716),
-                              frame_size=(1280,720),uses_rotated_image=orientation))
-
-    def test_shared_worker_box_unknown_orientation(self):
-        from unittest.mock import patch
-        c = load_rear_calibration()
-        with patch.object(cfg, "REAR_CALIBRATION_USES_ROTATED_IMAGE", None):
-            with self.assertRaises(ValueError):
-                project_rear_worker_box(c,(600,300,680,600),frame_size=(1280,720))
 
     def test_rear_rejects_wrong_resolution(self):
         c = load_rear_calibration()
@@ -680,8 +647,8 @@ class TestMQIntegration(unittest.TestCase):
 
 class TestRearMountAndWarning(unittest.TestCase):
     def test_raw_calibration_pixel_rotation(self):
-        self.assertEqual(rear_display_to_calibration_pixel(0,0,frame_size=(1280,720),uses_rotated_image=False),(1279.,719.))
-        self.assertEqual(rear_display_to_calibration_pixel(640,600,frame_size=(1280,720),uses_rotated_image=False),(639.,119.))
+        self.assertEqual(rear_display_to_calibration_pixel(0,0,frame_size=(1280,720)),(1279.,719.))
+        self.assertEqual(rear_display_to_calibration_pixel(640,600,frame_size=(1280,720)),(639.,119.))
 
     def test_unknown_offset_rejects_local_frame(self):
         from unittest.mock import patch
@@ -840,6 +807,131 @@ class TestStrictFieldsPreview(unittest.TestCase):
         self.assertTrue(r["fresh"])
         self.assertFalse(r["schema_valid"])
         self.assertIsNone(r["data"])
+
+
+class TestSplitTrackingTopics(unittest.TestCase):
+    def messages(self, t=10., workers=None):
+        # Entries: id, x, signed distance, visible, time_until_line
+        if workers is None:
+            workers=[(7,.6,.40,True,3.), (19,-.5,.35,True,1.)]
+        names=cfg.MQ_TRACKING_TOPIC_NAMES
+        payloads=[[], [], [], []]
+        for wid,x,d,visible,ttl in workers:
+            rows=(dict(id=wid,x=x,y=LINE_Y-d),dict(id=wid,visible=visible),
+                  dict(id=wid,dist_to_line=abs(d)),dict(id=wid,time_to_line=ttl))
+            for out,row in zip(payloads,rows):
+                out.append(row)
+        # Deliberately reverse one topic to verify join by ID, not list index.
+        payloads[1].reverse()
+        return {name:dict(t=t,workers=rows) for name,rows in zip(names,payloads)}
+
+    def merge(self,messages):
+        from coordinate_transform import merge_tracking_workers
+        return merge_tracking_workers(messages, now_ts=10.,line_y=LINE_Y,road_side=1)
+
+    def test_entry_time(self):
+        from prediction_side import entry_time_20cm
+        self.assertAlmostEqual(entry_time_20cm(.40,2.),1.)
+        self.assertIsNone(entry_time_20cm(.40,None))
+        self.assertEqual(entry_time_20cm(.20,None),0.)
+        self.assertEqual(entry_time_20cm(-.1,0.),0.)
+
+    def test_same_id_join_and_forecast_select(self):
+        rows=self.merge(self.messages())
+        selection,_=select_most_dangerous(rows,now_ts=10.)
+        self.assertEqual(selection.id,19)
+        self.assertEqual(selection.x,-.5)
+        self.assertEqual(selection.risk_level,"WARNING")
+        self.assertAlmostEqual(rows[1]["time_to_20cm"],.15/.35)
+        self.assertFalse(rows[0]["will_enter_20cm"])
+
+    def test_crossing_and_no_approach(self):
+        rows=self.merge(self.messages(workers=[(1,.5,-.05,True,0.),
+                                               (2,.4,.25,True,None)]))
+        self.assertLess(rows[0]["distance"],0.)
+        self.assertFalse(rows[1]["will_enter_20cm"])
+        self.assertEqual(select_most_dangerous(rows,now_ts=10.)[0].risk_level,"LINE_CROSSED")
+
+    def test_invisible_worker_is_preserved_but_not_authorized(self):
+        rows=self.merge(self.messages(workers=[(1,.5,.35,False,1.)]))
+        self.assertEqual(rows[0]["src"],"pred")
+        with self.assertRaisesRegex(ValueError,"no_fresh_worker_measurement"):
+            select_most_dangerous(rows,now_ts=10.)
+
+    def test_inconsistent_t(self):
+        data=self.messages()
+        data["WORKER_VISIBLE"]["t"]=9.9
+        with self.assertRaisesRegex(ValueError,"unsynchronized"):
+            self.merge(data)
+
+    def test_stale_and_future(self):
+        for t in (9.,10.1):
+            with self.subTest(t=t), self.assertRaisesRegex(ValueError,"stale"):
+                self.merge(self.messages(t=t))
+
+    def test_missing_or_duplicate_ids(self):
+        for mode in ("missing","duplicate","missing_topic"):
+            with self.subTest(mode=mode):
+                data=self.messages()
+                if mode=="missing": data["WORKER_VISIBLE"]["workers"].pop()
+                elif mode=="duplicate": data["WORKER_VISIBLE"]["workers"].append(data["WORKER_VISIBLE"]["workers"][0])
+                else: data.pop("WORKER_VISIBLE")
+                with self.assertRaises(ValueError): self.merge(data)
+
+    def test_mismatched_line_reference(self):
+        data=self.messages()
+        data["WORKER_LINE_DISTANCE"]["workers"][0]["dist_to_line"]=.15
+        with self.assertRaisesRegex(ValueError,"line_reference_mismatch"):
+            self.merge(data)
+
+    def test_missing_time_field_not_clear(self):
+        data=self.messages()
+        del data["WORKER_LINE_TIME"]["workers"][0]["time_to_line"]
+        with self.assertRaisesRegex(ValueError,"missing_worker_line_time"):
+            self.merge(data)
+
+    def test_preview_uses_actual_schema(self):
+        from communication import topics
+        from coordinate_transform import tracking_payload_preview
+        payloads=self.messages()
+        for name,data in payloads.items():
+            self.assertEqual(topics.check(getattr(topics,name),data),[])
+        states={n:dict(fresh=True,schema_valid=True,data=d) for n,d in payloads.items()}
+        r=tracking_payload_preview(states,now_ts=10.,line_y=LINE_Y,road_side=1)
+        self.assertEqual(r["selected"]["id"],19)
+        self.assertFalse(r["motion_authorized"])
+        states["WORKER_VISIBLE"]["fresh"]=False
+        r=tracking_payload_preview(states,now_ts=10.,line_y=LINE_Y,road_side=1)
+        self.assertFalse(r["valid"])
+
+    def test_adapter_proposes_only_with_verified_inputs(self):
+        from unittest.mock import patch
+        bridge=CoordinateResultBridge(new_prediction(),new_cutin(),
+            max_alignment_deg=2.,frame_verified=True)
+        topics={name:name for name in cfg.MQ_TRACKING_TOPIC_NAMES}
+        cache=self.messages(workers=[(1,.45,.35,True,1.)])
+        adapter=MQGuardAdapter(bridge,mq=None,cache=cache,
+            recv_fn=lambda mq,cache,topic:cache.get(topic),
+            worker_topic="legacy",tracking_topics=topics)
+        pose=dict(t=10.,ok=True,y=0.,psi_deg=0.,lane_width=cfg.LANE_WIDTH,lane_mode="both")
+        sonar=dict(t=10.,valid=True,side="right",distance_cm=30.)
+        with patch.object(cfg,"MQ_TRACKING_FRAME_VERIFIED",True):
+            r=adapter.step(now_ts=10.,robot=pose,ultrasonic=sonar,area_clear=True)
+        self.assertEqual(r["worker_id"],1)
+        self.assertEqual(r["mode"],"CUT_IN")
+        self.assertFalse(r["motion_authorized"])
+
+    def test_adapter_refuses_unverified_tracking(self):
+        bridge=CoordinateResultBridge(new_prediction(),new_cutin(),
+            max_alignment_deg=2.,frame_verified=True)
+        cache=self.messages()
+        adapter=MQGuardAdapter(bridge,mq=None,cache=cache,
+            recv_fn=lambda mq,cache,topic:cache.get(topic),
+            worker_topic="legacy",tracking_topics={n:n for n in cfg.MQ_TRACKING_TOPIC_NAMES})
+        r=adapter.step(now_ts=10.,area_clear=True)
+        self.assertEqual(r["mode"],"STOP")
+        self.assertEqual(r["reason"],"tracking_frame_or_clock_unverified")
+        self.assertEqual((r["pwm_x"],r["pwm_y"],r["pwm_z"]),ZERO)
 
 
 if __name__ == "__main__":

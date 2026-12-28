@@ -15,7 +15,9 @@ _other = sys.modules.pop("config", None)      # 이 폴더의 config.py가 다�
 sys.path.insert(0, _DIR)
 try:
     import config as cfg
-    from cutin_side import CutinSide
+    from cutin_side import CutinSide, guard_warning_led
+    from coordinate_transform import (tracking_payload_preview, CoordinateResultBridge,
+                                      MQGuardAdapter)
     from prediction_side import CUTIN_DISTANCE, PredictionSide, select_most_dangerous
 finally:
     sys.path.remove(_DIR)
@@ -40,9 +42,13 @@ class SideGuard:
         line, side = cfg.LEFT_TAPE_OUTER_Y, 1
         self.pred = PredictionSide(line, side, cfg.CLEAR_DISTANCE, cfg.CLEAR_HOLD, MAX_AGE)
         self.cut = CutinSide(line_y=line, road_side=side, robot_length=cfg.ROBOT_LENGTH, robot_width=cfg.ROBOT_WIDTH,
-                             worker_radius=WORKER_RADIUS, margin=MARGIN, allowance=0.0)
+                             worker_radius=cfg.WORKER_RADIUS if cfg.WORKER_RADIUS is not None else WORKER_RADIUS,
+                             margin=cfg.MIN_MARGIN if cfg.MIN_MARGIN is not None else MARGIN,
+                             allowance=cfg.PATH_ALLOWANCE if cfg.PATH_ALLOWANCE is not None else 0.0)
         self.why = ""              # 화면에 보일 이유 ("" = 방호 안 함)
         self._held = False         # 방호가 바퀴를 가지고 있는지
+        self._released = False
+        self.mode = "NORMAL"
         self._out = self._key = None
         self._write(False, False)
 
@@ -51,12 +57,46 @@ class SideGuard:
         side_d = 오른쪽 초음파 [m]. 라인 추적을 계속해도 되면 None, 아니면 (모터값, 속도)."""
         now = time.monotonic()
         warn = self.cut.update_right_warning(None if side_d is None else side_d * 100, now_ts=now)
-        self._write(warn.red_led_on, warn.buzzer_on)         # 오른쪽 5cm 경고 (cutin_side 기능. 바퀴는 멈추지 않음)
         front, rear = (d if d is not None and 0 <= now - d["t"] <= MAX_AGE else None for d in (front, rear))
         key = (front and front["t"], rear and rear["t"], direction)
-        if key != self._key:                                 # 새 결과가 있을 때만 다시 판단
-            self._key, self._out = key, self._judge(front, rear, direction, now)
+        if warn.proximity_detected or (side_d is not None and 0 <= side_d <= .05):
+            self._out, self._key = self._stop("right_5cm"), None
+        elif (front if direction > 0 else rear) is None:
+            self._out, self._key = self._stop("no_person_data", latch=self._held), None
+        elif key != self._key:
+            try:
+                self._key, self._out = key, self._judge(front, rear, direction, now)
+            except (TypeError, ValueError, KeyError, OverflowError, AttributeError) as exc:
+                self._out = self._stop("invalid_input: " + str(exc))
+        # Guard mode and proximity both drive the red warning callback.
+        self._write(guard_warning_led(self.mode, now, warn.proximity_detected),
+                    warn.buzzer_on)
         return self._out
+
+    @staticmethod
+    def make_tracking_adapter(mq, cache):
+        """Explicit MQ integration; caller owns the subscribed MQ and cache.
+
+        Independent of the legacy camera step. Requires the verified physical
+        parameters in config.py; from_team never publishes motor requests.
+        Keep one adapter for the full AUTO session, not one per frame.
+        """
+        bridge = CoordinateResultBridge.from_config()
+        adapter = MQGuardAdapter.from_team(bridge, mq=mq, cache=cache)
+        if adapter.tracking_topics is None:
+            raise ValueError("four_tracking_topics_required")
+        return adapter
+
+    def tracking_preview(self, states, *, now_ts=None):
+        """Review new tracking topics without driving, changing state or GPIO.
+
+        The existing AUTO caller still uses step(front, rear, direction, side_d).
+        For a later MQ-based AUTO integration, use MQGuardAdapter with verified
+        robot pose, source clock, corridor clearance and ultrasonic freshness.
+        """
+        now = time.monotonic() if now_ts is None else now_ts
+        return tracking_payload_preview(states, now_ts=now,
+            line_y=cfg.LEFT_TAPE_OUTER_Y, road_side=1)
 
     def _judge(self, front, rear, direction, now):
         poses = {}
@@ -66,24 +106,54 @@ class SideGuard:
             poses[-1] = -rear["robot"]["y"]                  # 뒤를 보면 좌우가 반대
         robot_y = poses.get(direction, poses.get(-direction))
         people = self._people(front if 1 in poses else None, rear if -1 in poses else None)
+        if self.cut.fault:
+            return self._stop("latched_stop")
+        if robot_y is None:
+            return self._stop("no_lane", latch=self._held)
         if not people:
-            return self._release()
+            if self._held:
+                return self._stop("worker_lost")
+            if self._released:
+                return self._release()
+            self.mode, self.why = "NORMAL", ""
+            return None
 
         t = people[0]["t"]
         best, all_ = select_most_dangerous(people, now_ts=now, max_age=MAX_AGE, snapshot_t=t)
-        if not self._held and (best.id != self.pred.worker_id or t - self.pred.last_t > MAX_AGE):
+        if not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
             self.pred.reset()
         q = self.pred.update((best.x, best.y), t, best.id, now, distance=best.distance, will_enter_20cm=best.will_enter_20cm)
-        active = self.cut.active or best.distance <= CUTIN_DISTANCE or best.will_enter_20cm
-        self.cut.reset()                                     # 정지가 잠기지 않게 풀고, 방호 중이라는 것만 남김
-        self.cut.active = active
+        # Boundary check applies to the entire chassis. This adapter never
+        # enables physical driving using provisional geometry.
+        if abs(robot_y) + self.cut.width/2 + self.cut.margin + self.cut.allowance > cfg.BOARD_WIDTH/2:
+            return self._stop("outside_work_lane")
+        if q.cutin_request and not self.cut.active and best.distance <= CUTIN_DISTANCE:
+            return self._stop("already_in_20cm_stop")
         c = self.cut.update(q, (0.0, robot_y), robot_valid=True, area_clear=True,
                             other_workers=[(w.x, w.y) for w in all_ if w.id != best.id])
-        if c.mode in ("NORMAL", "RELEASE"):
+        if c.mode == "RELEASE":
+            self._released = True
             return self._release()
+        if c.mode == "NORMAL":
+            self.mode, self.why = "NORMAL", ""
+            return ([0]*4, (0.0, 0.0)) if self._released else None
+        self.mode = c.mode
         self._held, self.why = True, c.reason
-        x, y, _ = c.cmd
-        return [x - y, x + y, x + y, x - y], tuple(math.copysign(c.nominal_speed, v) if v else 0.0 for v in (x, y))
+        x, y, z = c.cmd
+        if y or z:
+            return self._stop("non_longitudinal_command")
+        # Do not bypass physical measurements/verification for AUTO.
+        verified = (cfg.HARDWARE_CONTROL_ENABLED is True
+                    and getattr(cfg, "COORDINATE_FRAME_VERIFIED", False) is True
+                    and getattr(cfg, "COORDINATE_ORIGIN_VERIFIED", False) is True
+                    and all(getattr(cfg, k, None) is not None for k in
+                            ("STOP_DELAY", "STOP_DISTANCE", "WORKER_RADIUS",
+                             "MIN_MARGIN", "PATH_ALLOWANCE"))
+                    and cfg.ROAD_SIDE == 1 and cfg.ROAD_LINE == cfg.LEFT_TAPE_OUTER_Y
+                    and cfg.PATH_ALLOWANCE >= cfg.STOP_DISTANCE >= 0)
+        if x and not verified:
+            return self._stop("physical_guard_not_verified")
+        return [x]*4, (math.copysign(c.nominal_speed, x) if x else 0.0, 0.0)
 
     @staticmethod
     def _people(front, rear):
@@ -99,10 +169,18 @@ class SideGuard:
                                    will_enter_20cm=d - sign * w["vy"] * FORECAST <= CUTIN_DISTANCE))
         return people
 
+    def _stop(self, why, latch=True):
+        self.mode, self.why = "STOP", why
+        if latch:
+            self.cut.fault = True
+            self._held = True
+        return [0]*4, (0., 0.)
+
     def _release(self):
-        self._held, self.why = False, ""
+        self._held, self.why, self.mode = False, "", "RELEASE"
         self.pred.reset()
         self.cut.reset()
+        return [0]*4, (0., 0.)
 
     def _write(self, led, buzzer):
         for name, on in (("led", led), ("buzzer", buzzer)):

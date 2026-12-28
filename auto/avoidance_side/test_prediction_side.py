@@ -196,13 +196,34 @@ class TestTargetAndCutin(unittest.TestCase):
         self.assertTrue(r.takeover)
         self.assertTrue(r.alarm)
 
-    def test_lateral_pwm_no_rotation(self):
-        # Longitudinal-first path would intersect the worker.
+    def test_lateral_alignment_required_stop(self):
+        # A robot in the wrong strip cannot move sideways into position.
         r = self.decide(robot=(.45, .15))
-        self.assertEqual(r.mode, "CUT_IN")
-        self.assertEqual(r.cmd, (0, 10, 0))
-        self.assertAlmostEqual(r.nominal_speed, .130)
-        self.assertLessEqual(max(map(abs, r.cmd)), cfg.MOTOR_COMMAND_LIMIT)
+        self.assertEqual(r.mode, "STOP")
+        self.assertEqual(r.cmd, ZERO)
+        self.assertTrue(r.alarm)
+
+    def test_fixed_y_drift_stop(self):
+        self.assertEqual(self.decide().mode, "CUT_IN")
+        r = self.decide(robot=(.46, self.robot[1]-.008), t=.1)
+        self.assertEqual(r.reason, "lateral_drift_stop")
+        self.assertEqual(r.cmd, ZERO)
+
+    def test_fixed_y_target(self):
+        r = self.decide()
+        self.assertEqual(r.target[1], self.robot[1])
+        self.assertEqual(r.cmd[1:], (0, 0))
+        r = self.decide(position=worker(.21, x=1.), t=.1)
+        self.assertEqual(r.target[1], self.robot[1])
+        self.assertEqual(r.cmd[1:], (0, 0))
+
+    def test_guard_led_blinks(self):
+        from cutin_side import guard_warning_led
+        for mode in ("CUT_IN", "HOLD", "STOP"):
+            self.assertTrue(guard_warning_led(mode, 1.0))
+            self.assertFalse(guard_warning_led(mode, 1.5))
+        self.assertFalse(guard_warning_led("RELEASE", 1.0))
+        self.assertTrue(guard_warning_led("NORMAL", 1.0, True))
 
     def test_hold(self):
         self.assertEqual(self.decide().mode, "CUT_IN")
@@ -554,7 +575,7 @@ class TestMQIntegration(unittest.TestCase):
         if workers is None:
             workers=[self.row(1,.45,.49,t=t)]
         self.cache.update(WORKER=dict(t=t,workers=workers),
-            ROBOT_TEST=dict(t=t,ok=True,y=0.,psi_deg=0.,lane_width=cfg.LANE_WIDTH,lane_mode="both"),
+            ROBOT_TEST=dict(t=t,ok=True,y=LINE_Y-cfg.SIM_GUARD_DEPTH,psi_deg=0.,lane_width=cfg.LANE_WIDTH,lane_mode="both"),
             US_TEST=dict(t=t,valid=True,side="right",distance_cm=distance_cm))
         return self.adapter.step(now_ts=t,area_clear=True)
 
@@ -913,7 +934,7 @@ class TestSplitTrackingTopics(unittest.TestCase):
         adapter=MQGuardAdapter(bridge,mq=None,cache=cache,
             recv_fn=lambda mq,cache,topic:cache.get(topic),
             worker_topic="legacy",tracking_topics=topics)
-        pose=dict(t=10.,ok=True,y=0.,psi_deg=0.,lane_width=cfg.LANE_WIDTH,lane_mode="both")
+        pose=dict(t=10.,ok=True,y=LINE_Y-cfg.SIM_GUARD_DEPTH,psi_deg=0.,lane_width=cfg.LANE_WIDTH,lane_mode="both")
         sonar=dict(t=10.,valid=True,side="right",distance_cm=30.)
         with patch.object(cfg,"MQ_TRACKING_FRAME_VERIFIED",True):
             r=adapter.step(now_ts=10.,robot=pose,ultrasonic=sonar,area_clear=True)

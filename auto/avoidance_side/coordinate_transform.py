@@ -11,40 +11,26 @@ import sys
 import time
 import config as cfg
 from prediction_side import PredictionSide, SelectedWorker, select_most_dangerous
-from cutin_side import CutinSide
+from cutin_side import CutinSide, guard_warning_led
 
-
-def _repository_root(module_dir):
-    here = Path(module_dir).resolve()
-
-    return (
-        here.parent.parent
-        if here.parent.name == "auto"
-        else here.parent
-    )
 
 def resolve_front_calibration(path=None):
-    """Find the active front calibration."""
+    """Find the active calibration beside the team's coordinate.py.
 
+    Standalone avoidance_side copies are supported. Never silently fall back
+    to any differently named older calibration.
+    """
     here = Path(__file__).resolve().parent
     name = Path(cfg.FRONT_CALIBRATION if path is None else path)
-
     if name.is_absolute():
         candidates = (name,)
-
     elif path is not None and name.is_file():
         candidates = (name,)
-
     else:
-        candidates = (
-            _repository_root(here) / "coordinate" / name,
-            here / name
-        )
-
+        candidates = (here.parents[1] / "coordinate" / name, here / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
-
     raise FileNotFoundError(
         f"front calibration missing: {name}; expected {candidates[0]}"
     )
@@ -77,29 +63,18 @@ class RearCalibration:
 
 def resolve_rear_calibration(path=None):
     """Find the rear calibration, never substitute a front file."""
-
     here = Path(__file__).resolve().parent
     name = Path(cfg.REAR_CALIBRATION if path is None else path)
-
     if name.is_absolute():
         candidates = (name,)
-
     elif path is not None and name.is_file():
         candidates = (name,)
-
     else:
-        candidates = (
-            _repository_root(here) / "coordinate" / name,
-            here / name
-        )
-
+        candidates = (here.parents[1] / "coordinate" / name, here / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
-
-    raise FileNotFoundError(
-        f"rear calibration missing: {name}; expected {candidates[0]}"
-    )
+    raise FileNotFoundError(f"rear calibration missing: {name}; expected {candidates[0]}")
 
 
 def load_rear_calibration(path=None):
@@ -176,6 +151,7 @@ def rear_local_to_robot(a, b):
 def load_coordinate_provider():
     """Use the team's coordinate/coordinate.py, or existing standalone copy."""
     here = Path(__file__).resolve().parent
+    paths = (here.parents[1] / "coordinate" / "coordinate.py", here / "coordinate.py")
     filename = next((p for p in paths if p.is_file()), None)
     if filename is None:
         raise FileNotFoundError("coordinate.py missing (team coordinate folder or standalone copy)")
@@ -892,7 +868,7 @@ class MQGuardAdapter:
             right_sensor_valid=False if warning is None else warning.sensor_valid,
             proximity_detected=None if warning is None else warning.proximity_detected,
             buzzer_on=False if warning is None else warning.buzzer_on,
-            red_led_on=False if warning is None else warning.red_led_on,
+            red_led_on=guard_warning_led(c.mode, now, bool(warning and warning.proximity_detected)),
             proposal_only=True,motion_authorized=False)
         if self.publish:
             # External receiver must understand proposal_only, not treat as final drive.

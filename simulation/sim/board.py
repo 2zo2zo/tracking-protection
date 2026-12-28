@@ -127,8 +127,22 @@ class Board:
             raise ValueError(f"가상 부품에 없는 레지스터: {reg:#04x}")
         return [values.get(reg + i, 0) for i in range(n)]
 
+    def measured_velocity(self):
+        """팀 실측표(MOTOR_TABLE)로 구한 로봇의 (vx, vy, wz). 옆으로는 롤러가 미끄러져 앞보다 느리다."""
+        def speed(value, column):
+            u = abs(value)
+            rows = self.p["MOTOR_TABLE"]
+            low, high = next(((a, b) for a, b in zip(rows, rows[1:]) if u <= b[0]), rows[-2:])
+            v = low[column] + (u - low[0]) * (high[column] - low[column]) / (high[0] - low[0])
+            return math.copysign(v, value)
+        w = self.pwm
+        arm = (self.cfg["WHEELBASE"] + self.cfg["WHEEL_TRACK"]) / 2
+        return (speed((w[LF] + w[LB] + w[RF] + w[RB]) / 4, 1),
+                speed((-w[LF] + w[LB] + w[RF] - w[RB]) / 4, 2),
+                speed((-w[LF] - w[LB] + w[RF] + w[RB]) / 4, 1) / arm)
+
     def velocity(self):
-        """바퀴 4개의 속도로 정해지는 로봇의 (vx, vy, wz)."""
+        """바퀴 4개의 속도로 정해지는 로봇의 (vx, vy, wz). motor 프로그램이 돌릴 때 쓴다."""
         dead, top = self.p["MOTOR_DEAD"], self.p["MOTOR_MAX_SPEED"]
         w = [0.0 if abs(v) <= dead else (1 if v > 0 else -1) * (abs(v) - dead) / (255 - dead) * top
              for v in self.pwm]

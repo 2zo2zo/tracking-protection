@@ -3,7 +3,7 @@ import argparse
 import sys
 import time
 
-from config import load_config
+from config import feature_config, load_config
 from sim.core import Sim
 from sim.teleop import Teleop
 
@@ -16,9 +16,12 @@ def main():
     ap.add_argument("--no-keyboard", action="store_true", help="3D 창의 방향키 조작 끄기")
     ap.add_argument("--real", default="", help="실제로 켤 프로그램들 (쉼표로 구분). 시뮬레이터가 대신하지 않는다")
     ap.add_argument("--parts-drive", action="store_true", help="motor 없이 가상 모터로 직접 움직이기")
+    ap.add_argument("--feature", help="기능 하나만 켤 때의 설정으로 (config.yaml의 FEATURES: RUN)")
     args = ap.parse_args()
 
     cfg = load_config()
+    if args.feature:
+        feature_config(cfg, args.feature)
     kind = None if args.headless else args.view or cfg["SIM"]["VIEW"]
     try:
         real = [n.strip() for n in args.real.split(",") if n.strip()]

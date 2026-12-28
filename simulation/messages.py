@@ -14,8 +14,8 @@ CLASSES = ("person", *VEHICLE_CLASSES, "cone")     # cone = 라바콘 (설계서
 ZONES = ("observe", "approach", "block")
 MOVES = ("to_line", "away", "along", "still")     # 라인 쪽, 멀어짐, 라인을 따라, 멈춤 (설계서에 없음)
 DIRECTIONS = ("forward", "backward")
-MODES = ("idle", "patrol", "intercept", "block", "stop",      # 1모드
-         "follow_target", "follow_nearest", "wait")           # 2모드
+MODES = ("idle", "patrol", "intercept", "block", "stop",      # 2모드
+         "follow_target", "follow_nearest", "wait")           # 1모드
 GOAL_REASONS = ("nearest", "approach")
 
 
@@ -134,7 +134,7 @@ def make_cmd(vx, vy, wz, t=None):
 
 
 def make_follow_goal(target_id, reason, goal, dist, t=None):
-    """2모드. 대상이 없으면 target_id=None."""
+    """1모드. 대상이 없으면 target_id=None."""
     if reason is not None:
         _one_of(reason, GOAL_REASONS, "reason")
     return {"t": _t(t), "target_id": target_id, "reason": reason,

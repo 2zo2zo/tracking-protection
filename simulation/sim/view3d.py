@@ -116,7 +116,7 @@ class View3D:
         self.cone_nodes = []    # 라바콘의 모형. 필요한 만큼 만들어 다시 쓴다
         self.flat = None
         self._sensors()
-        # 2모드의 follow_goal: 따라가는 작업자(굵은 고리)와 목표 위치(로봇 크기의 네모)
+        # 1모드의 follow_goal: 따라가는 작업자(굵은 고리)와 목표 위치(로봇 크기의 네모)
         self.target_mark = self._overlay(shapes.ring(0.075, 0.09), self.render, (0.10, 0.35, 0.95, 0.9), 0.008)
         self.goal_mark = self._overlay(shapes.box(self.cfg["ROBOT_LENGTH"], self.cfg["ROBOT_WIDTH"], 0.0004), self.render,
                                        (0.10, 0.35, 0.95, 0.35), 0.008)

@@ -1,7 +1,7 @@
 # 모든 프로그램이 함께 읽는 설정 파일 (팀 공용)
 # 단위: 거리 m, 시간 초, 속도 m/s, 각도 rad. 이름에 _DEG가 붙은 값만 도(degree).
 
-mode: guard_line        # guard_line(1모드) | follow_worker(2모드)
+mode: guard_line        # guard_line(2모드) | follow_worker(1모드)
 
 # ---------- 통신 (설계서 "채널 목록"과 같아야 함. 바꾸려면 팀 합의 필요) ----------
 HOST: 127.0.0.1
@@ -203,7 +203,7 @@ PI:
   RATE_OK: 0.9          # 설계서 주기의 몇 배 이상이면 정상인지
   WARMUP: 5.0           # 시작 직후 판정하지 않는 시간
   PRINT_PERIOD: 1.0
-  PROGRAMS: [motor, sensors, worker_tracker, vehicle_risk, alarm, behavior_manager]   # 2모드는 follower도 추가
+  PROGRAMS: [motor, sensors, worker_tracker, vehicle_risk, alarm, behavior_manager]   # 1모드는 follower도 추가
   OUTSIDE: [camera, detector]   # Pi 성능 제한 없이 켤 프로그램. YOLO는 AI HAT+가 하고 나머지는 RESERVED_CORES의 몫
   CHANNEL_HZ:           # 설계서 "채널 목록"의 주기
     line_state: 30
@@ -301,7 +301,12 @@ SIM:
     TILT_SIGN: 1          # 서보 각도를 TILT_HOME보다 키우면 위를 본다. 실물이 반대면 -1
   PARTS:                # 가상 부품 (sim/board.py)
     PORT: 5560            # 로봇 코드와 시뮬레이터를 잇는 내부용 포트. 설계서의 채널과 관계없다
-    MOTOR_MAX_SPEED: 0.6  # 가상 모터의 실제 성능. MOTOR와 다르게 하면 보정이 틀린 상황을 시험할 수 있다
+    MOTOR_TABLE:          # 팀 실측 (1초 동안 간 거리): [모터값, 앞 m/s, 옆 m/s]. 코드가 바퀴를 직접 돌릴 때 쓴다 (기능별 실행, 내 코드 실행)
+      - [0, 0.00, 0.00]   # 표의 사이는 직선으로 잇고, 50보다 크면 마지막 기울기로 늘린다. 뒤와 오른쪽은 앞, 왼쪽과 같다고 본다
+      - [20, 0.21, 0.11]  # 회전은 재지 않아 바퀴가 앞 속도로 돈다고 보고 계산한다
+      - [30, 0.26, 0.15]
+      - [50, 0.37, 0.26]
+    MOTOR_MAX_SPEED: 0.6  # motor 프로그램이 돌릴 때의 가상 모터 성능. MOTOR와 다르게 하면 보정이 틀린 상황을 시험할 수 있다
     MOTOR_DEAD: 20
     REAR_VIDEO: [2]       # cv2.VideoCapture에서 후방 카메라로 볼 번호 (test_gain.py --rear --source 2). 나머지는 전방
     CALIB_FILES:          # 코드가 이 이름의 파일을 읽으면 가상 카메라의 보정값을 준다 (sim/calib.py)
@@ -339,6 +344,58 @@ LOGGER:                 # tools/logger.py
   FLUSH_PERIOD: 1.0     # 파일에 쓰는 간격
 REPLAY:                 # tools/replay.py
   START_DELAY: 3.0      # 받는 프로그램이 연결될 때까지 기다리는 시간
+FEATURES:               # 기능 하나만 켜기 (tools/launch.py --feature 이름, "기능별 실행" 폴더)
+  LOG_PERIOD: 1.0       # 터미널에 상태를 적는 간격
+  CALIB: {front: calib.npz, rear: calib_rear.npz}     # coordinate 폴더의 보정 파일. 시뮬레이터에서는 가상 카메라의 값으로 바뀐다
+  LINE:                 # features/mode2_line.py
+    CONE_MODEL: best_cone.hef
+    DRIVING:            # driving.py의 임시값(400, 400, 120) 대신 쓸 값. 그대로 쓰면 너무 빠르고 제자리에서 돈다
+      PWM_PER_MPS_X: 95.0       # 실측(SIM: PARTS: MOTOR_TABLE)의 모터값 20 = 앞 0.21 m/s
+      PWM_PER_MPS_Y: 182.0      # 같은 실측: 모터값 20 = 옆 0.11 m/s
+      PWM_PER_RADPS: 11.6       # 가상 로봇이 1 rad/s로 도는 모터값. 실물은 재야 한다
+  GUARD:                # features/mode2_guard.py. 아래 세 값은 팀 설정에 아직 비어 있어 정한 시험용 값
+    WORKER_RADIUS: 0.010    # 로봇 폭 + 반경 + 여유가 20 cm(끼어드는 거리) 안에 들어가야 자리가 생긴다
+    MARGIN: 0.001
+    ALLOWANCE: 0.0
+    MAX_ALIGNMENT_DEG: 10.0
+    PERSON_CONF: 0.5
+    MAX_AGE: 0.5        # 초, 이보다 오래된 영상으로는 판단하지 않는다. 팀 값 0.25는 PC의 YOLO에 빠듯하다
+    RESET_AFTER: 1.5    # 초, 정지한 뒤 다시 시작할 때까지
+    MOVE_MAX: 0.4       # 초, 새 판단이 없으면 이 시간 뒤에 바퀴를 멈춘다
+    SETTLE: 0.1         # 초, 조금 움직이고 멈춘 뒤 새 영상을 기다리는 시간
+  RUN:                  # 이름: TITLE = 보여 줄 이름, CODE = 켤 파일, PROGRAMS = 켤 프로그램, CONFIG = 시뮬레이터 설정에서 바꿀 것
+    follow:
+      TITLE: 모드1 작업자 추종
+      CODE: ../manual/driving/person_preview.py
+      MODULE: true      # python -m 으로 켜는 코드
+      OPTIONS: [--floor, coordinate/calib.npz, --show, --run-trial, --continuous, --auto-resume, --rearmost, --allow-reverse, --lane-yaw]
+      HELP: '"Person preview" 창을 누르고 스페이스바 = 출발, q = 끝내기. 앞 30~100 cm, 좌우 25 cm 안에 있는 가장 가까운 작업자를 따라갑니다.'
+      CONFIG: {START_X: 0.3}      # 앞의 라인이 길게 보이게 도로 뒤쪽에서 출발
+    cutin:
+      TITLE: 모드1 작업자 방호
+      CODE: ../test_code/cutin_test.py
+      HELP: '3초 뒤 시작합니다. 작업자가 라인 20 cm 안에 들어오면 끼어듭니다. "cutin_test" 창에서 q = 끝내기, r = 끼어들기 풀기.'
+      CONFIG: {START_X: 0.3}
+    line:
+      TITLE: 모드2 라인추종
+      CODE: features/mode2_line.py
+      HELP: '바로 출발합니다. "mode2 line" 창에서 q = 끝내기. 작업자는 없이 시작합니다 (작업자가 라인을 가리면 멈춥니다).'
+      CONFIG:
+        START_X: 0.3
+        SIM: {CROWD: {START_COUNT: [0, 0]}}
+    guard:
+      TITLE: 모드2 작업자 방호
+      CODE: features/mode2_guard.py
+      HELP: '작업자가 라인 45 cm 안에서 라인 쪽으로 오면 끼어듭니다. "mode2 guard" 창에서 q = 끝내기, r = 정지 풀기.'
+      CONFIG: {START_X: 0.3}
+    worker_tracker:
+      TITLE: 모드1,2 공통 작업자 행동 예측
+      PROGRAMS: [camera, detector, worker_tracker]
+      HELP: '방향키로 로봇을 움직입니다. 작업자의 번호, 위치, 예측 경로가 화면에 나옵니다.'
+    vehicle_risk:
+      TITLE: 모드1,2 공통 후방 차량 감지
+      PROGRAMS: [camera, detector, vehicle_risk]
+      HELP: '방향키로 로봇을 움직입니다. V = 후방 차량 출발. 차량의 속도와 경고 단계가 화면에 나옵니다.'
 LAUNCH:                 # tools/launch.py
   PROGRAMS: [camera, detector, motor, sensors, line_follow, worker_tracker, vehicle_risk, alarm, behavior_manager]  # 만들어진 것만 켠다
   # 2D 화면일 때 창 위치 (화면 px)

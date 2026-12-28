@@ -20,7 +20,7 @@ ROBOT_L, ROBOT_W = 0.209, 0.166      # 로봇 크기 [m]
 CONE_R = 0.057                       # 바닥판 8x8 cm 가 비스듬히 놓였을 때의 반폭 [m]
 CAM_X = 0.10                         # 로봇 중심에서 카메라까지 [m]
 FOV_HALF = math.radians(30)          # 카메라 시야각의 절반
-BLIND = 0.35                         # 이보다 가까운 바닥은 화면 밖 → 거리 모름 [m]
+BLIND = 0.30                         # 이보다 가까우면 거리 모름 (cone.py 의 NEAR) [m]
 
 
 def gap(x, y, psi, cone):
@@ -114,14 +114,14 @@ def trip(i, secs=45):
 def main():
     home = y0(+1)
 
-    # 1) 전진: 40 cm 에서 비키고, 지나가고, 원래 간격으로
+    # 1) 전진: AVOID_DIST 에서 비키고, 지나가고, 원래 간격으로
     w = ConeWorld((1.7, home), x=0.8)
     seen = []
     w.move = lambda vx, vy, wz, mv=w.move: (seen.append((1.7 - w.x - CAM_X - 0.04, vy)), mv(vx, vy, wz))
     t, s, _ = run("1. 전진 회피", w, 275)
     assert s[:5] == ["DRIVE", "AVOID", "PASS", "ALIGN_LAT", "DRIVE"], s
     start = next(d for d, vy in seen if vy < -0.02)          # 옆으로 움직이기 시작한 거리
-    assert 0.36 < start <= 0.40, start                       # 너무 멀 때 피하지 않음
+    assert driving.AVOID_DIST - 0.04 < start <= driving.AVOID_DIST, start             # 너무 멀 때 피하지 않음
     assert w.gap > 0.03 and abs(w.y - home) < 0.03, (w.gap, w.y)
 
     # 2) 라바콘을 그대로 두고 왕복: 후진할 때도 오른쪽으로 피함
@@ -154,20 +154,30 @@ def main():
     # 6) 지나가는 중 방호 시작 → 방호가 먼저. 끝나면 라바콘에 닿지 않고 복귀
     w = ConeWorld((2.0, home), x=1.0)
     guard = lambda k: (170 <= k < 200, False, (0.0, 0.0))
-    t, s, ret = run("6. 회피 중 방호", w, 460, guard=guard)
+    t, s, ret = run("6. 회피 중 방호", w, 340, guard=guard)
     assert "PASS" in s[:s.index("YIELD")] and ret and s[-1] == "DRIVE", s
     assert w.gap > 0.03 and abs(w.y - home) < 0.03, (w.gap, w.y)
 
     # 7) 라바콘이 차선 끝 근처: 지나가는 중이나 직후에 방향이 바뀌어도 닿지 않음
     print("\n== 7. 차선 끝 근처의 라바콘")
-    for x in (1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4):
+    for x in (2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 3.0):
         w = ConeWorld((x, home), x=1.0)
         t, s, _ = run(f"   라바콘 x = {x}", w, 700)
         assert -1 in t.dirs and w.gap > 0.03, (x, t.dirs, s, w.gap)
 
+    # 7-1) 라바콘을 지나 라인으로 돌아온 직후 방향이 바뀌어도, 비키기 시작하는 거리는 같음
+    w = ConeWorld((1.6, home), x=0.9)
+    seen, tr = [], LineTracker()
+    w.move = lambda vx, vy, wz, mv=w.move: (seen.append((tr.state, tr.direction, abs(1.6 - w.x) - CAM_X - 0.04)), mv(vx, vy, wz))
+    run("7-1. 돌아온 직후 방향 전환", w, 1300, tracker=tr)
+    starts = [(d, x) for (s0, _, _), (s1, d, x) in zip(seen, seen[1:]) if s1 == "AVOID" and s0 != "AVOID" and s0 != "PASS"]
+    print("  비키기 시작한 거리:", ", ".join(f"{'전진' if d > 0 else '후진'} {x * 100:.0f} cm" for d, x in starts))
+    assert {d for d, _ in starts} == {+1, -1}, starts
+    assert all(driving.AVOID_DIST - 0.04 < x <= driving.AVOID_DIST for _, x in starts), starts
+
     # 8) 지나가는 중 차선을 놓침 → 정지 → 다시 보이면 이어서 회피
     w = ConeWorld((2.0, home), x=1.0)
-    t, s, _ = run("8. 회피 중 차선 놓침", w, 460, hide=lambda k: 190 <= k < 210)
+    t, s, _ = run("8. 회피 중 차선 놓침", w, 340, hide=lambda k: 190 <= k < 210)
     assert "HOLD" in s and s[-1] == "DRIVE" and w.gap > 0.03, (s, w.gap)
 
     # 9) 오른쪽 라인을 따라가면 왼쪽(라인 안쪽)으로 피함

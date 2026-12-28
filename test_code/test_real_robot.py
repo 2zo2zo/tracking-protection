@@ -1,7 +1,11 @@
 """Raspbot V2 physical test runner (install in test_code).
 
 
-옵션 없이 실행하면 무구동 사전 점검: python3 test_code/test_real_robot.py
+옵션 없이 실행/F5: 로봇 환경에서는 카메라 미리보기 후 승인형 방호 시험.
+PC에서는 기존 무구동 사전 점검. --preflight는 항상 읽기 전용.
+명시적으로 VNC 실행: python3 test_code/test_real_robot.py --vnc
+VNC에서 q는 미리보기 종료이며, DRIVE를 입력해야 실제 시험 준비를 시작합니다.
+실물 시험은 독립 측정한 X와 매 단계 GO 확인을 유지합니다.
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
 python test_real_robot.py --demo
@@ -25,6 +29,7 @@ for a supervised, separately validated test. It returns a proposal, NOT a
 motor authorization. The manager must own the drive, stop and watchdog.
 """
 import argparse
+from copy import copy
 import importlib.util
 import signal
 import csv
@@ -880,6 +885,7 @@ def camera_run(args, drive=False):
         print(f'REAR calibration: {rear_calibration.path}; {rear_calibration.image_size}; diagnostic only')
     front=rear=motor=sonar=None; rows=[]; active=False; locked_id=None; finished=False
     moved=False; held=False; right_warning=None
+    preview_failed=False
     try:
         front=open_camera('front',args)
         if not args.front_only: rear=open_camera('rear',args)
@@ -993,8 +999,11 @@ def camera_run(args, drive=False):
                         motor.axis(cmd,cfg.DT);rows[-1]['executed']=1;moved=True;time.sleep(cfg.STOP_DELAY)
             except (ValueError,TypeError,OverflowError) as exc:
                 print('CAMERA STOP / no PWM:',exc,flush=True)
-                if drive or active:cut.fault=True;break
-        return 0 if not drive or finished else 1
+                if drive or active:
+                    cut.fault=True
+                    preview_failed=True
+                    break
+        return 0 if (not drive and not preview_failed) or finished else 1
     finally:
         try:
             if motor:motor.stop()
@@ -1338,10 +1347,136 @@ def auto_cutin(csv_path='results/stationary_guard.csv'):
     return report_trial(test, csv_path, 'SYNTHETIC DEMO')
 
 
+def has_module(name):
+    """Discovery only: importing the motor driver could touch hardware."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def robot_launch_environment():
+    # On a PC, preserve the read-only default. A robot launch still does not
+    # authorize motion; VNC requires a display and an explicit operator.
+    return sys.platform.startswith("linux") and has_module("Raspbot_Lib")
+
+
+def resolve_local_person_weights(value):
+    """Only an existing local model; do not download or guess a model class."""
+    p = Path(value).expanduser()
+    candidates = (p,) if p.is_absolute() else (REPO_ROOT / p, Path.cwd() / p)
+    for candidate in candidates:
+        if candidate.is_file() and candidate.suffix.lower() in (".pt", ".onnx"):
+            return candidate.resolve()
+    raise ValueError("사람 인식용 로컬 .pt/.onnx 모델 파일을 찾을 수 없습니다: " + str(value))
+
+
+def default_person_weights():
+    # Search only the conventional COCO person model name in known locations.
+    for directory in (REPO_ROOT, REPO_ROOT / "dataset", REPO_ROOT / "models",
+                      HERE, Path.cwd(), Path.home()):
+        p = directory / "yolov8n.pt"
+        if p.is_file():
+            return p.resolve()
+    return None
+
+
+def read_wheel_map(args):
+    """Require the operator's verified FL RL FR RR mapping; no default signs."""
+    ids = args.motor_ids
+    signs = args.wheel_signs
+    if ids is None:
+        ids = [int(v) for v in input(
+            "검증한 모터 ID 4개 (좌전 좌후 우전 우후, 공백 구분): ").split()]
+    if signs is None:
+        signs = [int(v) for v in input(
+            "검증한 전진 모터 극성 4개 (+1/-1, 같은 순서): ").split()]
+    if len(ids)!=4 or sorted(ids) not in ([0,1,2,3],[1,2,3,4]):
+        raise ValueError("모터 ID 4개가 서로 달라야 합니다 (0~3 또는 1~4).")
+    if len(signs)!=4 or any(v not in (-1,1) for v in signs):
+        raise ValueError("모터 극성은 각 바퀴에 +1 또는 -1이어야 합니다.")
+    return list(ids), list(signs)
+
+
+def vnc_guard_launch(args):
+    """F5 entry point: preview without motors, then opt-in measured pulse trial.
+
+    No implicit enable, guessed stopping values, or open-loop position from PWM.
+    The same camera_run implementation enforces the existing checks.
+    """
+    import os
+    print("\n=== RASPBOT V2 / VNC 방호 테스트 ===", flush=True)
+    if not robot_launch_environment():
+        raise ValueError("Raspbot_Lib가 있는 로봇 Linux 환경에서 실행하세요. PC는 --sim 또는 --preflight.")
+    missing = [name for name in ("cv2", "numpy") if not has_module(name)]
+    if not args.front_only and args.rear_source == "picam" and not has_module("picamera2"):
+        missing.append("picamera2")
+    if missing:
+        raise ValueError("카메라/좌표 모듈 없음: " + ", ".join(missing))
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise ValueError("VNC 데스크톱에서 실행하세요. 화면 연결 없음: 모터는 구동하지 않습니다.")
+    print("다른 모터 제어 프로그램(main.py, cutin_test.py 등)을 모두 종료하고, "
+          "시험 구역을 비우세요. 첫 화면은 모터를 전혀 구동하지 않습니다.", flush=True)
+
+    preview = copy(args)
+    preview.camera, preview.camera_drive = True, False
+    preview.guided_setup = preview.manual_world_x = False
+    # An explicitly requested ultrasonic diagnostic remains available; default
+    # preview is camera-only to avoid GPIO ownership conflicts before setup.
+    if not preview.lane_only:
+        if preview.weights:
+            weights = resolve_local_person_weights(preview.weights)
+        else:
+            local = default_person_weights()
+            if local is not None:
+                print(f"로컬 사람 인식 모델: {local}", flush=True)
+                weights = local
+            else:
+                value = input("사람 인식 모델 경로(.pt/.onnx), Enter=차선만 확인: ").strip()
+                weights = resolve_local_person_weights(value.strip('"')) if value else None
+        if weights is not None and not has_module("ultralytics"):
+            raise ValueError("ultralytics가 없어 사람 인식 시험을 할 수 없습니다.")
+        preview.weights = None if weights is None else str(weights)
+        preview.lane_only = weights is None
+    print("카메라 미리보기 시작. 카메라 창에서 q 또는 Esc로 종료. MOTOR=OFF", flush=True)
+    if preview.lane_only:
+        print("차선 확인 전용: 사람 인식 모델 없이는 실제 방호 시험으로 넘어가지 않습니다.", flush=True)
+    # Keep preview and physical trial CSVs separate.
+    path = Path(args.csv)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    preview.csv = str(path.with_name(path.stem + "_preview" + (path.suffix or ".csv")))
+    result = camera_run(preview, drive=False)
+    if result != 0 or preview.lane_only or preview.front_only:
+        print("미리보기 종료. 실제 구동 없음. 실제 시험은 양쪽 카메라와 사람 모델 필요.", flush=True)
+        return result
+    print("미리보기 종료. 실물 시험은 모형 작업자만 사용합니다. "
+          "실측 X, 정지 성능, 모터 방향을 확인할 수 없다면 종료하세요.", flush=True)
+    if input("실측값을 입력해 감독형 방호 시험을 준비하려면 DRIVE, 그 외는 종료: ").strip() != "DRIVE":
+        print("종료: 모터 구동 없음.", flush=True)
+        return 0
+    if not has_module("gpiozero"):
+        raise ValueError("우측 초음파 점검에 필요한 gpiozero 없음; 실제 시험 차단.")
+    drive_args = copy(args)
+    drive_args.weights = preview.weights
+    drive_args.csv = str(path)
+    drive_args.camera, drive_args.camera_drive = False, True
+    drive_args.lane_only = drive_args.front_only = False
+    drive_args.manual_world_x = drive_args.guided_setup = True
+    drive_args.right_ultrasonic = True
+    drive_args.motor_ids, drive_args.wheel_signs = read_wheel_map(drive_args)
+    print("실측 설정 단계: VERIFIED → 수치 입력 → ENABLE → READY. "
+          "모든 입력은 이 실행에만 적용되며 config.py는 변경하지 않습니다.", flush=True)
+    print("각 주행 단계에서 실제 로봇 X(cm)와 GO를 입력합니다. "
+          "Q 또는 Ctrl+C로 중지. 위험 해제 후 복귀하지 않습니다.", flush=True)
+    return camera_run(drive_args, drive=True)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     group=p.add_mutually_exclusive_group()
-    group.add_argument('--preflight',action='store_true',help='Inspect configuration and dependencies without motion (default)')
+    group.add_argument('--preflight',action='store_true',help='Inspect configuration and dependencies without motion')
+    group.add_argument('--vnc',action='store_true',help='Interactive preview and supervised guard setup (robot default)')
     group.add_argument('--axis-check',action='store_true',help='Single supervised empty-area calibrated axis pulse')
     group.add_argument('--demo','--sim',dest='demo',action='store_true',help='Independent synthetic protection trial; no hardware')
     group.add_argument('--motor-check',action='store_true',help='Supervised lifted-wheel direction check')
@@ -1385,6 +1520,19 @@ def main():
     args=p.parse_args()
     if args.demo_geometry and not args.mq_replay:
         p.error("--demo-geometry applies only to --mq-replay")
+    explicit_mode = any((args.preflight, args.vnc, args.demo, args.motor_check,
+                         args.axis_check, args.hardware, args.camera_view,
+                         args.rear_camera, args.inspect_calib, args.camera,
+                         args.camera_drive, args.input, args.ultrasonic_test,
+                         args.mq_guard_test, args.mq_guard_drive, args.mq_monitor,
+                         args.mq_check, args.mq_replay))
+    if args.vnc or (not explicit_mode and robot_launch_environment()):
+        try:
+            return vnc_guard_launch(args)
+        except (ValueError, TypeError, KeyError, ImportError, RuntimeError,
+                OSError, KeyboardInterrupt, EOFError) as exc:
+            print("VNC TEST STOP:", repr(exc), file=sys.stderr, flush=True)
+            return 2
     if args.mq_guard_test or args.mq_guard_drive:
         if args.mq_guard_drive and (args.motor_ids is None or args.wheel_signs is None):
             p.error("--mq-guard-drive requires verified --motor-ids and --wheel-signs")
@@ -1415,7 +1563,7 @@ def main():
             print("ULTRASONIC TEST STOP:", exc, file=sys.stderr)
             return 2
     if args.preflight or not any((args.demo,args.motor_check,args.axis_check,args.hardware,args.camera_view,args.rear_camera,args.inspect_calib,args.camera,args.camera_drive,args.input)):
-        print("No motor mode selected. Use --mq-guard-test for live approach diagnostics; --help for modes.",flush=True)
+        print("Read-only preflight. On the robot, F5 starts VNC preview; --vnc explicitly selects it.",flush=True)
         return preflight(args)
     if args.inspect_calib or args.camera_view or args.rear_camera or args.camera or args.camera_drive:
         try:

@@ -27,7 +27,12 @@ def resolve_front_calibration(path=None):
     elif path is not None and name.is_file():
         candidates = (name,)
     else:
-        candidates = (here.parent / "coordinate" / name, here / name)
+        candidates = (
+            here.parent / "manual" / "mode1_team" / name,
+            here.parent / "manual" / "model_team" / name,
+            here.parent / "coordinate" / name,
+            here / name
+        )
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -59,6 +64,8 @@ class RearCalibration:
     H_worker: object
     image_size: tuple
     path: Path
+    ground: object
+    worker_ground: object
 
 
 def resolve_rear_calibration(path=None):
@@ -70,11 +77,35 @@ def resolve_rear_calibration(path=None):
     elif path is not None and name.is_file():
         candidates = (name,)
     else:
-        candidates = (here.parent / "coordinate" / name, here / name)
+        candidates = (here.parent / "coordinate" / name,
+                      here.parent / "avoidance_rear" / name,
+                      here / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
     raise FileNotFoundError(f"rear calibration missing: {name}; expected {candidates[0]}")
+
+
+def load_ground_h_provider():
+    """Load the shared helper from the repository, not an unrelated module."""
+    here = Path(__file__).resolve().parent
+    candidates = (here.parent / "coordinate" / "ground_h.py",
+                  here.parent / "avoidance_rear" / "ground_h.py",
+                  here / "ground_h.py")
+    filename = next((p for p in candidates if p.is_file()), None)
+    if filename is None:
+        raise FileNotFoundError(f"ground_h.py missing; expected {candidates[0]}")
+    key = "_avoidance_ground_h_provider"
+    existing = sys.modules.get(key)
+    if existing is not None and Path(existing.__file__).resolve() == filename.resolve():
+        return existing.GroundH
+    spec = importlib.util.spec_from_file_location(key, filename)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {filename}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sys.modules[key] = module
+    return module.GroundH
 
 
 def load_rear_calibration(path=None):
@@ -94,7 +125,16 @@ def load_rear_calibration(path=None):
         size = (int(w), int(h))
     if size != tuple(cfg.REAR_COORDINATE_IMAGE_SIZE):
         raise ValueError(f"rear calibration resolution {size} differs from configured {cfg.REAR_COORDINATE_IMAGE_SIZE}")
-    return RearCalibration(matrices[0], matrices[1], size, filename)
+    GroundH = load_ground_h_provider()
+    ground = GroundH(filename, key="H")
+    worker_ground = GroundH(filename, key="H_worker")
+    for projector, matrix in zip((ground, worker_ground), matrices):
+        if ((projector.w, projector.h) != size or
+                not np.array_equal(projector.H, matrix) or
+                projector.sign not in (-1, 1)):
+            raise ValueError("invalid or changed rear projection calibration")
+    return RearCalibration(matrices[0], matrices[1], size, filename,
+                           ground, worker_ground)
 
 
 def project_rear_pixel(calibration, u, v, *, frame_size, worker=False):
@@ -111,29 +151,63 @@ def project_rear_pixel(calibration, u, v, *, frame_size, worker=False):
     w, h = calibration.image_size
     if not all(map(math.isfinite, (u, v))) or not (0 <= u < w and 0 <= v < h):
         raise ValueError("rear pixel outside image")
-    H = calibration.H_worker if worker else calibration.H
-    point = H @ np.asarray([u, v, 1.0])
-    if not np.isfinite(point).all() or abs(point[2]) < 1e-9:
-        raise ValueError("rear pixel near projective horizon")
-    a, b = point[:2] / point[2]
-    if not all(map(math.isfinite, (a, b))):
-        raise ValueError("invalid projected rear point")
-    return float(a), float(b)
+    projector = calibration.worker_ground if worker else calibration.ground
+    # GroundH rejects the opposite side of the projective horizon.
+    result = projector.point(u, v)
+    if result is None or not all(map(math.isfinite, result)):
+        raise ValueError("rear pixel outside valid ground projection")
+    return result
 
 
-def rear_display_to_calibration_pixel(u, v, *, frame_size):
-    """Upright (180-degree rotated) detection pixel -> unrotated NPZ pixel."""
+def rear_display_to_calibration_pixel(u, v, *, frame_size, uses_rotated_image=None):
+    """Upright detection pixel -> the confirmed NPZ image orientation."""
+    if uses_rotated_image is None:
+        uses_rotated_image = cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE
     w, h = frame_size
     u, v = float(u), float(v)
     if not all(map(math.isfinite, (u, v))) or not (0 <= u < w and 0 <= v < h):
         raise ValueError("rear display pixel outside image")
     if tuple(frame_size) != tuple(cfg.REAR_COORDINATE_IMAGE_SIZE):
         raise ValueError("rear display resolution mismatch")
-    if cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE is None:
+    if type(uses_rotated_image) is not bool:
         raise ValueError("rear calibration image orientation unverified")
-    if cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE is False:
+    if uses_rotated_image is False:
         return w - 1 - u, h - 1 - v
     return u, v
+
+
+def project_rear_worker_box(calibration, box, *, frame_size, uses_rotated_image=None):
+    """Project an upright bbox foot point; None if clipped/unprojectable.
+
+    Output is calibration-local only. Apply neither a second homography
+    nor an unverified camera-to-robot transform to this result.
+    """
+    if tuple(frame_size) != calibration.image_size:
+        raise ValueError("rear image resolution mismatch")
+    orientation = (cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE
+                   if uses_rotated_image is None else uses_rotated_image)
+    if type(orientation) is not bool:
+        raise ValueError("rear calibration image orientation unverified")
+    x1, y1, x2, y2 = map(float, box)
+    w, h = frame_size
+    if (not all(map(math.isfinite, (x1, y1, x2, y2))) or
+            not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h)):
+        raise ValueError("invalid rear worker bounding box")
+    edge = cfg.REAR_GROUND_EDGE_PX
+    if y2 >= h - edge:
+        return None
+    if orientation:
+        result = calibration.worker_ground.box(x1, y1, x2, y2, edge=edge)
+    else:
+        # The foot is the bottom of the upright detection box, not of the
+        # raw upside-down box. Map that single pixel before projection.
+        u, v = rear_display_to_calibration_pixel(
+            (x1 + x2) / 2, y2, frame_size=frame_size,
+            uses_rotated_image=False)
+        result = calibration.worker_ground.point(u, v)
+    if result is None or not all(map(math.isfinite, result)):
+        return None
+    return result
 
 
 def rear_local_to_robot(a, b):
@@ -502,8 +576,9 @@ class TeamMQReader:
     Preserve the payload untouched; guard inputs still need their source t.
     The caller owns the MQ instance and must use it on its owning thread.
     """
-    def __init__(self, mq, cache, recv_fn, *, clock=time.monotonic):
+    def __init__(self, mq, cache, recv_fn, *, clock=time.monotonic, check_fn=None):
         self.mq, self.cache, self.recv_fn, self.clock = mq, cache, recv_fn, clock
+        self.check_fn = check_fn
 
     def read(self, topic):
         data = self.recv_fn(self.mq, self.cache, topic,
@@ -519,13 +594,92 @@ class TeamMQReader:
                 pass
         fresh = (data is not None and age is not None
                  and 0 <= age <= cfg.MQ_TRANSPORT_TIMEOUT)
-        return {"topic": topic, "fresh": fresh, "publication_age_s": age,
-                "data": data if fresh else None}
+        errors = []
+        if fresh and self.check_fn is not None:
+            if not isinstance(data, dict):
+                errors = ["payload is not an object"]
+            else:
+                try:
+                    errors = list(self.check_fn(topic, data))
+                except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                    errors = [f"schema check failed: {exc}"]
+        return {"topic": topic, "fresh": fresh,
+                "schema_valid": None if not fresh or self.check_fn is None else not errors,
+                "schema_errors": errors, "publication_age_s": age,
+                "data": data if fresh and not errors else None}
 
     def receive(self, mq, cache, topic):
         if mq is not self.mq or cache is not self.cache:
             raise ValueError("MQ reader instance/cache mismatch")
         return self.read(topic)["data"]
+
+
+def team_payload_preview(states, *, line_y=None, road_side=None):
+    """Passive preview of the strict WORKERS/LANE/ULTRASONICS/TARGET schema.
+
+    No synthesized acquisition timestamp, velocity, heading or corridor-clear.
+    Candidates are ranked by *current signed distance only* when a boundary
+    is configured. TARGET's velocity belongs only to its own ID.
+    This is not a motion decision or a certified sensor-valid flag.
+    """
+    def payload(name):
+        state = states.get(name, {})
+        if not isinstance(state, dict) or state.get("fresh") is not True:
+            return {}
+        if state.get("schema_valid") is False:
+            return {}
+        data = state.get("data")
+        return data if isinstance(data, dict) else {}
+
+    def number(v):
+        return (isinstance(v, (int, float)) and not isinstance(v, bool)
+                and math.isfinite(v))
+
+    workers, lane = payload("WORKERS"), payload("LANE")
+    sonar, target = payload("ULTRASONICS"), payload("TARGET")
+    rows, ids, batch_valid = [], set(), True
+    items = workers.get("workers")
+    if not isinstance(items, list):
+        batch_valid = False
+    else:
+        for row in items:
+            if (not isinstance(row, dict) or type(row.get("id")) is not int
+                    or row["id"] in ids or not number(row.get("x"))
+                    or not number(row.get("y"))):
+                batch_valid = False
+                break
+            ids.add(row["id"])
+            x, y = float(row["x"]), float(row["y"])
+            rec = dict(id=row["id"], x=x, y=y,
+                       left_outer_signed_distance=cfg.LEFT_TAPE_OUTER_Y-y,
+                       right_outer_signed_distance=y-cfg.RIGHT_TAPE_OUTER_Y)
+            if (road_side in (-1,1) and number(line_y)
+                    and math.isclose(line_y, road_side*cfg.BOARD_WIDTH/2, abs_tol=1e-9)):
+                rec["signed_distance"] = road_side*(line_y-y)
+                rec["in_20cm_zone"] = rec["signed_distance"] <= .20
+            rows.append(rec)
+    nearest = None
+    if not batch_valid:
+        rows = []
+    elif rows and all("signed_distance" in row for row in rows):
+        nearest = min(rows, key=lambda r:(r["signed_distance"],r["id"]))["id"]
+
+    right_m = sonar.get("side_d")
+    # 4 m is the sensor limit and cannot establish a clear measurement;
+    # zero is ambiguous and must not be treated as valid clearance.
+    right_cm = float(right_m)*100.0 if number(right_m) and 0 <= right_m <= 4 else None
+    near = None if right_cm is None or right_cm >= 400 else right_cm <= cfg.ULTRASONIC_ALERT_DISTANCE_CM
+
+    return dict(worker_batch_valid=batch_valid, workers=rows,
+                nearest_by_signed_distance_id=nearest,
+                ranking="current_signed_distance_only",
+                robot_y=lane.get("robot_y"), robot_d=lane.get("robot_d"),
+                lane_detected=lane.get("lane_detected"),
+                target=target or None,
+                right_reported_distance_cm=right_cm,
+                reported_near_5cm=near,
+                source_measurement_validated=False,
+                motion_authorized=False)
 
 
 class MQGuardAdapter:
@@ -568,8 +722,10 @@ class MQGuardAdapter:
         if publish:
             # Topic is known; speed units, coordinate frame and receiver behavior
             # remain unspecified. Never publish an unverified motion message.
-            raise ValueError("CUTIN publication needs confirmed receiver/target/speed contract")
-        reader = TeamMQReader(mq, cache, recv)
+            raise ValueError("no guard output topic in current FIELDS; receiver contract required")
+        reader = TeamMQReader(mq, cache, recv, check_fn=getattr(topics, "check", None))
+        # Strict FIELDS omits source timestamps and heading. step() will reject
+        # that incomplete input, never synthesize fields to enable drive.
         return cls(bridge,mq=mq,cache=cache,recv_fn=reader.receive,
             worker_topic=None if separate is not None else _topic_from_module(topics,cfg.MQ_WORKER_TOPIC_NAME),
             worker_topics=separate,robot_topic=_topic_from_module(topics,cfg.MQ_ROBOT_TOPIC_NAME),

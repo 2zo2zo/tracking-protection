@@ -128,7 +128,8 @@ FRONT_TILT_SETTING = 10
 # Old files remain optional comparison references, never automatic fallbacks.
 FRONT_LEGACY_CALIBRATIONS = ("calib.npz", "calib_board.npz")
 FRONT_BOARD_CALIBRATION = "calib_board.npz"
-REAR_CALIBRATION = "calib_rear.npz"
+REAR_CALIBRATION = "calib_rear_share.npz"
+REAR_GROUND_EDGE_PX = 4  # reject feet clipped at image bottom
 COORDINATE_IMAGE_SIZE = (640, 480)  # front, kept for existing modules
 FRONT_COORDINATE_IMAGE_SIZE = COORDINATE_IMAGE_SIZE
 REAR_COORDINATE_IMAGE_SIZE = (1280, 720)
@@ -146,8 +147,9 @@ REAR_CAMERA_PITCH_DEG = -8.0  # downward, approximate
 REAR_CAMERA_YAW_DEG = 180.0
 REAR_CAMERA_ROLL_DEG = 0.0  # approximate after upright-image correction
 REAR_IMAGE_ROTATION_DEG = 180
-# User confirmed calibration uses the unrotated raw image.
-REAR_CALIBRATION_USES_ROTATED_IMAGE = False
+# Previous NPZ was raw; the new shared NPZ has no orientation metadata.
+# None until the new calibration capture orientation is confirmed.
+REAR_CALIBRATION_USES_ROTATED_IMAGE = None
 REAR_ORIGIN_OFFSET_LANE = None
 REAR_COORDINATE_FRAME_VERIFIED = False
 # Camera origin relative to chassis centre in lane axes, measured in metres.
@@ -179,28 +181,47 @@ CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
 
-# 7. Team MQ interface. Names are attributes in communication.topics.
-# Actual topic constants from communication/topics.py. Separate camera topics
-# are not defined; upstream must combine the two cameras into a worker batch.
-MQ_WORKER_TOPIC_NAME = "WORKER"
+# 7. Team MQ interface
+# communication/topics.py 최신 통신 규격 기준
+# 거리: m, 속도: m/s
+# X: 로봇 앞쪽 +, Y: 차선 중심 기준 왼쪽 +
+
+MQ_WORKER_TOPIC_NAME = "WORKERS"
 MQ_FRONT_WORKER_TOPIC_NAME = None
 MQ_REAR_WORKER_TOPIC_NAME = None
-MQ_ROBOT_TOPIC_NAME = "LANE"
-MQ_ULTRASONIC_TOPIC_NAME = "ULTRASONIC"
-# Confirmed names, but the CUTIN speed/target contract is not verified.
-MQ_GUARD_OUTPUT_TOPIC_NAME = "CUTIN"
-MQ_MONITOR_TOPIC_NAMES = (
-    "WORKER", "LANE", "OBSTACLE", "ULTRASONIC",
-    "TRACKING", "PREDICTION", "REIDENT", "CUTIN", "AVOIDANCE", "MODE",
-)
-MQ_TRANSPORT_TIMEOUT = 0.3  # team interface.recv validity (publication age)
-MQ_SIDE_D_UNIT = None  # "cm", "m", or "mm" only after sender confirms
-# Do not infer a signed lane-centre pose from robot_d without its definition.
 
+MQ_ROBOT_TOPIC_NAME = "LANE"
+MQ_ULTRASONIC_TOPIC_NAME = "ULTRASONICS"
+MQ_TARGET_TOPIC_NAME = "TARGET"
+
+# 방호 제어 출력 토픽은 현재 미확정
+MQ_GUARD_OUTPUT_TOPIC_NAME = None
+
+MQ_MONITOR_TOPIC_NAMES = (
+    "WORKERS",
+    "LANE",
+    "CAR",
+    "CONES",
+    "ULTRASONICS",
+    "TARGET",
+    "MODE",
+)
+
+# 통신 데이터 유효시간 [s]
+MQ_TRANSPORT_TIMEOUT = 0.3
+
+# 우측 초음파 센서 거리 단위 [m]
+MQ_SIDE_D_UNIT = "m"
+
+# 센서 및 작업자 데이터 유효시간
 MQ_MAX_AGE = MAX_AGE
 MQ_ULTRASONIC_MAX_AGE = MAX_AGE
-MQ_REAR_COMMON_FRAME_VERIFIED = False  # upstream rear/fused coordinates registered
-MQ_PUBLISH_ENABLED = False  # team output schema and receiver must be verified
+
+# 후방 카메라 좌표계 검증 여부
+MQ_REAR_COMMON_FRAME_VERIFIED = False
+
+# 방호 제어 메시지 송신 허용 여부
+MQ_PUBLISH_ENABLED = False
 
 # 8. 기존 시뮬레이션 기준값 (실물에 자동 적용하지 않음)
 SIMULATION_BASELINE = {

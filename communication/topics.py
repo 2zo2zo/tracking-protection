@@ -11,6 +11,10 @@ ULTRASONICS = "sensor.ultrasonics"
 
 # 작업자 추적 및 예측
 TARGET = "tracking.target"
+WORKER_POSITION = "tracking.worker_position"
+WORKER_VISIBLE = "tracking.worker_visible"
+WORKER_LINE_DISTANCE = "tracking.worker_line_distance"
+WORKER_LINE_TIME = "tracking.worker_line_time"
 
 # 판단 데이터
 MODE = "decision.mode"
@@ -45,6 +49,15 @@ FIELDS = {
         "target_vx": SPEED,
         "target_vy": SPEED,
         "target_src": {"meas", "pred"},      # 측정 / 예측
+    },
+    # 추적 중인 작업자 전원 (가려진 작업자 포함). 토픽마다 정보 하나. t와 id가 같으면 같은 순간의 같은 작업자
+    # t = 추적 결과의 시간 [s]. id는 WORKERS의 id와 다른 번호
+    WORKER_POSITION: {"t": (0, math.inf), "workers": [{"id": int, "x": SEEN, "y": SEEN}]},      # x 로봇 기준, y 차선 가운데가 0
+    WORKER_VISIBLE: {"t": (0, math.inf), "workers": [{"id": int, "visible": bool}]},            # False = 가려져서 위치를 예측 중
+    WORKER_LINE_DISTANCE: {"t": (0, math.inf), "workers": [{"id": int, "dist_to_line": DIST}]},     # 1, 2차로 사이 라인까지 [m]
+    WORKER_LINE_TIME: {             # 라인에 닿기까지 [s]. 0 이미 넘음, None 라인으로 다가오지 않음
+        "t": (0, math.inf),
+        "workers": [{"id": int, "time_to_line": (0, math.inf)}],
     },
     MODE: {"mode": {"STOP", "MANUAL", "AUTO"}},
     VEHICLE_RISK: {                 # 1차로 뒤에서 오는 차량. level 0이면 나머지는 None

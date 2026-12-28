@@ -158,12 +158,12 @@ class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; a
 | `LOST_SEC` | 0.15 s | 차선을 이 시간까지 놓친 것은 직전 명령을 유지하고, 넘으면 HOLD |
 | `V_SEARCH` | 0.05 m/s | 복귀 중 차선 찾기 횡속도 |
 | `LANE_WIDTH` | 0.58 m | `lane_width`가 없을 때 (coordinate.LANE_WIDTH) |
-| `AVOID_DIST` | 0.40 m | 카메라에서 라바콘까지 이 거리 안이면 회피 시작 |
+| `AVOID_DIST` | 0.30 m | 카메라에서 라바콘까지 이 거리 안이면 회피 시작 |
 | `CONE_GAP` | 0.05 m | 지나갈 때 로봇과 라바콘 사이 틈 |
 | `CONE_HALF` | 0.057 m | 라바콘 반폭 (바닥판 8×8 cm의 대각선 절반) |
 | `ROBOT_HALF_W` / `ROBOT_HALF_L` | 0.083 / 0.105 m | 로봇 폭 / 길이의 절반 |
 | `PATH_MARGIN` / `LINE_GAP` | 0.02 / 0.02 m | 지나갈 길의 여유 / 반대쪽 라인과 남길 틈 |
-| `PASS_EXTRA` | 0.25 m | 다 지나갔다고 보기 전에 더 가는 거리. 속도 오차에 대한 여유 |
+| `PASS_EXTRA` | 0.20 m | 다 지나갔다고 보기 전에 더 가는 거리. 속도 오차에 대한 여유 |
 | `BLOCK_SEC` | 1.0 s | 비킬 자리가 없어 멈춘 뒤 라바콘이 이 시간 동안 안 보이면 다시 주행 |
 | `PWM_MIN` | 0 (미측정) | 바퀴가 돌기 시작하는 최소 PWM. 0이면 보정 안 함. `test_pwm.py`로 측정 |
 | `PWM_PER_MPS_X` / `PWM_PER_MPS_Y` / `PWM_PER_RADPS` | 400 / 400 / 120 (임시) | 전진 / 횡이동 / 회전 속도당 `PWM_MIN` 위로 더할 PWM. `test_speed.py`로 측정 |

@@ -154,13 +154,13 @@ def main():
     # 6) 지나가는 중 방호 시작 → 방호가 먼저. 끝나면 라바콘에 닿지 않고 복귀
     w = ConeWorld((2.0, home), x=1.0)
     guard = lambda k: (170 <= k < 200, False, (0.0, 0.0))
-    t, s, ret = run("6. 회피 중 방호", w, 460, guard=guard)
+    t, s, ret = run("6. 회피 중 방호", w, 340, guard=guard)
     assert "PASS" in s[:s.index("YIELD")] and ret and s[-1] == "DRIVE", s
     assert w.gap > 0.03 and abs(w.y - home) < 0.03, (w.gap, w.y)
 
     # 7) 라바콘이 차선 끝 근처: 지나가는 중이나 직후에 방향이 바뀌어도 닿지 않음
     print("\n== 7. 차선 끝 근처의 라바콘")
-    for x in (1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4):
+    for x in (2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 3.0):
         w = ConeWorld((x, home), x=1.0)
         t, s, _ = run(f"   라바콘 x = {x}", w, 700)
         assert -1 in t.dirs and w.gap > 0.03, (x, t.dirs, s, w.gap)
@@ -177,7 +177,7 @@ def main():
 
     # 8) 지나가는 중 차선을 놓침 → 정지 → 다시 보이면 이어서 회피
     w = ConeWorld((2.0, home), x=1.0)
-    t, s, _ = run("8. 회피 중 차선 놓침", w, 460, hide=lambda k: 190 <= k < 210)
+    t, s, _ = run("8. 회피 중 차선 놓침", w, 340, hide=lambda k: 190 <= k < 210)
     assert "HOLD" in s and s[-1] == "DRIVE" and w.gap > 0.03, (s, w.gap)
 
     # 9) 오른쪽 라인을 따라가면 왼쪽(라인 안쪽)으로 피함

@@ -14,7 +14,8 @@
 #     tracker = LineTracker()                              # 왼쪽 라인, d0 = 0.15 m
 #     cmd, status = tracker.update(front, rear, takeover, resume, guard_cmd, dt)
 #     front, rear = 전방·후방 카메라를 각각 coordinate.py 로 처리한 res.robot 그대로.
-#     진행 방향의 카메라만 쓴다 (전진 = front, 후진 = rear). 안 쓰는 쪽은 처리하지 않고 None 을 넣어도 됨
+#     진행 방향의 카메라를 쓴다 (전진 = front, 후진 = rear). 차선 끝 가까이에서 그 카메라가 라인을 놓치면
+#     반대쪽 카메라로 옆 위치·헤딩을 재므로 매번 둘 다 넣을 것. 반대쪽이 None 이면 라인을 놓친 곳에서 바로 방향을 바꿈
 #     라바콘 회피: front = {**res.robot, "cone": cone.find_cone(...)}  (rear 도 같음. 없거나 못 봤으면 None)
 #     if cmd is not None:                                  # None = 방호 중, 방호 명령 사용
 #         for wheel, v in to_pwm(cmd).items():             # from mecanum import bot, MOTOR
@@ -46,10 +47,13 @@ V_LAT_MAX = 0.15                     # 횡이동 최대 속도 [m/s]
 WZ_MAX = 0.8                         # 회전 최대 속도 [rad/s]
 ACC_MAX = 0.5                        # vx, vy 변화율 제한 [m/s^2] (0 → 0.15 m/s 에 0.3초)
 ALPHA_MAX = 2.0                      # wz 변화율 제한 [rad/s^2]
-X_END = 0.80                         # 진행 방향 라인이 이 거리[m]보다 짧게 보이면 차선 끝.
+X_END = 0.80                         # 진행 방향 라인이 이 거리[m]보다 짧게 보이면 차선 끝이 가까움 → 남은 거리를 세기 시작.
                                      # coordinate.py 는 0.35 m 부터 0.3 m 이상 이어져야(약 0.65 m) 차선으로 인정하므로 그보다 커야 함
+END_STOP = 0.15                      # 카메라(로봇 앞뒤 끝)에서 차선 끝까지 이만큼 남으면 방향 반전 [m]. 엔코더가 없으므로 실차는 0.25 부터
+X_LEARN = 1.5                        # 라인이 이보다 짧게 보이면(coordinate.py 의 상한 1.8 보다 작게) 실제 속도를 배움 [m]
+X_SKIP = 0.10                        # 방향을 바꾼 뒤 이만큼은 가속과 카메라 지연 때문에 배우지 않음. 배우는 최소 거리이기도 함 [m]
 LOST_SEC = 0.15                      # 차선을 이 시간[s]까지 놓친 것은 직전 명령으로 넘기고, 넘으면 HOLD
-END_FRAMES = 5                       # 차선 끝으로 보기 위한 연속 프레임 수
+END_FRAMES = 5                       # 차선 끝이 가깝다고(또는 아니라고) 보기 위한 연속 프레임 수
 V_SEARCH = 0.05                      # 복귀 중 차선을 못 찾을 때 되돌아가는 횡속도 [m/s]
 LANE_WIDTH = 0.58                    # lane_width가 없을 때 쓰는 값 (coordinate.LANE_WIDTH)
 
@@ -114,10 +118,10 @@ def to_pwm(cmd):
 
 def from_rear(robot):
     """후방 카메라의 res.robot → 로봇 기준. 뒤를 보므로 좌우(y, 라바콘 dy)만 뒤집히고, 헤딩 부호는 같다."""
-    if not robot or robot.get("y") is None:
+    if not robot:
         return robot
-    cone = robot.get("cone")
-    return {**robot, "y": -robot["y"], "cone": cone and {**cone, "dy": -cone["dy"]}}
+    y, cone = robot.get("y"), robot.get("cone")          # 라인을 놓친 프레임에도 라바콘은 있을 수 있음
+    return {**robot, "y": None if y is None else -y, "cone": cone and {**cone, "dy": -cone["dy"]}}
 
 
 class LineTracker:
@@ -130,6 +134,9 @@ class LineTracker:
         self.alarm = False           # 복귀 실패로 멈췄을 때 True (차선 다시 보이면 해제)
         self._lost = math.inf        # 차선을 마지막으로 본 뒤 지난 시간 [s]
         self._end_count = 0
+        self._left = None            # 차선 끝까지 남은 거리 [m], 진행 방향 카메라 기준. None = 아직 멂
+        self._learn = [None, 0.0]    # 배우기 시작한 때의 x_far, 그 뒤(시작 전이면 방향을 바꾼 뒤) 명령한 거리 [m]
+        self._scale = 1.5            # 실제로 간 거리 / 명령한 거리. 배우기 전에는 빨리 간다고 보고 일찍 돎. 방향을 바꿔도 이어서 씀
         self._guard_dy = 0.0         # 방호 중 누적 횡이동 [m] (명령값 적분 — 슬립만큼 오차)
         self._search_dy = 0.0        # 복귀 중 되돌아간 횡이동 [m]
         self._y = None               # 로봇의 옆 위치 추정 [m]. 측정값의 좌우 라인 착각을 가려내는 용도
@@ -146,7 +153,7 @@ class LineTracker:
     # ------------------------------------------------------------------
     def update(self, front, rear=None, takeover=False, resume=False,
                guard_cmd=(0.0, 0.0), dt=0.033):
-        robot = self._fix_side(front if self.direction > 0 else from_rear(rear))     # 진행 방향의 카메라
+        robot = self._fix_side(self._pick(front, from_rear(rear)))
         cmd, status = self._decide(robot, takeover, resume, guard_cmd, dt)
         if self.state in ("HOLD", "YIELD"):  # 다시 시작할 때 보정 상태의 적분항을 새로 쌓게
             self._i_key = None
@@ -164,7 +171,17 @@ class LineTracker:
         self._prev = cmd
         return cmd, status
 
+    def _pick(self, front, rear):
+        """진행 방향의 카메라. 차선 끝 가까이에서 라인을 놓쳤으면 반대쪽 카메라의 옆 위치·헤딩을 대신 쓴다."""
+        ahead, behind = (front, rear) if self.direction > 0 else (rear, front)
+        if self._left is None or (ahead and ahead.get("ok")) or not (behind and behind.get("ok")):
+            return ahead
+        return {**behind, "x_far": None, "cone": (ahead or {}).get("cone")}     # 차선 끝과 라바콘은 진행 방향 것만
+
     def _move(self, dx, dy):
+        if self._left is not None:
+            self._left -= self.direction * dx * self._scale
+        self._learn[1] += self.direction * dx
         if self._y is not None:
             self._y += dy
         if self._cone_x is not None:
@@ -237,6 +254,8 @@ class LineTracker:
         # ③ 차선 소실 → 정지
         if not lane_ok:
             self.state, self._end_count = "HOLD", 0
+            if self._left is not None:                 # 끝 가까이에서 두 카메라 모두 놓침 → 더 가지 않고 돌아감
+                self._turn()
             return DriveCommand(), self._status(False, False)
         self.alarm = False
 
@@ -347,16 +366,33 @@ class LineTracker:
         return DriveCommand(-v_lat * math.sin(psi), v_lat * math.cos(psi), wz), False
 
     def _check_end(self, x_far):
-        self._end_count = self._end_count + 1 if (x_far is not None and x_far < X_END) else 0
-        if self._end_count >= END_FRAMES:
-            self.direction *= -1
-            self._end_count, self._ahead = 0, None
-            # 지나는 중이거나 방금 지나친 라바콘은 이제 진행 방향 카메라의 사각지대에 있을 수 있고,
-            # 계산한 위치는 엔코더가 없어 틀릴 수 있다. 비킨 채면 그대로 다시 지나가고, 라인에 돌아왔으면 서서 찾아본다
-            if self._avoiding:
-                self._assume_blind()
-            elif self._cone_x is not None and 0 < self.direction * self._cone_x < BLIND_X + PASS_EXTRA:
-                self._look = LOOK_SEC
+        """라인이 X_END 보다 짧게 보이면 남은 거리를 세기 시작하고, END_STOP 까지 가면 방향을 바꾼다.
+        라인이 보이는 동안은 잰 값을, 안 보이면 움직인 만큼 뺀 값을 쓴다. 엔코더가 없어 명령한 거리와
+        실제 거리가 다르므로, 라인이 보이는 동안 x_far 가 줄어든 양과 비교해 그 비율(_scale)을 배워 둔다."""
+        if x_far is not None:
+            start, gone = self._learn
+            if x_far < X_LEARN and (gone > X_SKIP if start is None else x_far > start):
+                self._learn = [x_far, 0.0]
+            elif start is not None and gone > X_SKIP:
+                self._scale = max(0.5, min(2.0, (start - x_far) / gone))
+            near = x_far < X_END
+            self._end_count = self._end_count + 1 if near == (self._left is None) else 0
+            if self._end_count >= END_FRAMES:
+                self._end_count, self._left = 0, x_far if near else None
+            elif near and self._left is not None:
+                self._left = x_far
+        if self._left is not None and self._left <= END_STOP:
+            self._turn()
+
+    def _turn(self):
+        self.direction *= -1
+        self._end_count, self._left, self._learn, self._ahead = 0, None, [None, 0.0], None
+        # 지나는 중이거나 방금 지나친 라바콘은 이제 진행 방향 카메라의 사각지대에 있을 수 있고,
+        # 계산한 위치는 엔코더가 없어 틀릴 수 있다. 비킨 채면 그대로 다시 지나가고, 라인에 돌아왔으면 서서 찾아본다
+        if self._avoiding:
+            self._assume_blind()
+        elif self._cone_x is not None and 0 < self.direction * self._cone_x < BLIND_X + PASS_EXTRA:
+            self._look = LOOK_SEC
 
     def _assume_blind(self):
         """라바콘이 사각지대의 가장 먼 끝에 있다고 보고 피함 (더 멀면 카메라에 보여서 고쳐짐)"""

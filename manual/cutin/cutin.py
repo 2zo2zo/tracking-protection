@@ -18,9 +18,9 @@ import time
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_BEHIND, FOLLOW_BLIND, HANDOFF_X, STRAIGHT_CLEAR,
-                     SIDE_AWAY, BESIDE_X, BACK_TIME, BACK_MORE,
-                     VIEW_DIST, SEEK_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
+                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_BEHIND, HANDOFF_X, STRAIGHT_CLEAR,
+                     SIDE_AWAY, BESIDE_X, BACK_TIME,
+                     SAFE_TIME, KEEP_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
 from .rear import RearWatch
 from .receive import TOPICS, Receiver
 from .tracker import WorkerTracker
@@ -49,10 +49,10 @@ class CutIn:
         self._t = self._seen_t = None   # 마지막 프레임 시간, 차선이 마지막으로 보인 시간 [s]
         self._lane_ok = 0         # 유실 후 연속 정상 인식 프레임 수
         self._back_t = 0.0        # 물러나기 시작한 시간 [s]
-        self._seek_t = 0.0        # 작업자를 찾기 시작한 시간 [s]
+        self._cam_t = 0.0         # 끼어드는 작업자를 카메라로 마지막에 본 시간 [s]
+        self._safe_t = None       # 멈춰 기다리는 동안 안전한 작업자만 보이기 시작한 시간 [s]
         self._clock = 0.0         # 마지막으로 받은 정상 시간 [s]
         self._ox = 0.0            # 끼어들기 시작 뒤 앞으로 간 거리 (명령으로 추정) [m]
-        self._gave_up = False     # 작업자를 다 기다렸고 복귀하는 중
         self._ret = 0             # 복귀 조건 연속 프레임 수
         self._lost = 0            # 작업자 연속 놓침 프레임 수
         self._last_wx = None      # 작업자까지 남은 앞쪽 거리 (TARGET x. 안 들어오는 동안은 로봇이 간 만큼 뺌)
@@ -87,7 +87,6 @@ class CutIn:
         """끼어들기 끝. 찾는 중에 바로 끝내고 싶을 때 직접 불러도 됨."""
         self.state = "IDLE"
         self._forget()
-        self._gave_up = False
         self._avoid.clear()
         return None
 
@@ -95,31 +94,28 @@ class CutIn:
         self.state, self._left, self._start_y = "CUTIN", 0.0, robot_y
 
     def _start_back(self, t):
-        self.state, self._back_t, self._seek_t = "BACK", self._clock, self._clock
+        self.state, self._back_t = "BACK", self._clock
         self._forget()
-        return self._wait_if_none(self._back_cmd(t))
+        return self._back_cmd(t) or Command(None, None, 0.0)
 
-    def _wait_if_none(self, cmd):
-        """더 갈 곳이 없으면 멈춰서 기다림."""
-        if cmd is not None:
-            return cmd
-        self.state = "SEARCH"
+    def _start_search(self):
+        """작업자를 놓침 → 되돌아가지 않고 그 자리에서 기다림."""
+        self.state, self._safe_t = "SEARCH", None
+        self._forget()
         return Command(None, None, 0.0)
 
-    def _after(self, cam, beside, side_y, side_out, robot_y, t):
+    def _after(self, cam, beside, side_y, side_out, robot_y, t, safe):
         """막은 뒤 (BACK·SEARCH·RETURN). None이면 해제했거나, 다시 막으러 감 (state가 CUTIN·GUARD)."""
         if self.state == "BACK" and valid(t) and 0 <= t - self._back_t < BACK_TIME:
             return self._back_cmd(t)                 # 대각선 1초는 끝까지
         if cam:                                      # PPC가 다시 위험하다고 넘김 → 먼저 보호
             self._forget()
-            self._gave_up = False
             self._start_cutin(robot_y)
             return None
         on_line = abs(robot_y - self._lane_y) <= ARRIVE_TOL
-        if beside and (not side_out if self.state == "RETURN"
-                       else self.state != "BACK" and on_line and self.side_d < SIDE_AWAY):
+        if beside and not side_out and (self.state == "RETURN" or self.state == "SEARCH" and on_line):
             self._forget()
-            self.state, self._gave_up = "GUARD", False      # 카메라에 안 보이는 옆에 위험한 작업자
+            self.state = "GUARD"                     # 카메라에 안 보이는 옆에 위험한 작업자
             self._trk.start_side(side_y)
             return None
 
@@ -129,14 +125,16 @@ class CutIn:
             cmd = self._return_cmd(self.side_d)
             self._lost = self._lost + 1 if cmd.speed == 0 else 0
             return cmd if self._lost < WAIT_FRAMES else self._start_back(t)
-        if self._gave_up:                            # 복귀가 막혀서 비켜났음 → 다시 복귀
+        if self.state == "BACK":                     # 비켜났음 → 다시 복귀
             return self._start_return(robot_y, self.side_d)
-        if self._clock - self._seek_t >= SEEK_TIME:  # TARGET이 더 안 들어옴 (안전하거나 못 찾음) → 복귀
-            self._gave_up = True
+        # SEARCH: 안전한 작업자만 계속 보이면 복귀, 아니면 계속 멈춰 있음
+        if not (safe or beside and side_out):
+            self._safe_t = None
+        elif self._safe_t is None:
+            self._safe_t = self._clock
+        elif self._clock - self._safe_t >= SAFE_TIME:
             return self._start_return(robot_y, self.side_d)
-        if self.state == "SEARCH":
-            return Command(None, None, 0.0)
-        return self._wait_if_none(self._back_cmd(t))
+        return Command(None, None, 0.0)
 
     def _start_return(self, robot_y, side_d):   # 복귀 시작. 이미 차선에서 20cm 이상이면 바로 해제
         if self._lane_y - robot_y >= LANE_MARGIN:
@@ -160,12 +158,12 @@ class CutIn:
             self._cmd = Command(None, None, 0.0)
             return self._cmd
         if r.new:
-            self.update(r.target_x, r.target_y, r.lane_y, r.robot_y, time.monotonic(), r.target_id, r.side_d, r.cones, r.rear)
+            self.update(r.target_x, r.target_y, r.lane_y, r.robot_y, time.monotonic(), r.target_id, r.side_d, r.cones, r.rear, r.safe)
         if not (r.side_ok and r.lane_ok):            # 초음파나 차선 메시지가 끊김 (프로그램·카메라 문제) → 정지
             self._cmd = Command(None, None, 0.0)
         return self._cmd
 
-    def update(self, worker_x, worker_y, lane_y, robot_y, t, worker_id, side_d, cones=None, rear=None):
+    def update(self, worker_x, worker_y, lane_y, robot_y, t, worker_id, side_d, cones=None, rear=None, safe=False):
         """매 프레임 호출. 잰 값 [m]:
         worker_x, worker_y  막을 작업자 위치 (TARGET). PPC가 위험하다고 판단한 사람만 넘어옴 → 들어오면 끼어듦. None = 없음
         lane_y   왼쪽 테이프 y      robot_y  로봇 y (None = 차선 유실)
@@ -174,6 +172,7 @@ class CutIn:
         side_d   오른쪽 초음파 거리 (None = 못 잼)
         cones    이번에 본 라바콘 [(앞 x, 로봇 기준 y)] (None = 새 값 없음). 차선을 놓친 동안에도 넘길 것
         rear     이번에 후면 카메라로 본 사람 전원 [(x 로봇 기준, 뒤는 음수, y 차선 기준)] (None = 새 값 없음). use_rear일 때만 씀
+        safe     작업자가 보이는데 모두 안전한지 (차선에서 20cm 초과). 놓친 뒤 멈춰 있을 때 복귀해도 되는지 봄
         추적: 칼만 필터로 작업자 위치·속도를 예측해, 예측과 너무 다른 카메라·초음파 값은 없던 것으로 처리.
         None·NaN·무한대·숫자 아닌 값·True/False, 음수 side_d는 못 잰 값으로 본다 (음수 worker_x는 use_rear일 때만 씀).
         반환: Command 또는 None (해제 상태 → PPC 작업자 추종)."""
@@ -209,7 +208,7 @@ class CutIn:
         cmd = None if valid(robot_y) else self._go_straight(t) or self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
         if cmd is None:
             self.robot_y = robot_y if valid(robot_y) else None
-            cmd = self._judge(worker_x, worker_y, lane_y, robot_y, t, worker_id)
+            cmd = self._judge(worker_x, worker_y, lane_y, robot_y, t, worker_id, safe)
             if self.robot_y is not None:
                 self._seen_t = t if valid(t) else None
         cmd = self._around_cones(cmd)
@@ -275,13 +274,13 @@ class CutIn:
     def _back_cmd(self, t):
         """물러나기 명령. 시간이 다 됐으면 None."""
         dt = t - self._back_t if valid(t) else -1.0
-        if not 0 <= dt < BACK_TIME + BACK_MORE:
+        if not 0 <= dt < BACK_TIME:
             return None
-        right = LOOKAHEAD if dt < BACK_TIME \
-            and self._lane_y - self.robot_y < LANE_MARGIN + RETURN_MARGIN else 0.0      # 복귀 줄보다 더 오른쪽으로는 안 감
+        right = LOOKAHEAD \
+            if self._lane_y - self.robot_y < LANE_MARGIN + RETURN_MARGIN else 0.0      # 복귀 줄보다 더 오른쪽으로는 안 감
         return Command(-LOOKAHEAD, self.robot_y - right, NORMAL_SPEED)
 
-    def _judge(self, worker_x, worker_y, lane_y, robot_y, t, worker_id):
+    def _judge(self, worker_x, worker_y, lane_y, robot_y, t, worker_id, safe):
         """이번 프레임에 잰 값으로 상태와 명령을 정함."""
         side_d = self.side_d
         if not valid(robot_y):                      # 차선 유실 → 정지, 카운트·마지막 작업자 초기화 (state 유지)
@@ -307,7 +306,7 @@ class CutIn:
         self.gap = None if seen_y is None else robot_y - seen_y
 
         if self.state in ("BACK", "SEARCH", "RETURN"):
-            cmd = self._after(cam, beside, side_y, side_out, robot_y, t)
+            cmd = self._after(cam, beside, side_y, side_out, robot_y, t, safe)
             if cmd is not None or self.state == "IDLE":
                 return cmd
 
@@ -322,11 +321,10 @@ class CutIn:
         out = not cam and self.state == "GUARD" and side_out and self.gap > AWAY_GAP
         self._ret = self._ret + 1 if out else 0
         if self._ret >= RETURN_FRAMES:
-            self._gave_up = True                     # 복귀가 막혀 비켜난 뒤에는 찾지 않고 다시 복귀
             return self._start_return(robot_y, side_d)
 
         if cam:
-            self._lost = 0
+            self._lost, self._cam_t = 0, self._clock
             self._last_wx, self._last_wy, self._behind = worker_x, worker_y, worker_x < 0
         elif self.state == "GUARD" and beside:
             self._last_wx, self._last_wy = 0.0, side_y
@@ -334,6 +332,7 @@ class CutIn:
         line = self._lane_y if self._last_wy is None else max(self._lane_y, self._last_wy + SIDE_OFFSET + (REAR_MARGIN if self._behind else 0.0))
         # 바로 앞까지 다가갔었음 (근접 구간 전진·넘겨받기 조건)
         near = self._last_wx is not None and (abs(self._last_wx) if self._behind else self._last_wx) <= HANDOFF_X
+        go_on = near or self._last_wx is not None and self._clock - self._cam_t < KEEP_TIME      # 멀리서 잠깐 안 보인 것 → 멈추지 않고 계속
 
         # 작업자가 아직 앞에 보이는데 옆에 잡힌 것 = 안전하게 서 있는 다른 사람 → 무시하고 계속 전진
         other = beside and side_d >= SIDE_AWAY and cam and abs(worker_x) >= BESIDE_X
@@ -356,13 +355,13 @@ class CutIn:
             elif cam:
                 return Command(worker_x, line, NORMAL_SPEED if self._behind else FAST_SPEED)
             elif self._behind:                       # 후면 카메라 아래로 들어감 → 옆에 올 때까지 뒤로 (지나쳤을 만큼 갔으면 정지)
-                return self._lost_frame(t, Command(-LOOKAHEAD, line, NORMAL_SPEED) if near and self._last_wx < BESIDE_X
+                return self._lost_frame(t, Command(-LOOKAHEAD, line, NORMAL_SPEED) if go_on and self._last_wx < BESIDE_X
                                         else Command(None, None, 0.0))
             else:                                    # 카메라 아래로 들어감 → 초음파가 작업자 옆에 올 때까지만 가고 정지
-                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if near and self._last_wx > -SIDE_BEHIND
+                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if go_on and self._last_wx > -SIDE_BEHIND
                                         else Command(None, None, 0.0))
 
-        # GUARD: 옆에 있으면 정지, 앞서가면 따라가서 다시 옆에 섬
+        # GUARD: 정지. 작업자가 앞서가는 것이 카메라에 보일 때만 따라가서 다시 옆에 섬
         stop = Command(None, None, 0.0)
         if beside and not other:
             self._lost = 0
@@ -370,17 +369,9 @@ class CutIn:
         keep = min(max(line, robot_y - ARRIVE_TOL), robot_y + ARRIVE_TOL)      # 따라가는 동안 옆으로는 조금씩만 (차선을 잘못 봐도 옆으로 멀리 안 감)
         if cam:                                      # 작업자가 앞서감 → 다시 옆까지 전진
             return Command(worker_x, keep, NORMAL_SPEED)
-        if self._behind or self._last_wx is None or self._last_wx <= -FOLLOW_BLIND:      # 어느 쪽인지 모르거나 갈 만큼 감 → 정지
-            return self._lost_frame(t, stop)
-        return self._lost_frame(t, Command(None, keep, NORMAL_SPEED))   # 옆에서 사라짐 → 따라감
+        return self._lost_frame(t, stop)             # 안 보이면 다시 출발하지 않음
 
     def _lost_frame(self, t, cmd):
-        """카메라·초음파 모두 놓친 프레임. 30프레임 연속이면 찾기 시작."""
+        """카메라·초음파 모두 놓친 프레임. 30프레임 연속이면 그 자리에 멈춰서 기다림."""
         self._lost += 1
-        if self._lost >= WORKER_LOST_FRAMES:
-            if self._last_wx is None or (self._last_wx <= VIEW_DIST and not self._behind):
-                return self._start_back(t)
-            self._seek_t = self._clock               # 아직 앞에 있을 사람 → 물러나지 않고 그 자리에서 기다림
-            self._forget()
-            return self._wait_if_none(None)
-        return cmd
+        return self._start_search() if self._lost >= WORKER_LOST_FRAMES else cmd

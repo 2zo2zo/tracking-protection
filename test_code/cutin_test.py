@@ -319,7 +319,8 @@ def run(dev):
             was_active = cut.active
             danger = worker_d is not None and worker_d <= LANE_MARGIN      # PPC 대신: 위험한 사람만 cutin에 넘김
             cmd = cut.update(wx if danger else None, wy if danger else None, dev.lane_y, y, t, wid if danger else None, dev.side(),
-                             rear=dev.rear_people() if dev.rear else None)
+                             rear=dev.rear_people() if dev.rear else None,
+                             safe=y is not None and bool(workers) and all(dev.lane_y - p[1] > LANE_MARGIN for p in workers.values()))
 
             seen, last_psi = y is not None, last_psi if y is None else psi
             if cut.active:                                # 끼어들기: cutin 명령대로
@@ -351,9 +352,9 @@ def run(dev):
             elif cut.lane_stop:
                 why, why_ko = "TAPE JUST FOUND: checking", "테이프를 막 찾음: 3프레임 확인 중"
             elif cut.state == "SEARCH":
-                why, why_ko = "SEARCH: waiting for worker (r = release)", "작업자가 전면 카메라에 보이길 기다림 (통틀어 5초, 화면에서 r = 바로 풀기)"
+                why, why_ko = "SEARCH: worker lost, staying (r = release)", "작업자를 놓침: 되돌아가지 않고 멈춰서 기다림 (안전한 작업자가 1초 보이면 복귀, 화면에서 r = 바로 풀기)"
             elif cut.state == "BACK":
-                why, why_ko = "BACK: looking for worker", "작업자가 멀어짐: 오른쪽 뒤로 물러나 다시 찾는 중"
+                why, why_ko = "BACK: making room to return", "복귀할 자리에 사람이 있음: 오른쪽 뒤로 비켜나는 중"
             elif cut.active:
                 why, why_ko = ("BLOCKING" if stop else "MOVING: motor power on"), ("멈춰서 막거나 기다리는 중" if stop else "주행 명령 보냄 (안 움직이면 모터 문제)")
             elif worker_d > LANE_MARGIN:

@@ -120,10 +120,84 @@ def test_worker_crossing_line_is_not_lost(cfg):
     assert core.tracks_at(4)[0]["y"] == pytest.approx(0.1, abs=0.02)
 
 
-def test_disappeared_worker_is_removed(cfg):
-    core, _ = play(cfg, [line((1.0, -0.3), (0, 0))], 1)
-    core.on_odom(messages.make_odom(0.3, -0.123, 0.0, t=1.6), 1.6)
-    assert core.tracks_at(1.3) and not core.tracks_at(1.6)
+@pytest.mark.parametrize("watched, limit", [(0.3, "LOST_MAX"), (1.0, "LOST_KEEP")])
+def test_disappeared_worker_is_removed(cfg, watched, limit):
+    """보여야 하는 곳에서 사라지면 지운다. 몇 번 못 본 것은 잘못 찾은 것일 수 있어 더 빨리 지운다."""
+    core, _ = play(cfg, [line((1.0, -0.3), (0, 0))], watched)
+    last, keep = core.tracks_at(watched)[0]["last_seen"], cfg["WORKER_TRACKER"][limit]
+    for t in (last + keep - 0.05, last + keep + 0.05):
+        core.on_odom(messages.make_odom(0.3, -0.123, 0.0, t=t), t)
+        for camera in messages.CAMERAS:     # 두 카메라가 찍었는데 없다
+            core.on_detections(messages.make_detections(camera, [], t=t), t)
+        assert bool(core.tracks_at(t)) == (t < last + keep)
+
+
+CLOSE, FAR = (0.854, -0.203), (1.204, -0.265)       # 전방 카메라에서 한 줄로 겹쳐 보이는 두 곳
+
+
+def hide_far(cfg, hidden, cone=False, side=0.0):
+    """FAR에 선 사람이 2초부터 hidden초 동안 탐지되지 않는다. CLOSE에는 다른 사람이나 라바콘이 있다.
+
+    side = CLOSE에 있는 것을 옆으로 옮긴 거리. (가려지기 전 ID, 다시 보인 뒤 ID, 가려진 끝의 workers 항목)을 돌려준다.
+    """
+    core, first, last, then = WorkerTrackerCore(cfg), None, None, None
+    blocker = CLOSE[0], CLOSE[1] + side
+    paths = [line(FAR, (0, 0))] + ([] if cone else [line(blocker, (0, 0))])
+    for t, channel, msg in events(paths, 2.6 + hidden, cfg):
+        if channel == "detections" and msg["camera"] == "front":
+            objects = msg["objects"]
+            if 2 < msg["t"] < 2 + hidden:
+                objects = [o for o in objects if o["ground"][0] < 0.8]
+            if cone:
+                objects = objects + [detection("front", (blocker[0] - 0.3, blocker[1] + 0.123), 0.12, cfg, cls="cone")]
+            msg = {**msg, "objects": objects}
+        getattr(core, "on_" + channel)(msg, t)
+        out = core.update(t) if channel == "detections" else None
+        if out is None:
+            continue
+        lens = 0.3 + cfg["FRONT_CAM_X"]
+        found = [w for w in out["workers"] if math.dist((w["x"] + lens, w["y"] - 0.123), FAR) < 0.1]
+        if t < 2 and found:
+            first = found[0]["id"]
+        elif t < 2 + hidden:
+            then = found[0] if found else None
+        elif found:
+            last = found[0]["id"]
+    return first, last, then
+
+
+@pytest.mark.parametrize("cone", [False, True])
+def test_worker_behind_something_is_kept(cfg, cone):
+    """다른 작업자나 라바콘 뒤에 가려지면 사각지대처럼 PREDICT_MAX까지 번호와 좌표를 유지한다."""
+    first, last, then = hide_far(cfg, 4.0, cone)
+    assert first == last is not None and then["visible"] is False
+    first, last, then = hide_far(cfg, cfg["WORKER_TRACKER"]["PREDICT_MAX"] + 0.5, cone)
+    assert then is None and last not in (None, first)
+
+
+@pytest.mark.parametrize("gap", [0.2, 0.47])
+def test_slow_detection_keeps_ids(cfg, gap):
+    """카메라당 초당 2번만 탐지돼도 서 있는 사람의 번호가 그대로다. 떠난 사람은 사진 몇 장 안에 지운다."""
+    core, spots, delay = WorkerTrackerCore(cfg), [(1.0, -0.2), (1.1, -0.45)], 0.28
+    shots = sorted((i * gap + shift, camera) for i in range(round(10 / gap)) for camera, shift in (("front", 0), ("rear", gap / 2)))
+    seen = {}       # 시각: 번호 목록
+    for step in range(round(10 * 30)):
+        t = step / 30
+        core.on_odom(messages.make_odom(0.3, -0.123, 0.0, t=t), t)
+        while shots and shots[0][0] + delay <= t:
+            shot, camera = shots.pop(0)
+            objects = [detection(camera, (x - 0.3, y + 0.123), 0.294, cfg) for x, y in spots] if shot < 7 else []
+            core.on_detections(messages.make_detections(camera, [o for o in objects if o], t=shot), t)
+        seen[t] = [k["id"] for k in core.tracks_at(t)]
+    assert core.next_id == 3
+    assert all(ids == [1, 2] for t, ids in seen.items() if 1 <= t <= 7)
+    assert not any(ids for t, ids in seen.items() if t > 7 + 1.0 + delay + 2 * gap)        # LOST_KEEP과 사진 두 장
+
+
+def test_worker_beside_someone_is_not_hidden(cfg):
+    """앞사람이 옆으로 비켜 있으면 가려진 것이 아니므로, 안 보이면 지운다."""
+    first, last, then = hide_far(cfg, 4.0, side=0.15)
+    assert then is None and last not in (None, first)
 
 
 def test_needs_odom_and_fresh_message(cfg):

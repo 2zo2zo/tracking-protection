@@ -7,10 +7,10 @@ import yaml
 from panda3d.core import Point2, Point3
 
 import messages
-from config import blank_rows, load_config
+from config import load_config
 from sim.core import Sim
 from sim.teleop import screen_to_robot
-from sim.calib import homography
+from sim.calib import homography, image_size
 from sim.world import Vehicle
 from sim.view3d import GREEN, ORANGE, PHOTOS, SIDE, VIEWS, View3D, led_name
 
@@ -347,7 +347,7 @@ def test_speed_buttons_and_keys(view):
 
 
 def test_vehicle_box_has_photo_on_each_side(view):
-    """앞면은 앞 범퍼 위치, 오른쪽 면은 로봇이 있는 2차로 쪽. 뒷면에서는 사진이 보이지 않는다."""
+    """앞면은 앞 범퍼 위치, 오른쪽 면은 2차로 쪽. 뒷면에서는 사진이 보이지 않는다."""
     v = Vehicle(0.8, 0.30, view.car_size[0], view.car_size[1], 0.3)
     view.sim.world.vehicles.append(v)
     view.draw()
@@ -446,9 +446,8 @@ def test_calibration_matches_camera(view, name, side):
     for forward, right in ((0.4, 0.0), (0.7, 0.2), (1.5, -0.4)):
         p = w.to_track(w.cameras[name][0] + side * forward, -side * right)
         x, y = project(view, *p, 0.0, cam, cam.node().getLens())
-        width, height = c["CAMERA"]["WIDTH"], c["CAMERA"]["HEIGHT"]
-        blank = blank_rows(c["CAMERA"], name)
-        q = H @ ((x + 1) / 2 * width - 0.5, blank + (1 - y) / 2 * (height - blank) - 0.5, 1)
+        width, height = image_size(c, name)
+        q = H @ ((x + 1) / 2 * width - 0.5, (1 - y) / 2 * height - 0.5, 1)
         assert q[:2] / q[2] == pytest.approx((right, forward), abs=2e-3)
 
 
@@ -469,13 +468,13 @@ def test_track_labels(view):
         sim.poses.extend([(t - 0.2, w.x - 0.1, w.y, 0.0), (t, w.x, w.y, 0.0)])     # 0.2초 전에는 0.1 m 뒤에 있었다
         people = [messages.make_worker(3, 0.4, -0.2, 0, 0, 0.12, "block", True, "still", 0.7,
                                        {"to_line": 0.61, "away": 0.09, "along": 0.1, "still": 0.2}),
-                  messages.make_worker(5, 0.2, -0.3, 0, 0, 0.44, "approach", False, "to_line", 0.69),
-                  messages.make_worker(6, -0.5, -0.4, 0, 0, 0.52, "observe", True)]
+                  messages.make_worker(5, 0.2, -0.3, 0, 0, 0.44, "approach", False, "to_line", 0.69, time_to_line=2.34),
+                  messages.make_worker(6, -0.5, -0.4, 0, 0, 0.52, "observe", True, time_to_line=None)]
         sim._remember("workers", messages.make_workers(people, None, t=t - 0.2))
         sim._remember("state", messages.make_state("block", "forward", 3))
         view.draw()
         assert shown_labels(view) == ["대상 3번\nx +0.40  y -0.20\n라인 0.12m\n라인 쪽 60%  멀어짐 10%\n라인 따라 10%  멈춤 20%\n20cm 안 진입 높음",
-                                      "5번 예측\nx +0.20  y -0.30\n라인 0.44m  라인 쪽\n20cm 안 진입 보통",
+                                      "5번 예측\nx +0.20  y -0.30\n라인 0.44m  2.3초 뒤 도달  라인 쪽\n20cm 안 진입 보통",
                                       "6번\nx -0.50  y -0.40\n라인 0.52m"]       # 새 키를 안 보내는 추적기
         assert view.track_info[0].getText() == "추적 3명 (예측 1명)  대상 3번"
         (root, spot, edge, _, _), lost, _ = view.track_nodes[:3]

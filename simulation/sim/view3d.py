@@ -22,7 +22,7 @@ from sim import car_model, cone_model, robot_model, shapes  # noqa: E402
 from sim.sound import Buzzer  # noqa: E402
 from sim.teleop import drive, screen_to_robot  # noqa: E402
 from sim.traffic import kmh  # noqa: E402
-from sim.world import Vehicle, line_strips, ray_box  # noqa: E402
+from sim.world import Vehicle, line_strips, ray_box, work_strip  # noqa: E402
 
 FONTS = ("C:/Windows/Fonts/malgun.ttf", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
          "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
@@ -174,11 +174,13 @@ class View3D:
                 self.lines.append(line)
         self.set_line_color(c["SIM"]["LINE_COLOR"])
         x1, x2 = c["WORK_ZONE_X"]
-        low, high = strips[0][1], strips[1][0]
+        low, high = work_strip(c)
         self._paint(shapes.box(x2 - x1, high - low, 0.0004), root, (0.97, 0.95, 0.80, 1),
                     ((x1 + x2) / 2, (low + high) / 2, 0.0002)).hide(ROBOT_CAM | SHADOW)
-        for text, x, y in (("1차로   차량 진행 →", 0.06, 0.48), ("2차로", 0.06, -0.55),
-                           ("로봇 작업 구간", x1 + 0.03, -0.55)):
+        label_y = {1: 0.48, 2: -0.55}
+        work = c["WORK_LANE"]
+        for text, x, y in ((f"{3 - work}차로   차량 진행 →", 0.06, label_y[3 - work]), (f"{work}차로", 0.06, label_y[work]),
+                           ("로봇 작업 구간", x1 + 0.03, label_y[work])):
             t = TextNode("label")
             t.setText(text)
             if self.font:
@@ -820,9 +822,9 @@ class View3D:
 
     def track_row(self, w):
         """이름표의 글자. 움직임과 가능성은 worker_tracker가 보낼 때만 나온다."""
-        probs = w.get("move_probs")
+        probs, wait = w.get("move_probs"), w.get("time_to_line")
         rows = [f"{w['id']}번" + ("" if w["visible"] else " 예측"), f"x {w['x']:+.2f}  y {w['y']:+.2f}",
-                f"라인 {w['dist_to_line']:.2f}m" + (f"  {MOVE_NAMES[w['move']]}" if "move" in w and not probs else "")]
+                f"라인 {w['dist_to_line']:.2f}m" + ("" if wait is None else f"  {wait:.1f}초 뒤 도달") + (f"  {MOVE_NAMES[w['move']]}" if "move" in w and not probs else "")]
         if probs:       # 대략적인 값이고 덜 깜빡이게 5% 단위로 보인다
             names = [f"{MOVE_NAMES[k]} {round(probs[k] * 20) * 5}%" for k in ("to_line", "away", "along", "still")]
             rows += ["  ".join(names[:2]), "  ".join(names[2:])]

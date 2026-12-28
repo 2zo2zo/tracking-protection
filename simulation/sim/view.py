@@ -5,7 +5,7 @@ import pygame
 
 from sim.sound import Buzzer
 from sim.traffic import kmh
-from sim.world import Vehicle, line_strips
+from sim.world import Vehicle, line_strips, work_strip
 
 PANEL_H = 120
 WHITE, BLACK, GRAY = (250, 250, 250), (30, 30, 30), (130, 130, 130)
@@ -107,13 +107,13 @@ class View:
         c, w, scr = self.cfg, self.sim.world, self.screen
         scr.fill(WHITE)
         x1, x2 = c["WORK_ZONE_X"]
-        strips = line_strips(c)
+        strips, (low, high) = line_strips(c), work_strip(c)
         line = [round(v * 255) for v in c["SIM"]["LINE_COLORS"][c["SIM"]["LINE_COLOR"]]]
-        pygame.draw.rect(scr, ZONE_COLOR, self._rect(x1, strips[0][1], x2, strips[1][0]))
+        pygame.draw.rect(scr, ZONE_COLOR, self._rect(x1, low, x2, high))
         for y1, y2 in strips:
             pygame.draw.rect(scr, line, self._rect(0, y1, c["TRACK_LENGTH"], y2))
-        self._text("1차로", 8, 12, GRAY)
-        self._text("2차로 (파란 바탕 = 로봇 작업 구간)", 8, self.h - 34, GRAY)
+        for lane, y in ((1, 12), (2, self.h - 34)):
+            self._text(f"{lane}차로" + (" (파란 바탕 = 로봇 작업 구간)" if lane == c["WORK_LANE"] else ""), 8, y, GRAY)
 
         # 카메라 화각
         self.overlay.fill((0, 0, 0, 0))

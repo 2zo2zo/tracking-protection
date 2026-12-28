@@ -16,8 +16,9 @@ from communication.topics import WORKERS  # noqa: E402
 
 
 def lane_center(cfg):
-    """2차로 가운데의 트랙 좌표 y. 팀 통신의 y는 여기가 0이다."""
-    return -(cfg["LINE_INSET"] + cfg["LINE_WIDTH"] + cfg["LANE_WIDTH"] / 2)
+    """로봇이 작업하는 차로(WORK_LANE) 가운데의 트랙 좌표 y. 팀 통신의 y는 여기가 0이다."""
+    y = cfg["LINE_INSET"] + cfg["LINE_WIDTH"] + cfg["LANE_WIDTH"] / 2
+    return y if cfg["WORK_LANE"] == 1 else -y
 
 
 def visible_workers(msg, tracks, center):

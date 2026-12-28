@@ -49,9 +49,9 @@ FRONT_US_X: 0.0813
 FRONT_US_Z: 0.0609
 # 아래는 도면에 없는 부품. "실측"이 아닌 값은 가정값이므로 재서 바꿀 것
 REAR_CAM_X: -0.0865     # 실측: LED 바 뒷면(로봇 모형에서 -0.1015)에서 앞으로 1.5 cm
-# 아래 후방 카메라 값 3개와 REAR_FOV_DEG는 가상 카메라용으로, 실물 보정값에 맞춘 값이다 (실측 높이 0.101, 아래로 약 8도)
+# 아래 후방 카메라 값 3개와 REAR_FOV_DEG는 가상 카메라용으로, 실물 보정값에 맞춘 값이다 (실측 높이 0.101, 아래로 약 8도. 보정값에서 계산하면 0.109, 7.3도. 7.34에서 보정값과의 차이가 가장 작다)
 REAR_CAM_Z: 0.109       # 좌우로는 로봇 폭의 가운데(y = 0)
-REAR_CAM_PITCH_DEG: -11.9    # 숙이면 -
+REAR_CAM_PITCH_DEG: -7.34    # 숙이면 -
 REAR_CAM_YAW_DEG: 1.6        # 똑바로 뒤에서 틀어져 달린 각도. 카메라가 보는 쪽에서 왼쪽 +
 RIGHT_US_X: -0.0172     # 실측: 센서가 뒷바퀴 중심에서 앞으로 3~7.5 cm에 있다. 그 가운데인 5.25 cm
 RIGHT_US_Y: -0.0829
@@ -70,6 +70,7 @@ LANE_WIDTH: 0.58
 LINE_WIDTH: 0.01
 WORK_ZONE_X: [0.45, 1.8] # 작업 구간 = 폼보드 1.5장 길이 (설계서는 1장)
 START_X: 1.125          # 로봇 시작 위치 (작업 구간 가운데)
+WORK_LANE: 2            # 로봇이 작업하는 차로 (1 또는 2). 후방 차량 경고는 옆 차로에서 오는 차를 본다. 1이면 시뮬레이터의 로봇, 작업자, 차량도 좌우가 바뀐다
 
 # ---------- 판단 기준값 ----------
 LINE_MARGIN: 0.04
@@ -84,6 +85,9 @@ WORKER_TRACKER:             # worker_tracker 프로그램
   MATCH_DIST: 0.15          # m, 이보다 멀면 새 ID
   PREDICT_MAX: 5.0          # 초, 사각지대에서 예측 유지 (설계서는 2초, 사용자가 5초로 결정)
   LOST_MAX: 0.5             # 초, 보여야 하는 곳에서 놓친 추적 유지
+  LOST_KEEP: 1.0            # 초, KEEP_HITS번 이상 탐지된 사람은 보여야 하는 곳에서도 이만큼 유지
+  KEEP_HITS: 15             # 이만큼 탐지된 사람만 다른 작업자나 라바콘에 가려졌을 때 PREDICT_MAX까지 유지한다
+  OCCLUDE_WIDTH: 0.12       # m, 앞의 것과 옆으로 이만큼 안에서 겹치면 가려진 것으로 본다
   VISIBLE_AGE: 0.3          # 초, 이보다 오래 못 보면 visible: false
   PERSON_MAX_HEIGHT: 0.45   # m, 이보다 크면 실제 사람으로 보고 제외
   IMAGE_WIDTH: 640          # px, 박스 높이를 m로 바꿀 때 사용
@@ -173,10 +177,14 @@ DETECTOR:               # detector 프로그램
   BACKEND: auto         # auto | onnx(PC) | hailo(로봇)
   ONNX_MODEL: models/yolov8n.onnx       # 더 정확한 models/yolov8s.onnx로 바꿀 수 있다
   HEF_MODEL: /usr/share/hailo-models/yolov8s_h8l.hef    # 로봇에 있는 Hailo용 모델 (확인 필요)
+  # 사람, 차량, 라바콘을 합쳐 학습한 모델을 쓸 때는 종류의 이름을 학습한 순서대로 적는다. 예: [person, car, cone]
+  # 이름은 person, car, motorcycle, bus, truck, cone만 쓴다. null이면 COCO 80종의 순서다
+  HEF_LABELS: null      # HEF_MODEL의 종류. cone이 있으면 로봇에서도 라바콘을 찾는다
+  ONNX_LABELS: null     # ONNX_MODEL의 종류. cone이 있으면 CONE_MODEL은 쓰지 않는다
   THREADS: 4            # PC에서 쓸 스레드 수
   CONF: 0.35            # 이보다 신뢰도가 낮으면 버린다 (가정값. 실물에서 조정할 것)
   IOU: 0.5              # 이보다 많이 겹친 박스는 같은 물체로 본다
-  CONE_MODEL: models/best_cone.onnx     # 라바콘 모델. PC에서만 쓴다(로봇은 Hailo용으로 변환한 파일이 필요). null이면 라바콘을 찾지 않는다
+  CONE_MODEL: models/best_cone.onnx     # 라바콘만 찾는 모델. PC에서만 쓴다(로봇은 합친 모델로 찾을 예정). null이면 라바콘을 찾지 않는다
   CONE_CONF: 0.5        # 라바콘의 신뢰도 기준
   CONE_IOU: 0.45
 
@@ -230,7 +238,7 @@ SIM:
   ULTRASONIC_MIN: 0.02
   ULTRASONIC_MAX: 4.0
   WORKER_RADIUS: 0.04
-  WORKERS:              # CROWD: START_COUNT가 null일 때의 처음 위치 [x, y], 트랙 좌표
+  WORKERS:              # CROWD: START_COUNT가 null일 때의 처음 위치 [x, y], 트랙 좌표. WORK_LANE이 1이면 y의 부호를 바꿔 쓴다
     - [0.52, -0.36]
     - [0.73, -0.50]
     - [0.94, -0.36]
@@ -251,7 +259,7 @@ SIM:
     PERSON_GAP: 0.02      # 사람 사이의 최소 틈
     ROBOT_GAP: 0.04       # 사람과 로봇 사이의 최소 틈
     PUSH_SPEED: 0.5       # 로봇이 다가올 때 비키는 속도. 로봇보다 빨라야 한다
-  VEHICLE:              # 1차로를 지나가는 차량 (sim/traffic.py). V 키로 한 대씩 출발
+  VEHICLE:              # 로봇의 옆 차로를 지나가는 차량 (sim/traffic.py). V 키로 한 대씩 출발
     PHOTOS: true          # 시연용 사진(sim/vehicle/)을 붙인 상자. false면 3D 승용차
     LENGTH: 0.57          # 사진을 A4에 100% 크기로 인쇄했을 때 (설계서는 길이 약 76 cm, 폭 약 30 cm)
     WIDTH: 0.283
@@ -267,7 +275,7 @@ SIM:
     BRAKE_TIME: 0.5       # 초, 작을수록 앞차에 바짝 다가간 뒤에 늦춘다
     SEED: null            # 숫자를 넣으면 매번 같은 속도와 간격으로 나온다
     START_X: 0.0          # 출발할 때 앞 범퍼의 x. 음수면 트랙 밖에서부터 달려온다
-    LANE_Y: 0.30          # 차량 가운데의 y (1차로 가운데)
+    LANE_Y: 0.30          # 추적 라인에서 차량 가운데까지 (차로 가운데)
     COLOR: [0.10, 0.25, 0.62]     # 3D 승용차의 색
   CONE:                 # 라바콘 (sim/cones.py). 화면의 버튼이나 O/P 키로 놓고 뺀다
     BASE: 0.08            # 네모난 판의 한 변
@@ -300,6 +308,10 @@ SIM:
       calib.npz: front
       calib_pan90_tilt10.npz: front
       calib_rear.npz: rear
+      calib_rear_share.npz: rear
+    HEF_MODELS:           # 코드가 hailo_yolo로 이 이름의 .hef를 열면 대신 쓸 ONNX 모델 (sim/parts/hailo_yolo.py)
+      default: models/yolov8n.onnx          # 파일을 정하지 않았을 때
+      best_cone.hef: models/best_cone.onnx  # 합친 모델도 "이름.hef: models/이름.onnx"로 한 줄 더한다
     BUZZER_SOUND: true    # PC 스피커로 부저 소리 내기
   VIEW_3D:              # 화면 모양에만 쓰는 값. 센서 계산에는 영향 없음
     WINDOW_SCALE: 0.8     # 모니터에서 창이 차지하는 비율

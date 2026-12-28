@@ -36,14 +36,10 @@ def open_rear(c):
     """후방: Pi 카메라 모듈."""
     from picamera2 import Picamera2
     cam = Picamera2(c["REAR_NUM"])
-    virtual = getattr(cam, "virtual", False)        # 시뮬레이터의 영상은 이미 바로 서 있고 크기도 맞춰져 있다
-    size = (c["WIDTH"], c["HEIGHT"]) if virtual else tuple(c["REAR_SIZE"])
     # picamera2의 "RGB888"이 OpenCV가 쓰는 B, G, R 순서다
-    cam.configure(cam.create_video_configuration(main={"size": size, "format": "RGB888"},
+    cam.configure(cam.create_video_configuration(main={"size": tuple(c["REAR_SIZE"]), "format": "RGB888"},
                                                  raw={"size": tuple(c["REAR_SENSOR"])}))
     cam.start()
-    if virtual:
-        return cam.capture_array, cam.close
     return lambda: upright(cam.capture_array(), c), cam.close
 
 

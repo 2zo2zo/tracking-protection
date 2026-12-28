@@ -56,7 +56,7 @@ def make_line_state(valid, camera, offset, angle, t=None):
 
 
 def make_worker(id, x, y, vx, vy, dist_to_line, zone, visible, move=None, enter_prob=None,
-                move_probs=None):
+                move_probs=None, time_to_line=...):
     """workers의 workers 항목. 축은 로봇 좌표와 같다 (앞 +, 왼쪽 +).
 
     x의 원점은 로봇 중심이 아니라 전방 카메라 렌즈를 바닥에 투영한 점이다 (설계서와 다름).
@@ -64,7 +64,9 @@ def make_worker(id, x, y, vx, vy, dist_to_line, zone, visible, move=None, enter_
 
     설계서에 없는 선택 키 (주지 않으면 메시지에 넣지 않는다):
     move = 움직이는 방향(MOVES), enter_prob = 곧 라인의 차단 구간 안에 있을 가능성 0~1,
-    move_probs = 네 움직임의 가능성 {MOVES의 키: 0~1}, 합은 1.
+    move_probs = 네 움직임의 가능성 {MOVES의 키: 0~1}, 합은 1,
+    time_to_line = 지금 속도로 걸을 때 라인에 닿기까지 남은 초(0 이상, 이미 넘었으면 0).
+    None도 "라인 쪽으로 걷는 것이 뚜렷하지 않다"는 뜻이라 null로 넣는다.
     """
     out = {"id": int(id), "x": float(x), "y": float(y), "vx": float(vx), "vy": float(vy),
             "dist_to_line": float(dist_to_line), "zone": _one_of(zone, ZONES, "zone"),
@@ -80,6 +82,10 @@ def make_worker(id, x, y, vx, vy, dist_to_line, zone, visible, move=None, enter_
         if not _is_probs(probs):
             raise ValueError(f"move_probs={move_probs!r}: {_PROBS}이어야 합니다")
         out["move_probs"] = probs
+    if time_to_line is not ...:
+        if not _is_wait(time_to_line):
+            raise ValueError(f"time_to_line={time_to_line!r}: {_WAIT}이어야 합니다")
+        out["time_to_line"] = _num(time_to_line)
     return out
 
 
@@ -173,8 +179,15 @@ def _enum(*allowed):
 _OBJECT = {"cls": _enum(*CLASSES), "conf": NUM, "bbox": (_vec(4), "숫자 4개"), "ground": (_vec(2), "숫자 2개")}
 _WORKER = {"id": INT, "x": NUM, "y": NUM, "vx": NUM, "vy": NUM, "dist_to_line": NUM,
            "zone": _enum(*ZONES), "visible": BOOL}
+_WAIT = "0 이상 숫자 또는 null"
+
+
+def _is_wait(v):
+    return v is None or _is_num(v) and v >= 0
+
+
 _WORKER_EXTRA = {"move": _enum(*MOVES), "enter_prob": (lambda v: _is_num(v) and 0 <= v <= 1, "0~1 숫자"),
-                 "move_probs": (_is_probs, _PROBS)}
+                 "move_probs": (_is_probs, _PROBS), "time_to_line": (_is_wait, _WAIT)}
 _CONE = {"id": INT, "x": NUM, "y": NUM, "visible": BOOL}
 _OPTIONAL = {*_WORKER_EXTRA, "cones"}       # 없어도 되는 키
 

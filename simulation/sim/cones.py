@@ -21,8 +21,9 @@ class Cones:
         x1, x2 = cfg["WORK_ZONE_X"]
         self.x_range = x1 + self.half, x2 - self.half
         # 로봇이 라인을 따라가는 길은 비워 둔다
-        self.y_range = (crowd.y_range[0] - r + self.half,
-                        -(cfg["LINE_MARGIN"] + cfg["ROBOT_WIDTH"]) - self.half)
+        flip = crowd.flip
+        self.y_range = (crowd.y_far + flip * (self.half - r),       # 바깥 라인 쪽, 추적 라인 쪽
+                        -flip * (cfg["LINE_MARGIN"] + cfg["ROBOT_WIDTH"] + self.half))
 
     @property
     def full(self):

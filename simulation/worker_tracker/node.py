@@ -64,6 +64,7 @@ def main():
         sys.exit("config.yaml에 WORKER_TRACKER 항목이 없습니다.")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
     try:
+        print(f"[worker_tracker] 작업 차로: {cfg['WORK_LANE']}차로", flush=True)
         run(cfg)
     except KeyboardInterrupt:
         pass

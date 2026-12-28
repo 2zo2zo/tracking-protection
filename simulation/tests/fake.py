@@ -42,10 +42,31 @@ def vehicle_config(**changes):
 def tracker_config(real_camera=False, **changes):
     """config.yaml에 WORKER_TRACKER가 추가되면 그 값이 위 값보다 우선한다. real_camera면 카메라도 config.yaml대로."""
     cfg = load_config()
+    cfg["WORK_LANE"] = 2        # 장면이 모두 2차로 기준이다. 1차로는 mirrored로 뒤집어 시험한다
     if not real_camera:
         cfg.update(WIDE_CAMERA)
     cfg["WORKER_TRACKER"] = {**WORKER_TRACKER, **cfg.get("WORKER_TRACKER", {}), **changes}
     return cfg
+
+
+def mirrored(cfg):
+    """같은 장면을 라인을 기준으로 좌우를 뒤집어 1차로에서 보는 설정. 카메라가 틀어진 방향도 뒤집는다."""
+    return {**cfg, "WORK_LANE": 1, **{k: -cfg.get(k, 0) for k in (
+        "FRONT_CAM_YAW_DEG", "REAR_CAM_YAW_DEG", "FRONT_CAM_ROLL_DEG", "REAR_CAM_ROLL_DEG")}}
+
+
+def mirror(channel, msg, cfg):
+    """2차로 장면의 메시지를 1차로에서 받을 메시지로 바꾼다. 초음파는 센서가 오른쪽에만 있어 그대로 둔다."""
+    if channel == "odom":
+        return {**msg, "y": -msg["y"], "yaw": -msg["yaw"]}
+    if channel == "line_state" and msg["valid"]:
+        width = cfg["ROBOT_WIDTH"] * math.cos(msg["angle"])
+        return {**msg, "offset": -msg["offset"] - width, "angle": -msg["angle"]}
+    if channel == "detections":
+        return {**msg, "objects": [{**o, "ground": [o["ground"][0], -o["ground"][1]],
+                                    "bbox": [IMAGE_W - o["bbox"][2], o["bbox"][1], IMAGE_W - o["bbox"][0], o["bbox"][3]]}
+                                   for o in msg["objects"]]}
+    return msg
 
 
 def line(start, velocity):

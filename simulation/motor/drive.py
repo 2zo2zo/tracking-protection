@@ -7,7 +7,10 @@ class Drive:
         self.m = cfg["MOTOR"]
         self.arm = (cfg["WHEELBASE"] + cfg["WHEEL_TRACK"]) / 2
         self.x = float(cfg["START_X"])
-        self.y = -(cfg["LINE_MARGIN"] + cfg["ROBOT_WIDTH"] / 2)
+        if cfg["WORK_LANE"] not in (1, 2):
+            raise RuntimeError(f"config.yaml의 WORK_LANE은 1이나 2여야 합니다: {cfg['WORK_LANE']!r}")
+        side = 1 if cfg["WORK_LANE"] == 1 else -1       # 1차로에서 작업하면 라인의 왼쪽(y > 0)에서 시작한다
+        self.y = side * (cfg["LINE_MARGIN"] + cfg["ROBOT_WIDTH"] / 2)
         self.yaw = 0.0
         self.v = (0.0, 0.0, 0.0)
 

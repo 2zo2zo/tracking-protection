@@ -26,10 +26,11 @@ class VideoCapture:
 
     def __init__(self, source=None, *args):
         from sim.board import Camera, load_config
-        number = str(source).removeprefix("/dev/video")
-        rear = number in map(str, load_config()["SIM"]["PARTS"]["REAR_VIDEO"])
+        cfg, number = load_config(), str(source).removeprefix("/dev/video")
+        rear = number in map(str, cfg["SIM"]["PARTS"]["REAR_VIDEO"])
         self._camera, self._frame = Camera("rear" if rear else "front"), None
-        self._props = {_real.CAP_PROP_FRAME_WIDTH: 640.0, _real.CAP_PROP_FRAME_HEIGHT: 480.0,
+        w, h = cfg["CAMERA"]["REAR_SIZE"] if rear else (640, 480)
+        self._props = {_real.CAP_PROP_FRAME_WIDTH: float(w), _real.CAP_PROP_FRAME_HEIGHT: float(h),
                        _real.CAP_PROP_FPS: 30.0}
         self._open = self._camera.read(5.0) is not None
 
@@ -50,9 +51,8 @@ class VideoCapture:
     def retrieve(self, image=None, flag=0):
         if self._frame is None:
             return False, None
-        size = int(self._props[_real.CAP_PROP_FRAME_WIDTH]), int(self._props[_real.CAP_PROP_FRAME_HEIGHT])
-        f = self._frame
-        return True, f.copy() if (f.shape[1], f.shape[0]) == size else _real.resize(f, size)
+        from sim.board import fit
+        return True, fit(self._frame, (int(self._props[_real.CAP_PROP_FRAME_WIDTH]), int(self._props[_real.CAP_PROP_FRAME_HEIGHT])))
 
     def read(self, image=None):
         return self.retrieve() if self.grab() else (False, None)

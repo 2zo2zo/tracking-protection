@@ -6,6 +6,27 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 COCO = {0: "person", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}     # 설계서가 정한 종류만
+GROUPS = {"person": 0, "cone": 1}       # 겹친 박스를 따로 지울 묶음. 나머지는 차량
+
+
+def classes_of(labels):
+    """쓸 종류 {번호: 이름}. labels = 모델을 학습한 순서의 이름들, 없으면 COCO 80종."""
+    if not labels:
+        return COCO
+    wrong = [k for k in labels if k != "cone" and k not in COCO.values()]
+    if wrong:
+        raise RuntimeError(f"모델의 종류 이름을 알 수 없습니다: {', '.join(map(str, wrong))} (config.yaml의 DETECTOR)")
+    return dict(enumerate(labels))
+
+
+def limits(d, classes):
+    """종류마다의 신뢰도 기준."""
+    return [d["CONE_CONF"] if name == "cone" else d["CONF"] for name in classes.values()]
+
+
+def check_count(classes, labels, count):
+    if labels and len(classes) != count:
+        raise RuntimeError(f"모델의 종류는 {count}가지인데 config.yaml의 DETECTOR에는 {len(classes)}가지가 적혀 있습니다.")
 
 
 def clip(box, w, h):
@@ -33,32 +54,38 @@ def open_onnx(name, threads):
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
+def find(net, image, classes, conf, groups, iou):
+    """ONNX 모델로 찾는다. classes = {번호: 이름}, conf와 groups = 종류마다의 신뢰도 기준과 겹친 박스를 지울 묶음."""
+    h, w = image.shape[:2]
+    feed = net.get_inputs()[0]
+    nh, nw = feed.shape[2:]
+    blob = cv2.dnn.blobFromImage(image, 1 / 255, (nw, nh), swapRB=True)
+    out = net.run(None, {feed.name: blob})[0][0]     # (4 + 종류, 후보)
+    scores = out[[4 + c for c in classes]]
+    best, top = scores.argmax(0), scores.max(0)
+    keep = top >= np.array(conf)[best]
+    if not keep.any():
+        return []
+    x, y, bw, bh = out[:4, keep] * np.array([[w / nw], [h / nh]] * 2)
+    boxes = np.stack([x - bw / 2, y - bh / 2, bw, bh], 1)
+    best, top, names = best[keep], top[keep], list(classes.values())
+    picked = cv2.dnn.NMSBoxesBatched(boxes.tolist(), top.tolist(), [int(groups[b]) for b in best], 0.0, iou)
+    return [(names[best[i]], float(top[i]),
+             clip([boxes[i][0], boxes[i][1], boxes[i][0] + boxes[i][2], boxes[i][1] + boxes[i][3]], w, h))
+            for i in np.array(picked).ravel()]
+
+
 class OnnxYolo:
     def __init__(self, d):
-        self.net = open_onnx(d["ONNX_MODEL"], d["THREADS"])
-        self.input = self.net.get_inputs()[0]
-        self.conf, self.iou = d["CONF"], d["IOU"]
+        labels = d.get("ONNX_LABELS")
+        self.classes = classes_of(labels)
+        self.net, self.iou = open_onnx(d["ONNX_MODEL"], d["THREADS"]), d["IOU"]
+        check_count(self.classes, labels, self.net.get_outputs()[0].shape[1] - 4)
+        # 자동차와 트럭처럼 비슷한 종류가 한 물체에 겹쳐 나오지 않게, 차량은 한 묶음으로 겹친 박스를 지운다
+        self.conf, self.groups = limits(d, self.classes), [GROUPS.get(name, 2) for name in self.classes.values()]
 
     def __call__(self, image):
-        h, w = image.shape[:2]
-        nh, nw = self.input.shape[2:]
-        blob = cv2.dnn.blobFromImage(image, 1 / 255, (nw, nh), swapRB=True)
-        out = self.net.run(None, {self.input.name: blob})[0][0]     # (4 + 종류 80, 후보)
-        scores = out[[4 + c for c in COCO]]
-        best = scores.argmax(0)
-        conf = scores.max(0)
-        keep = conf >= self.conf
-        if not keep.any():
-            return []
-        x, y, bw, bh = out[:4, keep] * np.array([[w / nw], [h / nh]] * 2)
-        boxes = np.stack([x - bw / 2, y - bh / 2, bw, bh], 1)
-        best, conf, names = best[keep], conf[keep], list(COCO.values())
-        # 자동차와 트럭처럼 비슷한 종류가 한 물체에 겹쳐 나오지 않게, 사람과 차량으로만 나눠 겹친 박스를 지운다
-        picked = cv2.dnn.NMSBoxesBatched(boxes.tolist(), conf.tolist(), (best > 0).astype(int).tolist(),
-                                         self.conf, self.iou)
-        return [(names[best[i]], float(conf[i]),
-                 clip([boxes[i][0], boxes[i][1], boxes[i][0] + boxes[i][2], boxes[i][1] + boxes[i][3]], w, h))
-                for i in np.array(picked).ravel()]
+        return find(self.net, image, self.classes, self.conf, self.groups, self.iou)
 
 
 class ConeYolo:
@@ -91,9 +118,11 @@ class HailoYolo:
 
     def __init__(self, d):
         from picamera2.devices import Hailo
+        self.classes = classes_of(d.get("HEF_LABELS"))
         self.net = Hailo(d["HEF_MODEL"])
         self.size = self.net.get_input_shape()[:2]
-        self.conf = d["CONF"]
+        self.conf = limits(d, self.classes)
+        self.labels = d.get("HEF_LABELS")
 
     def __call__(self, image):
         h, w = image.shape[:2]
@@ -104,27 +133,29 @@ class HailoYolo:
     def parse(self, result, fit, w, h):
         """칩 안에서 겹친 박스까지 지운 결과: 종류별 [y1, x1, y2, x2, 신뢰도] (0~1)."""
         nw, nh, left, top, k = fit
+        check_count(self.classes, self.labels, len(result))
         found = []
-        for c, name in COCO.items():
+        for (c, name), limit in zip(self.classes.items(), self.conf):
             for y1, x1, y2, x2, conf in result[c]:
-                if conf >= self.conf:
+                if conf >= limit:
                     box = [(x1 * nw - left) / k, (y1 * nh - top) / k, (x2 * nw - left) / k, (y2 * nh - top) / k]
                     found.append((name, float(conf), clip(box, w, h)))
         return found
 
 
 def load(d):
-    """(YOLO, PC에서 도는가). BACKEND가 auto면 Hailo를 쓸 수 있을 때 Hailo를 쓴다. 라바콘은 PC에서만 찾는다."""
+    """(YOLO, PC에서 도는가). BACKEND가 auto면 Hailo를 쓸 수 있을 때 Hailo를 쓴다."""
     if d["BACKEND"] in ("auto", "hailo"):
         try:
             net = HailoYolo(d)
-            print("[detector] 라바콘 인식 꺼짐: Hailo용으로 변환한 라바콘 모델이 아직 없습니다", flush=True)
+            if "cone" not in net.classes.values():
+                print("[detector] 라바콘 인식 꺼짐: HEF_MODEL에 라바콘이 없습니다. 합친 모델이면 config.yaml의 HEF_LABELS를 적으세요", flush=True)
             return net, False
         except ImportError:
             if d["BACKEND"] == "hailo":
                 raise RuntimeError("picamera2의 Hailo 모듈이 없습니다. 로봇에 hailo-all 패키지가 있는지 확인하세요.") from None
     net = OnnxYolo(d)
-    if not d.get("CONE_MODEL"):
+    if not d.get("CONE_MODEL") or "cone" in net.classes.values():
         return net, True
     cones = ConeYolo(d)
     return lambda image: net(image) + cones(image), True

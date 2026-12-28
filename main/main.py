@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 어디서 �
 from Raspbot_Lib import Raspbot
 
 from communication import broker
-from control import Control
+from control import Control                 # coordinate 폴더도 찾게 해 줌 (아래 camera_pose)
+from camera_pose import initialize_camera_pose
 from screen import Screen
 
 if __name__ == "__main__":
@@ -22,8 +23,7 @@ if __name__ == "__main__":
     broker.start()
     try:
         bot = Raspbot()
-        bot.Ctrl_Servo(1, 90)   # 팬
-        bot.Ctrl_Servo(2, 10)  # 틸트
+        initialize_camera_pose()    # 팬 90, 틸트 10. 카메라를 열기 전에 한 번. 실패하면 여기서 끝남
 
         Screen(Control(bot)).run()   # 창을 닫거나 q를 누르면 종료
     except KeyboardInterrupt:

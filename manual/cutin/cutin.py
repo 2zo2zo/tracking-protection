@@ -17,7 +17,7 @@ import time
 
 from .avoid import ConeAvoider
 from .command import Command, valid
-from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, RETURN_FRAMES, RETURN_MARGIN,
+from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
                      ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_BEHIND, FOLLOW_BLIND, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME, BACK_MORE,
                      VIEW_DIST, SEEK_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
@@ -39,6 +39,7 @@ class CutIn:
         self._rx = None if mq is None else Receiver(mq)
         self._warning = SideWarning(set_led)
         self.side_d = None        # 이번 프레임 초음파 거리 [m]
+        self.gap = None           # 로봇 y - 작업자 y [m]. 양수 = 작업자가 로봇 오른쪽(차선 안쪽), 음수 = 왼쪽, None = 이번에 못 잼
         self.near = False         # 오른쪽 5cm 이내 경고 중 (LED 깜빡임 + 정지)
         self.state = "IDLE"
         self.lane_stop = False    # 차선 유실 정지 (모든 상태보다 우선)
@@ -202,7 +203,7 @@ class CutIn:
         self._avoid.see(cones, self._ox, self._clock)
         if self._rear is not None:
             self._rear.see(rear, self._ox, self._clock)
-        self.straight = False
+        self.straight, self.gap = False, None
         if not valid(robot_y) and self._last_wx is not None and valid(worker_x) and worker_id == self.target_id:
             self._last_wx = worker_x                 # 차선은 놓쳤어도 작업자까지 거리는 받은 값으로
         cmd = None if valid(robot_y) else self._go_straight(t) or self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
@@ -302,6 +303,8 @@ class CutIn:
             self._lane_y = lane_y
         side_y = self._trk.side_y(robot_y, side_d) if beside else None          # 초음파로 본 작업자 y
         side_out = beside and self._lane_y - side_y > LANE_MARGIN                # 초음파로 본 작업자가 위험구역 밖
+        seen_y = worker_y if cam else side_y                                   # 매 프레임 옆 간격: 카메라 먼저, 안 보이면 초음파
+        self.gap = None if seen_y is None else robot_y - seen_y
 
         if self.state in ("BACK", "SEARCH", "RETURN"):
             cmd = self._after(cam, beside, side_y, side_out, robot_y, t)
@@ -315,11 +318,12 @@ class CutIn:
 
         self._trk.update(cam, beside and self.state == "GUARD", robot_y, worker_x, worker_y, side_d, worker_id)
 
-        # 방호 중 옆에 있던 작업자가 멀어짐 → 물러나서 다시 봄 (PPC가 위험하다고 넘기는 동안은 계속 막음. 차선 너머에 있으면 먼저 차선으로)
-        out = not cam and self.state == "GUARD" and beside and side_d >= SIDE_AWAY and robot_y - self._lane_y <= ARRIVE_TOL
+        # 방호 중 작업자가 로봇 오른쪽으로 20cm 넘게 멀어지고 위험구역도 벗어남 → 복귀 (PPC가 위험하다고 넘기는 동안은 계속 막음)
+        out = not cam and self.state == "GUARD" and side_out and self.gap > AWAY_GAP
         self._ret = self._ret + 1 if out else 0
         if self._ret >= RETURN_FRAMES:
-            return self._start_back(t)
+            self._gave_up = True                     # 복귀가 막혀 비켜난 뒤에는 찾지 않고 다시 복귀
+            return self._start_return(robot_y, side_d)
 
         if cam:
             self._lost = 0

@@ -43,7 +43,7 @@ RED_H = 8            # 색상 0~8, 171~179를 빨간색으로 봄. 피부가 차
 RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 안 봄. 테이프를 못 찾으면 낮춤
 WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 봄. 바닥이 흰색이 아니면 False
 WHITE_S, WHITE_V = 100, 80   # 흰 바닥으로 보는 범위: 색 진하기 100 이하, 밝기 80 이상 (0~255). 그래도 못 찾으면 WHITE_S를 올리고 WHITE_V를 낮춤
-PAN, TILT = 90, 10   # 카메라 받침 각도 (고정). 아래 보정 파일은 이 각도에서만 맞음
+# 카메라 받침 각도는 팬 90, 틸트 10 (coordinate/camera_pose.py). 아래 보정 파일은 이 각도에서만 맞음
 CALIB = Path(__file__).resolve().parent.parent / "coordinate" / "calib_front.npz"      # 화면 위치 → 바닥 위치
 
 
@@ -62,9 +62,9 @@ def load_calib():
 
 
 def aim(bot):
-    """카메라를 보정한 각도로 맞춤."""
-    bot.Ctrl_Servo(1, PAN)
-    bot.Ctrl_Servo(2, TILT)
+    """카메라를 보정한 각도(팬 90, 틸트 10)로 맞춤. 실패하면 끝남."""
+    from camera_pose import initialize_camera_pose
+    initialize_camera_pose()
 
 
 class Robot:
@@ -79,6 +79,7 @@ class Robot:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "coordinate"))
         import coordinate as coord
         from coordinate import Camera, CoordinateProcessor
+        from pitch_calibration import StartupProbe        # 아래에서 차선 색을 바꾸기 전에 불러와야 함
         from Raspbot_Lib import Raspbot
         self.yolo = None
         if tracing:
@@ -102,12 +103,15 @@ class Robot:
             print("연결된 모니터(데스크톱)가 없음 → 카메라 화면 없이 실행")
         self.t0 = time.monotonic()
         self.proc = CoordinateProcessor(H=load_calib(), img_size=(640, 480))
+        self.probe, self.t_probe = None, None             # 시작할 때 전방 카메라의 위아래 각도(Pitch) 보정. 가상 카메라에는 안 씀
+        if "sim.board" not in sys.modules:
+            self.probe = self.proc.lane_det = StartupProbe(self.proc.lane_det.H0, self.proc.img_size)
+        self.bot = Raspbot()
+        aim(self.bot)                                     # 카메라를 열기 전에
         self.cam = Camera(source, *self.proc.img_size)
         if self.cam.cap is not None:
             self.cam.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 밀린 옛날 프레임을 쓰지 않게
-        self.bot = Raspbot()
         self.sonar = Ultrasonic()
-        aim(self.bot)
 
     def side(self):
         """오른쪽 초음파 거리 [m]."""
@@ -134,6 +138,11 @@ class Robot:
             frame = cv2.resize(frame, self.proc.img_size)
         t = time.monotonic() - self.t0
         self.frame, self.boxes = frame, self.detect(frame)
+        if self.probe is not None and not self.probe.locked:      # 각도 보정 중: 차선을 모르는 것으로 넘겨 정지
+            self.t_probe, self.res = t, self.proc.process(frame, None, t)
+            if self.probe.locked:
+                self.probe.prev = None                    # 차선을 새로 찾게 (find_lane이 차로를 확인함)
+            return t, None, 0.0, {}
         self.find_lane(frame)
         self.res = res = self.proc.process(frame, self.boxes, t)
         ok = res.robot["ok"]
@@ -145,6 +154,8 @@ class Robot:
     def why_none(self):
         """차선-작업자 거리를 못 재는 이유 (화면용 영어, 터미널용 한글)."""
         import cv2
+        if self.probe is not None and self.res.t == self.t_probe:
+            return f"PITCH {self.probe.progress}", f"전방 각도 보정 중 ({self.probe.progress}): 정지 상태로 양쪽 빨간 테이프가 보여야 함"
         lane = self.res.lane
         if not lane.ok:
             if cv2.countNonZero(red_mask(lane.bev)) < 100:
@@ -365,8 +376,9 @@ def run(dev):
             if shown != doing or t >= next_log:           # 하는 일이 바뀔 때 + 0.5초마다
                 cm = lambda v: "  -- " if v is None else f"{v * 100:5.1f}"
                 who = "-" if wx is None else wid
+                side = "" if cut.gap is None else "(오른쪽)" if cut.gap >= 0 else "(왼쪽)"
                 print(f"{t:8.2f}s {doing:7} 작업자 {who:>4} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
-                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} cm | {'정지' if stop else f'모터 {dev.pwm}'} | {why_ko}", flush=True)
+                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} 간격 {cm(None if cut.gap is None else abs(cut.gap))}{side} cm | {'정지' if stop else f'모터 {dev.pwm}'} | {why_ko}", flush=True)
                 shown, next_log = doing, t + 0.5
     finally:
         dev.close()                                       # 오류·Ctrl+C에도 반드시 정지

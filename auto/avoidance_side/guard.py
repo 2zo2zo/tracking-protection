@@ -1,4 +1,4 @@
-# 모드 2 방호 연결: 카메라 좌표 결과 → prediction_side·cutin_side(판단) → 모터값. screen.py의 AUTO가 씀
+# 모드 2 방호 연결: 카메라 좌표 결과 → prediction_side·cutin_side(판단) → 모터값. main/control.py의 AUTO가 씀
 
 # 12.28 최초 생성
 
@@ -47,7 +47,7 @@ class SideGuard:
         self._write(False, False)
 
     def step(self, front, rear, direction, side_d):
-        """front, rear = 카메라별 좌표 결과 dict (screen.py의 View.data). direction = 라인 추적의 진행 방향 (+1 앞, -1 뒤).
+        """front, rear = 카메라별 좌표 결과 dict (main/control.py의 View.data). direction = 라인 추적의 진행 방향 (+1 앞, -1 뒤).
         side_d = 오른쪽 초음파 [m]. 라인 추적을 계속해도 되면 None, 아니면 (모터값, 속도)."""
         now = time.monotonic()
         warn = self.cut.update_right_warning(None if side_d is None else side_d * 100, now_ts=now)

@@ -20,7 +20,7 @@ import time
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
+                     ARRIVE_TOL, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME,
                      SAFE_TIME, KEEP_TIME, CHASE_MAX, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN, KF_CAM_R_FWD, KF_Q_ACC)
 from .kalman import Kalman1D
@@ -269,7 +269,7 @@ class CutIn:
 
     def _go_straight(self, t, cam):
         """끼어들다 차선을 놓친 프레임: 바로 직진. 작업자와 부딪힐 줄이면 비킬 만큼만 옆으로 더 간 뒤 직진.
-        기억한 작업자 옆까지 왔거나, 작업자가 카메라에서 사라진 뒤 오른쪽 초음파에 15cm 이내로 잡히면 정지. 끼어드는 중이 아니면 None."""
+        기억한 작업자 옆까지 왔거나, 작업자가 카메라에서 사라진 뒤 오른쪽 초음파에 25cm 이내로 잡히면 정지. 끼어드는 중이 아니면 None."""
         if self.state != "CUTIN" or self.lane_stop or None in (self._t, self.robot_y, self._last_wx) or not valid(t) or t < self._t:
             return None
         self.straight, c, clear = True, self._cmd, self._last_wy + STRAIGHT_CLEAR
@@ -377,7 +377,8 @@ class CutIn:
         other = beside and side_d >= SIDE_AWAY and cam and abs(worker_x) >= BESIDE_X
 
         if self.state == "CUTIN":
-            self._arrived = self._arrived or line - robot_y <= ARRIVE_TOL      # 막는 줄을 지나쳤어도 도착으로 봄
+            lead = ARRIVE_TOL if self._behind else max(ARRIVE_TOL, min(SIDE_LEAD, (line - self._start_y) / 2))      # 밀리는 만큼 미리 끝냄 (조금만 옮길 때는 절반까지만)
+            self._arrived = self._arrived or line - robot_y <= lead      # 막는 줄을 지나쳤어도 도착으로 봄. 남은 거리는 앞으로 가며 맞춤
             if self._behind and line - robot_y > REAR_TOL:       # 후진은 줄에 정확히 맞춘 다음 (작업자를 스치지 않게)
                 self._arrived = False
             # 갈 만큼 갔는데도 줄에 안 닿은 것으로 나옴 (차선을 잘못 봄) → 더 가지 않고 정지
@@ -389,7 +390,7 @@ class CutIn:
                     return self._lost_frame(t, Command(None, None, 0.0))
                 cmd = Command(0.0, line, NORMAL_SPEED)    # 옆으로는 항상 저속
                 return cmd if cam or chase else self._lost_frame(t, cmd)
-            here = near and (self._behind or not cam and beside and side_d <= SIDE_STOP)      # 앞에 있던 작업자가 카메라에서 사라진 뒤 초음파 15cm 이내
+            here = near and (self._behind or not cam and beside and side_d <= SIDE_STOP)      # 앞에 있던 작업자가 카메라에서 사라진 뒤 초음파 25cm 이내
             if beside and here and not other:        # ② 옆에 작업자 → 초음파로 넘겨받아 방호
                 self.state = "GUARD"
             elif cam:

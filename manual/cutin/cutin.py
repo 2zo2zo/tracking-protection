@@ -9,7 +9,7 @@
 
 # 좌표: 차량 좌표계(coordinate.py), x = 앞쪽 +, y = 두 테이프의 가운데 0, 왼쪽 +
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프. 로봇·작업자는 그 오른쪽에 있음. 작업자-차선 거리 = 왼쪽 테이프 y - 작업자 y (테이프를 넘으면 음수)
-# 파일 구성: config(상수) · command(명령·입력 확인) · kalman(칼만) · tracker(작업자 추적) · ultrasonic(오른쪽 초음파, screen.py가 읽어서 보냄) · warning(LED 경고)
+# 파일 구성: config(상수) · command(명령·입력 확인) · kalman(칼만) · tracker(작업자 추적) · ultrasonic(오른쪽 초음파, main/control.py가 읽어서 보냄) · warning(LED 경고)
 #            receive(ZeroMQ 수신) · avoid(라바콘 피하기) · rear(후진할 때 뒤 확인) · wheels(모터값) · cutin(상태 머신)
 
 import math

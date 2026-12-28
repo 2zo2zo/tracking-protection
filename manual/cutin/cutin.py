@@ -354,8 +354,8 @@ class CutIn:
             elif self._behind:                       # 후면 카메라 아래로 들어감 → 옆에 올 때까지 뒤로 (지나쳤을 만큼 갔으면 정지)
                 return self._lost_frame(t, Command(-LOOKAHEAD, line, NORMAL_SPEED) if near and self._last_wx < BESIDE_X
                                         else Command(None, None, 0.0))
-            else:
-                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if near
+            else:                                    # 카메라 아래로 들어감 → 작업자 옆(남은 거리 0)까지만 가고 정지
+                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if near and self._last_wx > 0
                                         else Command(None, None, 0.0))
 
         # GUARD: 끼어든 다음에는 무조건 정지. 작업자를 계속 놓치면 _lost_frame이 물러나기로 넘김

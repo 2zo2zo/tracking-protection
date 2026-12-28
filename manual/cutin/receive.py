@@ -1,9 +1,11 @@
 # ZeroMQ로 cutin에 필요한 값 받기
 
 from communication.interface import recv
-from communication.topics import CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKERS
+from communication.topics import (CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKER_LINE_DISTANCE, WORKER_LINE_TIME,
+                                  WORKER_POSITION, WORKER_VISIBLE, WORKERS)
 
-TOPICS = (WORKERS, REAR_WORKERS, LANE, CONES, ULTRASONICS, TARGET, MODE)      # MQ를 만들 때 넘길 토픽
+TOPICS = (WORKERS, REAR_WORKERS, LANE, CONES, ULTRASONICS, TARGET, MODE,      # MQ를 만들 때 넘길 토픽
+          WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)
 
 
 class Receiver:
@@ -31,6 +33,11 @@ class Receiver:
         cones = recv(self._mq, self._cache, CONES)
         rear = recv(self._mq, self._cache, REAR_WORKERS)
         # workers = recv(self._mq, self._cache, WORKERS)   # 아직 안 씀. 막을 작업자는 TARGET으로 받음
+        # 추적 중인 작업자 전원 (가려진 사람 포함). 아직 안 씀. 번호(id)가 TARGET의 target_id와 다르므로 그대로 비교하면 안 됨
+        # position = recv(self._mq, self._cache, WORKER_POSITION)            # 위치 (x 로봇 기준, y 차선 기준)
+        # visible = recv(self._mq, self._cache, WORKER_VISIBLE)              # 보이는지 (False = 가려져서 예측 중)
+        # line_distance = recv(self._mq, self._cache, WORKER_LINE_DISTANCE)  # 차선까지 거리 [m]
+        # line_time = recv(self._mq, self._cache, WORKER_LINE_TIME)          # 차선에 닿기까지 시간 [s]
 
         self.manual = mode is not None and mode["mode"] == "MANUAL"
         stamp = self._cache[LANE]["timestamp"] if self.manual and lane is not None else None

@@ -18,7 +18,7 @@ import time
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_BEHIND, HANDOFF_X, STRAIGHT_CLEAR,
+                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_BEHIND, FOLLOW_BLIND, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME, BACK_MORE,
                      VIEW_DIST, SEEK_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
 from .rear import RearWatch
@@ -358,12 +358,17 @@ class CutIn:
                 return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if near and self._last_wx > -SIDE_BEHIND
                                         else Command(None, None, 0.0))
 
-        # GUARD: 끼어든 다음에는 무조건 정지. 작업자를 계속 놓치면 _lost_frame이 물러나기로 넘김
+        # GUARD: 옆에 있으면 정지, 앞서가면 따라가서 다시 옆에 섬
         stop = Command(None, None, 0.0)
-        if cam or beside:
+        if beside and not other:
             self._lost = 0
             return stop
-        return self._lost_frame(t, stop)
+        keep = min(max(line, robot_y - ARRIVE_TOL), robot_y + ARRIVE_TOL)      # 따라가는 동안 옆으로는 조금씩만 (차선을 잘못 봐도 옆으로 멀리 안 감)
+        if cam:                                      # 작업자가 앞서감 → 다시 옆까지 전진
+            return Command(worker_x, keep, NORMAL_SPEED)
+        if self._behind or self._last_wx is None or self._last_wx <= -FOLLOW_BLIND:      # 어느 쪽인지 모르거나 갈 만큼 감 → 정지
+            return self._lost_frame(t, stop)
+        return self._lost_frame(t, Command(None, keep, NORMAL_SPEED))   # 옆에서 사라짐 → 따라감
 
     def _lost_frame(self, t, cmd):
         """카메라·초음파 모두 놓친 프레임. 30프레임 연속이면 찾기 시작."""

@@ -90,6 +90,7 @@ class Robot:
             self.detect = lambda f: [(*box, score) for label, score, box in yolo.detect(f) if label == "person"]
         self.coord = coord
         self.lane_y = coord.LANE_WIDTH / 2                # 왼쪽 테이프 y (가운데가 0)
+        self.y = 0.0                                      # 마지막으로 잰 로봇 y (처음에는 두 테이프 사이에 있다고 봄)
         print(f"coordinate.py: {coord.__file__} (테이프 폭 {coord.TAPE_WIDTH * 100:.1f}cm, 차선 폭 {coord.LANE_WIDTH * 100:.0f}cm)")
         if coord.TAPE_WIDTH > 0.015:
             print("★ 예전 coordinate.py임: 1cm 테이프를 못 찾음 → 테이프 폭 1.0cm인 새 파일로 바꿔야 함")
@@ -112,6 +113,17 @@ class Robot:
         """오른쪽 초음파 거리 [m]."""
         return self.sonar.read()
 
+    def find_lane(self, frame):
+        """차선을 새로 찾을 때 옆 차로로 잡혔으면 원래 차로로 옮김 (가운데 테이프를 오른쪽 테이프로 착각하는 것)."""
+        det, width = self.proc.lane_det, self.coord.LANE_WIDTH
+        if det.prev is not None:                          # 이어서 찾는 중이면 차로가 안 바뀜
+            return
+        lane = det.detect(frame)
+        if lane.ok:
+            move = width * round((self.y + lane.e) / width)      # 로봇 y = -e. 마지막 위치와 가장 가까운 차로로
+            for line in (lane.left, lane.right, lane.center):
+                line[-1] += move                          # det.prev와 같은 값 → 다음 탐색이 여기서 시작함
+
     def read(self):
         """(시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). 영상이 끊기면 None."""
         import cv2
@@ -122,8 +134,11 @@ class Robot:
             frame = cv2.resize(frame, self.proc.img_size)
         t = time.monotonic() - self.t0
         self.frame, self.boxes = frame, self.detect(frame)
+        self.find_lane(frame)
         self.res = res = self.proc.process(frame, self.boxes, t)
         ok = res.robot["ok"]
+        if ok:
+            self.y = res.robot["y"]
         return (t, res.robot["y"] if ok else None, math.radians(res.robot["psi_deg"]) if ok else 0.0,
                 {w.id: (w.x, w.y) for w in res.workers if w.src == "meas" and w.in_lane and w.x <= PERSON_FAR} if ok else {})      # 이번에 본 사람만 (main과 같음)
 

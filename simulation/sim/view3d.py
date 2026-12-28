@@ -36,8 +36,8 @@ LABEL_Z, LABEL_SCALE = 0.33, 0.019      # 이름표의 높이(작업자 머리 �
 CONE_LABEL_Z = 0.15     # 라바콘 이름표의 높이
 MARKS = {"seen": GREEN, "hidden": ORANGE, "out": GRAY}
 VIEWS = {   # 이름: (보는 방향, 내려보는 각도, 거리, 로봇을 따라가는가)
-    "전체": (90, 44, 2.95, False),
-    "위": (90, 89.5, 2.6, False),
+    "전체": (90, 44, 3.9, False),
+    "위": (90, 89.5, 3.6, False),
     "로봇 뒤": (0, 28, 0.95, True),
 }
 MIN_TILT, MAX_TILT, MIN_DIST, MAX_DIST = 6, 89.5, 0.35, 6.0
@@ -144,12 +144,13 @@ class View3D:
         sun = DirectionalLight("sun")
         sun.setColor((0.60, 0.58, 0.54, 1))
         sun.setShadowCaster(True, 2048, 2048)
-        sun.getLens().setFilmSize(2.6, 2.6)
+        length = self.cfg["TRACK_LENGTH"]
+        sun.getLens().setFilmSize(length + 0.8, length + 0.8)
         sun.getLens().setNearFar(0.5, 6)
         sun.setCameraMask(SHADOW)
         path = self.render.attachNewNode(sun)
-        path.setPos(0.2, -1.6, 2.6)
-        path.lookAt(0.9, 0, 0)
+        path.setPos(length / 2 - 0.7, -1.6, 2.6)
+        path.lookAt(length / 2, 0, 0)
         self.render.setLight(path)
         self.render.setShaderAuto()
 
@@ -161,7 +162,7 @@ class View3D:
         self._paint(shapes.box(8, 8, 0.02), root, (0.62, 0.66, 0.70, 1), (length / 2, 0, -thick - 0.01))
         strips = line_strips(c)
         self.boards, self.lines = [], []
-        for x in (board_l / 2, board_l * 3 / 2):
+        for x in [(i + 0.5) * board_l for i in range(round(length / board_l))]:
             for y in (-board_w / 2, board_w / 2):
                 board = self._paint(shapes.box(board_l - seam, board_w - seam, thick), root,
                                     (0.97, 0.97, 0.97, 1), (x, y, -thick / 2))

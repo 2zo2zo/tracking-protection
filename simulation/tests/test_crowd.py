@@ -20,12 +20,12 @@ def test_uses_whole_work_zone_but_not_lane_one():
     c = make(3)
     cfg, r = c.world.cfg, c.world.cfg["SIM"]["WORKER_RADIUS"]
     xs = []
-    for _ in range(round(180 / DT)):
+    for _ in range(round(300 / DT)):
         c.step(DT)
         xs += [p.body.x for p in c.people]
         assert all(p.body.y <= -cfg["LINE_WIDTH"] - r + 1e-9 for p in c.people)
     x1, x2 = cfg["WORK_ZONE_X"]
-    assert x2 - x1 == pytest.approx(1.5 * cfg["BOARD_LENGTH"])
+    assert x2 - x1 == pytest.approx(2.5 * cfg["BOARD_LENGTH"])
     assert x1 + r - 1e-9 <= min(xs) < x1 + 0.12 and x2 - 0.12 < max(xs) <= x2 - r + 1e-9
     # 세 토막으로 나눠도 어느 한 곳에 몰리지 않는다
     k = (x2 - x1) / 3

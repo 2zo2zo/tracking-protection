@@ -110,7 +110,7 @@ def test_click_on_floor_grabs_nothing(view):
 def test_whole_track_and_start_workers_fit(view, name):
     view.set_view(name)
     view.draw()
-    for x in (0, 1.8):
+    for x in (0, view.cfg["TRACK_LENGTH"]):
         for y in (-0.6, 0.6):
             assert project(view, x, y, 0), (x, y)
     crowd = view.sim.crowd
@@ -139,7 +139,8 @@ def test_screen_to_robot_matches_camera(view, quarter):
     view.draw()
     for right, up in ((1, 0), (0, 1)):
         fx, fy = screen_to_robot(right, up, quarter)
-        a, b = project(view, 0.9, 0, 0), project(view, 0.9 + 0.1 * fx, 0.1 * fy, 0)
+        x = view.cfg["TRACK_LENGTH"] / 2        # 화면 가운데
+        a, b = project(view, x, 0, 0), project(view, x + 0.1 * fx, 0.1 * fy, 0)
         d = (b[0] - a[0], b[1] - a[1])
         assert d[0] * right + d[1] * up > 0.02 and abs(d[0] * up + d[1] * right) < 1e-3
 
@@ -245,7 +246,9 @@ def test_boards(view):
     for b in view.boards:
         lo, hi = b.getTightBounds()
         assert (hi.x - lo.x, hi.y - lo.y) == (pytest.approx(0.9, abs=1e-3), pytest.approx(0.6, abs=1e-3))
-    assert len(view.boards) == 4
+    assert len(view.boards) == 6
+    ends = [f(b.getTightBounds()[i].x for b in view.boards) for i, f in ((0, min), (1, max))]
+    assert ends == pytest.approx([0, view.cfg["TRACK_LENGTH"]], abs=1e-3)
 
 
 def test_leds_on_screen(view):

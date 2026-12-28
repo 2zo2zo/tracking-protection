@@ -237,7 +237,7 @@ class Control:
             rear = self.views["rear"]
             guard = self.guard.step(front.data, rear.data, self.auto.tracker.direction, self.side_d)
             self.wheels(self.auto.step(front.robot, rear.robot, guard))
-        elif cmd is None:                              # cutin이 할 일이 없음 → 추종
+        elif not self.cut.active and not self.cut.near:      # 끼어드는 중이 아님 → 추종 (오른쪽 5cm 이내면 정지)
             self.wheels(self.follow.step(front.data, self.cut.side_d))
         else:
             self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi))

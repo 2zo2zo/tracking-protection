@@ -42,7 +42,7 @@ def find_programs(names, root=ROOT):
 
 
 def mode_programs(cfg, names):
-    """지금 mode에서 켤 (만들어진 것, 아직 없는 이름들). 2모드는 follower도 켠다."""
+    """지금 mode에서 켤 (만들어진 것, 아직 없는 이름들). 1모드는 follower도 켠다."""
     extra = ["follower"] if cfg["mode"] == "follow_worker" and "follower" not in names else []
     return find_programs([*names, *extra])
 

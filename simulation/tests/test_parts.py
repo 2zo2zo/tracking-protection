@@ -102,6 +102,28 @@ def test_wheel_directions_match_document(make_sim, way, sign):
     assert [round(math.copysign(1, a)) if abs(a) > 1e-9 else 0 for a in s.board.velocity()] == list(sign)
 
 
+@pytest.mark.parametrize("value, ahead, side", [(0, 0, 0), (20, 0.21, 0.11), (30, 0.26, 0.15), (50, 0.37, 0.26)])
+def test_moves_like_measured_robot(make_sim, value, ahead, side):
+    """코드가 바퀴를 직접 돌리면 1초 동안 팀이 잰 거리만큼 간다. 뒤와 오른쪽도 같다."""
+    s = make_sim(parts_drive=True)
+    for way, want in (((1, 1, 1, 1), (ahead, 0)), ((-1, -1, -1, -1), (-ahead, 0)),
+                      ((-1, 1, 1, -1), (0, side)), ((1, -1, -1, 1), (0, -side))):
+        s.world.home_robot()
+        s.board.pwm = [value * w for w in way]
+        for _ in range(100):
+            s.step(0.01)
+        assert s.world.moved()[:2] == pytest.approx(want, abs=0.002)
+
+
+def test_measured_motor_between_and_beyond_table(make_sim):
+    b = make_sim(parts_drive=True).board
+    for value, v in ((10, 0.105), (40, 0.315), (100, 0.645)):
+        b.pwm = [value] * 4
+        assert b.measured_velocity() == pytest.approx((v, 0, 0))
+    b.pwm = [-20, -20, 20, 20]
+    assert b.measured_velocity()[2] == pytest.approx(0.21 / ((b.cfg["WHEELBASE"] + b.cfg["WHEEL_TRACK"]) / 2))
+
+
 def test_too_fast_keeps_direction(cfg):
     d = Drive(cfg)
     pwm = d.set(1.0, 0.5, 0)

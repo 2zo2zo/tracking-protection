@@ -50,7 +50,7 @@ class Sim:
         self.tracking = "worker_tracker" in real    # 추적 결과를 화면에 띄운다
         self.poses = deque(maxlen=cfg["SIM"]["LOOP_HZ"])    # (시각, x, y, yaw). 메시지 시각의 로봇 위치를 찾는 데 쓴다
         self.auto = "behavior_manager" in real      # 로봇이 스스로 움직인다
-        self.plans = "follower" in real             # 2모드의 follow_goal이 나온다
+        self.plans = "follower" in real             # 1모드의 follow_goal이 나온다
         self.shown = {}     # 화면 표시용. "state", "follow_goal": (받은 시각, 메시지), "goal"과 "target": (받은 시각, 트랙 좌표),
                             # "tracks"와 "cones": (받은 시각, 추적 목록 [(worker나 cone, 트랙 좌표)])
         self.risk = None    # 실제 vehicle_risk가 보낸 마지막 (받은 시각, 메시지). 화면 표시용
@@ -180,7 +180,11 @@ class Sim:
         self._receive()
         if not self.cmd_alive:
             self.cmd = (0.0, 0.0, 0.0)
-        self.world.move_robot(*(self.board.velocity() if self.parts_drive else self.cmd), dt)
+        if self.direct:
+            v = self.board.measured_velocity()
+        else:
+            v = self.board.velocity() if self.parts_drive else self.cmd
+        self.world.move_robot(*v, dt)
         while self.board and self.board.servos:
             self.world.set_servo(*self.board.servos.popleft())
         self.world.move_camera(dt)

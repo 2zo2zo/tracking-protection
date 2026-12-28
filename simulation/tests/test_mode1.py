@@ -1,4 +1,4 @@
-"""2모드 환경: 팀원의 follower와 behavior_manager를 받아들일 준비."""
+"""1모드 환경: 팀원의 follower와 behavior_manager를 받아들일 준비."""
 import pytest
 
 import messages as m
@@ -9,7 +9,7 @@ from sim.core import Sim
 from sim.world import World
 
 
-def test_follower_starts_only_in_mode2(tmp_path, monkeypatch):
+def test_follower_starts_only_in_mode1(tmp_path, monkeypatch):
     cfg, find = load_config(), tools.pi_run.find_programs
     monkeypatch.setattr(tools.pi_run, "find_programs", lambda names: find(names, tmp_path))
     names = ["motor", "behavior_manager"]

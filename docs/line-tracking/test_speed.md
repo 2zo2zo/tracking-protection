@@ -46,7 +46,7 @@ python3 auto/driving/test_speed.py
 == driving.py 에 입력
   PWM_PER_MPS_X = 400
   PWM_PER_MPS_Y = 700
-  PWM_PER_RADPS = 120
+  PWM_PER_RADPS = 16
 ```
 
 ## 4. 문제가 생기면

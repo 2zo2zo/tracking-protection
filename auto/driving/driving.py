@@ -75,7 +75,7 @@ PWM_MIN = 0                          # 바퀴가 돌기 시작하는 최소 PWM.
 # 아래 셋은 PWM_MIN 위로 더할 PWM (임시값). PWM_MIN 을 정한 뒤 test_speed.py 로 측정해서 입력
 PWM_PER_MPS_X = 400.0                # 전진·후진 1 m/s 당
 PWM_PER_MPS_Y = 400.0                # 횡이동 1 m/s 당 (롤러가 미끄러져 전진과 다름)
-PWM_PER_RADPS = 120.0                # 회전 1 rad/s 당
+PWM_PER_RADPS = 16.0                 # 회전 1 rad/s 당. 너무 크면 좌우로 크게 흔들리다 돌고, 작으면 헤딩 보정에서 모터가 안 움직임
 
 
 @dataclass

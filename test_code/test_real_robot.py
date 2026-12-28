@@ -16,6 +16,8 @@ python test_real_robot.py --camera --weights yolov8n.pt
 
 The demo/replay CLI never imports a motor driver or sends PWM.
 --motor-check and --hardware are separate supervised physical modes.
+Both detected tape edges must contain the entire chassis plus clearance.
+Risk release ends the trial at its current position; no return or LKAS command.
 Real-data mode requires
 verified config; demo uses synthetic geometry and an ideal discrete plant.
 StationaryGuardTest.step() can be called by the existing behavior_manager
@@ -65,6 +67,59 @@ def finite(value):
     if not math.isfinite(v):
         raise ValueError("non-finite value")
     return v
+
+
+def lane_envelope(robot, cut):
+    """Both detected tape edges, with chassis projection and safety reserve."""
+    if robot.get("ok") is not True or robot.get("lane_mode") != "both":
+        raise ValueError("both_lane_edges_required")
+    width = finite(robot["lane_width"])
+    if width <= 0 or abs(width-cfg.LANE_WIDTH) > cfg.LANE_WIDTH*cfg.COORDINATE_LANE_WIDTH_TOL:
+        raise ValueError("lane_width_mismatch")
+    # The provider measures between tape centres. Use outer edges, capped
+    # at the known physical board width; never expand the measured corridor.
+    edge = min(cfg.BOARD_WIDTH, width+cfg.TAPE_WIDTH)/2
+    a = math.radians(finite(robot["psi_deg"]))
+    pad = cut.margin + cut.allowance
+    hx = abs(math.cos(a))*cut.length/2 + abs(math.sin(a))*cut.width/2 + pad
+    hy = abs(math.sin(a))*cut.length/2 + abs(math.cos(a))*cut.width/2 + pad
+    if hy >= edge or 2*hx >= cfg.STRAIGHT_TEST_LENGTH:
+        raise ValueError("insufficient_lane_space")
+    return edge, hx, hy
+
+
+def lane_clearance(y, envelope):
+    """Remaining lateral clearance after reserving margin and allowance."""
+    edge, _, hy = envelope
+    return edge - abs(finite(y)) - hy
+
+
+def require_in_lane(x, y, envelope, reason):
+    _, hx, _ = envelope
+    if lane_clearance(y, envelope) < -1e-9:
+        raise ValueError(reason)
+    if x is not None and not hx-1e-9 <= finite(x) <= cfg.STRAIGHT_TEST_LENGTH-hx+1e-9:
+        raise ValueError(reason)
+
+
+def check_lane_motion(robot, cut, cmd=ZERO, target=None, *, world_x=None):
+    """Reject unsafe current footprint, target, or nominal pulse; no motor I/O."""
+    envelope = lane_envelope(robot, cut)
+    ry = finite(robot["y"])
+    require_in_lane(world_x, ry, envelope, "current_outside_detected_lane")
+    if target is not None:
+        tx, ty = map(finite, target)
+        require_in_lane(None if world_x is None else world_x+tx, ty,
+                        envelope, "target_outside_detected_lane")
+    if tuple(cmd) != ZERO:
+        sx, sy = cmd_speed(cmd)
+        a = math.radians(finite(robot["psi_deg"]))
+        # Convert chassis-axis PWM nominal displacement to the lane frame.
+        dx = (sx*math.cos(a)-sy*math.sin(a))*cfg.DT
+        dy = (sx*math.sin(a)+sy*math.cos(a))*cfg.DT
+        require_in_lane(None if world_x is None else world_x+dx, ry+dy,
+                        envelope, "next_step_outside_detected_lane")
+    return envelope
 
 
 class StationaryGuardTest:
@@ -130,7 +185,7 @@ class StationaryGuardTest:
         if self.fault:
             return self._stop('latched_stop')
         if self.done:
-            return dict(mode='RELEASE', cmd=ZERO, target=None, reason='trial_complete',
+            return dict(mode='RELEASE', cmd=ZERO, target=None, reason='risk_cleared_stop_no_return',
                         selected_id=self.first_id, distance=None, tracking_error=None)
         try:
             t, now = finite(frame['t']), finite(now_ts)
@@ -182,13 +237,8 @@ class StationaryGuardTest:
                 if d <= APPROACH_DISTANCE or forecast or zone != 'observe':
                     raise ValueError('start_outside_45cm_required')
                 self.start_position = (rx, ry)
-            # Check the whole robot stays inside the 1.8 x 0.6 test region.
-            # Reserve configured extra allowance at all edges.
-            pad = self.cut.allowance
-            hx = self.cut.length/2 + pad
-            hy = self.cut.width/2 + pad
-            if not (hx <= rx <= 1.8-hx and -.30+hy <= ry <= .30-hy):
-                raise ValueError('test_region_boundary')
+            # Current chassis must fit between both detected tape edges.
+            envelope = check_lane_motion(robot, self.cut, world_x=rx)
             obs = dict(t=t, id=wid, x=lx, y=ly, distance=d,
                        will_enter_20cm=forecast, valid=True, src='meas')
             decision = self.bridge.update([obs], robot, now_ts=now, area_clear=True)
@@ -196,13 +246,13 @@ class StationaryGuardTest:
             cmd = tuple(c.cmd) if c.mode == 'CUT_IN' else ZERO
             reason = c.reason
             mode = c.mode
-            # Check nominal next segment against experiment edges as well.
-            # Real braking, slip and timing still require external supervision.
-            if cmd != ZERO:
-                sx, sy = cmd_speed(cmd)
-                nx, ny = rx+sx*cfg.DT, ry+sy*cfg.DT
-                if not (hx <= nx <= 1.8-hx and -.30+hy <= ny <= .30-hy):
-                    mode, cmd, reason = 'STOP', ZERO, 'next_step_outside_test_region'
+            if mode != 'STOP':
+                try:
+                    check_lane_motion(robot, self.cut, cmd, c.target, world_x=rx)
+                except ValueError as exc:
+                    mode, cmd, reason = 'STOP', ZERO, str(exc)
+            if mode == 'RELEASE':
+                cmd, reason = ZERO, 'risk_cleared_stop_no_return'
             if mode == 'STOP' or not decision.valid:
                 self.fault = True
                 self.cut.fault = True
@@ -222,14 +272,15 @@ class StationaryGuardTest:
             error = None if target is None else math.dist((rx,ry), target)
             if mode == 'CUT_IN':
                 self.started = True
-            if self.started and mode == 'RELEASE':
+            if mode == 'RELEASE':
                 self.done = True
             row = dict(t=t, selected_id=wid, distance=d, zone=zone, move=move,
                        enter_prob=prob, worker_x=rx+lx, worker_y=ly,
                        robot_x=rx, robot_y=ry, target_x=None if target is None else target[0],
                        target_y=None if target is None else target[1], mode=mode,
                        pwm_x=cmd[0], pwm_y=cmd[1], pwm_z=cmd[2], reason=reason,
-                       tracking_error=error, worker_gap=worker_gap, road_gap=road_gap)
+                       tracking_error=error, worker_gap=worker_gap, road_gap=road_gap,
+                       lane_clearance=lane_clearance(ry, envelope))
             self.rows.append(row)
             return dict(mode=mode,cmd=cmd,target=target,reason=reason,
                         selected_id=wid,distance=d,tracking_error=error)
@@ -261,7 +312,12 @@ class StationaryGuardTest:
                 min(r['worker_gap'],r['road_gap']) >= self.cut.margin+self.cut.allowance-1e-9 for r in rows)),
             'HOLD error within configured tolerance': bool(holds and all(
                 rows[i]['tracking_error'] is not None and rows[i]['tracking_error'] <= self.cut.tolerance+1e-9 for i in holds)),
+            'Both detected lane edges respected': bool(rows and all(
+                r['lane_clearance'] >= -1e-9 for r in rows)),
             'RELEASE after HOLD': bool(holds and releases and holds[-1]<releases[-1]),
+            'Release stops without return': bool(releases and self.done and all(
+                r['mode']=='RELEASE' and r['pwm_x']==r['pwm_y']==r['pwm_z']==0
+                for r in rows[releases[0]:])),
             'No unexpected STOP': not self.fault,
             'No rotation or mixed axis': bool(rows and all(r['pwm_z']==0 and not(r['pwm_x'] and r['pwm_y']) for r in rows)),
         }
@@ -456,9 +512,11 @@ def manual_hardware(args, live=None):
             qx,qy=abs(wx-rx)-cut.length/2,abs(wy-ry)-cut.width/2
             gap=math.hypot(max(qx,0.),max(qy,0.))+min(max(qx,qy),0.)-radius
             road=side*(line-ry)-cut.width/2
-            hx,hy=cut.length/2+allowance,cut.width/2+allowance
-            def in_bounds(x,y): return hx<=x<=1.8-hx and -.30+hy<=y<=.30-hy
-            if not in_bounds(rx,ry) or min(gap,road)<margin+allowance:
+            # Manual test: independently measured lane geometry, not camera.
+            geometry = dict(ok=True, lane_mode='both', lane_width=cfg.LANE_WIDTH,
+                            y=ry, psi_deg=0.)
+            check_lane_motion(geometry, cut, world_x=rx)
+            if min(gap,road)<margin+allowance:
                 raise ValueError('unsafe current clearance/boundary')
             if initial is None:
                 if d<=.45: raise ValueError('start with dummy outside 45cm')
@@ -481,24 +539,26 @@ def manual_hardware(args, live=None):
             mode=c.mode; cmd=tuple(c.cmd) if mode=='CUT_IN' else ZERO
             target=None if c.target is None else (rx+c.target[0],c.target[1])
             active=cut.active
-            print(f'{mode} | d={100*d:.1f}cm | target={target} | PWM={cmd} | {c.reason}')
+            if mode != 'STOP':
+                check_lane_motion(geometry, cut, cmd, c.target, world_x=rx)
+            reason = 'risk_cleared_stop_no_return' if mode=='RELEASE' else c.reason
+            print(f'{mode} | d={100*d:.1f}cm | target={target} | PWM={cmd} | {reason}')
             rows.append(dict(t=time.monotonic()-t0,robot_x=rx,robot_y=ry,worker_x=wx,worker_y=wy,
                              distance=d,move=move,mode=mode,pwm_x=cmd[0],pwm_y=cmd[1],
                              target_x=None if target is None else target[0],target_y=None if target is None else target[1],
-                             worker_gap=gap,road_gap=road,reason=c.reason,executed=0))
+                             worker_gap=gap,road_gap=road,reason=reason,executed=0))
             if mode=='STOP': raise ValueError(c.reason)
             if mode=='HOLD':
                 held=True
                 if first_hold_x is None: first_hold_x=rx
                 if rx-first_hold_x>.03: followed=True
             if mode=='RELEASE':
+                motor.stop()
+                print('Risk cleared: stopped at current position; no return.')
                 outcome='PASS' if first_move and held and followed else 'INCOMPLETE'
                 fault=False
                 break
             if cmd!=ZERO:
-                sx,sy=cmd_speed(cmd)
-                nx,ny=rx+sx*cfg.DT,ry+sy*cfg.DT
-                if not in_bounds(nx,ny): raise ValueError('next step outside test area')
                 print('Dummy and robot must remain still until this one pulse; keep path clear.')
                 ready_at=time.monotonic()
                 if input('Confirm measured pose/current clear path, type GO (other input stops): ').strip()!='GO': break
@@ -876,8 +936,7 @@ def camera_run(args, drive=False):
                 print('Camera observations:',observations,'robot:',robot,flush=True)
                 if abs(robot['psi_deg'])> (min(2.,finite(cfg.COORDINATE_MAX_ALIGNMENT_DEG)) if drive else 10.):
                     raise ValueError('heading exceeds fixed-axis limit')
-                if abs(robot['lane_width']-cfg.LANE_WIDTH)>cfg.LANE_WIDTH*cfg.COORDINATE_LANE_WIDTH_TOL:
-                    raise ValueError('lane width mismatch')
+                envelope = check_lane_motion(robot, cut, world_x=rx)
                 if drive and len(observations)!=1:raise ValueError('one measured dummy required in supervised drive')
                 # Camera and inference age is real, not simulator time. A slow
                 # frame may still display boxes but never generates a command.
@@ -896,33 +955,42 @@ def camera_run(args, drive=False):
                 active=cut.active
                 locked_id=selected.id if active else None
                 cmd=tuple(c.cmd) if c.mode=='CUT_IN' else ZERO
+                mode, reason = c.mode, c.reason
+                if mode != 'STOP':
+                    try:
+                        check_lane_motion(robot, cut, cmd, c.target, world_x=rx)
+                    except ValueError as exc:
+                        mode, cmd, reason = 'STOP', ZERO, str(exc)
+                if mode=='RELEASE':
+                    cmd, reason = ZERO, 'risk_cleared_stop_no_return'
                 row=dict(t=t,worker_id=selected.id,worker_relative_x=wx,worker_y=wy,distance=d,
                          robot_x=rx,robot_y=ry,psi_deg=robot['psi_deg'],zone=source['zone'],move=source['move'],
-                         mode=c.mode,pwm_x=cmd[0],pwm_y=cmd[1],target_relative_x=None if c.target is None else c.target[0],
-                         target_y=None if c.target is None else c.target[1],age=now-t,reason=c.reason,executed=0,
+                         mode=mode,pwm_x=cmd[0],pwm_y=cmd[1],target_relative_x=None if c.target is None else c.target[0],
+                         target_y=None if c.target is None else c.target[1],age=now-t,reason=reason,executed=0,
+                         lane_clearance=lane_clearance(ry, envelope),
                          right_distance_cm=None if us is None else us.distance_cm,
                          right_sensor_valid=None if us is None else us.sensor_valid,
                          buzzer_on=None if us is None else us.buzzer_on,
                          red_led_on=None if us is None else us.red_led_on)
                 rows.append(row);print(row,flush=True)
-                if c.mode=='STOP':raise ValueError(c.reason)
+                if mode=='STOP':raise ValueError(reason)
+                if mode=='RELEASE':
+                    if motor: motor.stop()
+                    finished=moved and held
+                    print('Risk cleared: stopped at current position; no return/LKAS.')
+                    if motor:
+                        print('PHYSICAL GUARD TRIAL:', 'SEQUENCE COMPLETE' if finished else 'INCOMPLETE')
+                    break
                 if motor:
-                    if c.mode=='HOLD': held=True
-                    hx=cut.length/2+cut.allowance;hy=cut.width/2+cut.allowance
-                    def in_bounds(x,y):return hx<=x<=cfg.STRAIGHT_TEST_LENGTH-hx and -cfg.AREA_WIDTH/2+hy<=y<=cfg.AREA_WIDTH/2-hy
+                    if mode=='HOLD': held=True
                     qx,qy=abs(wx)-cut.length/2,abs(wy-ry)-cut.width/2
                     gap=math.hypot(max(qx,0),max(qy,0))+min(max(qx,qy),0)-cut.radius
                     road=cut.side*(cut.line-ry)-cut.width/2
-                    if not in_bounds(rx,ry) or min(gap,road)<cut.margin+cut.allowance:raise ValueError('current measured clearance invalid')
+                    if min(gap,road)<cut.margin+cut.allowance:raise ValueError('current measured clearance invalid')
                     if cmd!=ZERO:
-                        sx,sy=cmd_speed(cmd)
-                        if not in_bounds(rx+sx*cfg.DT,ry+sy*cfg.DT):raise ValueError('next step outside test area')
+                        check_lane_motion(robot, cut, cmd, c.target, world_x=rx)
                         if time.monotonic()-t>cfg.MAX_AGE:raise ValueError('expired frame')
                         motor.axis(cmd,cfg.DT);rows[-1]['executed']=1;moved=True;time.sleep(cfg.STOP_DELAY)
-                    if c.mode=='RELEASE':
-                        finished=moved and held
-                        print('PHYSICAL GUARD TRIAL:', 'SEQUENCE COMPLETE' if finished else 'INCOMPLETE')
-                        break
             except (ValueError,TypeError,OverflowError) as exc:
                 print('CAMERA STOP / no PWM:',exc,flush=True)
                 if drive or active:cut.fault=True;break

@@ -20,7 +20,7 @@ import time
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
+                     ARRIVE_TOL, SLOW_X, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME,
                      SAFE_TIME, KEEP_TIME, CHASE_MAX, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN, KF_CAM_R_FWD, KF_Q_ACC)
 from .kalman import Kalman1D
@@ -394,13 +394,13 @@ class CutIn:
             if beside and here and not other:        # ② 옆에 작업자 → 초음파로 넘겨받아 방호
                 self.state = "GUARD"
             elif cam:
-                return Command(worker_x, line, NORMAL_SPEED if self._behind else FAST_SPEED)
+                return Command(worker_x, line, NORMAL_SPEED if self._behind or worker_x <= SLOW_X else FAST_SPEED)      # 가까우면 감속
             elif self._behind:                       # 후면 카메라 아래로 들어감 → 옆에 올 때까지 뒤로 (지나쳤을 만큼 갔으면 정지)
                 return self._lost_frame(t, Command(-LOOKAHEAD, line, NORMAL_SPEED) if go_on and self._last_wx < BESIDE_X
                                         else Command(None, None, 0.0))
             else:                                    # 카메라 아래로 들어감 → 초음파가 작업자 옆에 올 때까지만 가고 정지
                 go = go_on and self._last_wx > -PASS_MAX and self._unseen < CHASE_MAX
-                cmd = Command(None, line, FAST_SPEED) if go else Command(None, None, 0.0)
+                cmd = Command(None, line, NORMAL_SPEED) if go else Command(None, None, 0.0)
                 return cmd if go and chase else self._lost_frame(t, cmd)
 
         # GUARD: 정지. 작업자가 앞서가는 것이 카메라에 보일 때만 따라가서 다시 옆에 섬

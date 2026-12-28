@@ -309,11 +309,13 @@ def run(dev):
     """매 프레임: 측정 → cutin 판단 → 주행. 지나간 상태 목록을 돌려줌."""
     home_y, states, shown, next_log, cut = None, [], None, 0.0, None      # home_y: 끼어든 뒤 돌아갈 줄 (None = 가만히)
     last_psi = 0.0
+    frames, log_t = 0, None                               # 지난 로그 뒤로 판단한 횟수, 지난 로그 시간
     limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
     try:
         cut = CutIn(set_led=dev.led, use_rear=dev.rear)
         while (m := dev.read()) is not None:
             t, y, psi, workers = m
+            frames += 1
             wid = None if y is None else pick(workers, dev.lane_y, y, cut.target_id, dev.rear)      # TARGET 대신: 막을 사람 고르기
             if dev.rear and wid != cut.target_id and wid == same_person(workers, dev.lane_y, cut.target_id):
                 wid = cut.target_id                       # 막던 사람이 반대쪽 카메라로 넘어간 것 → 같은 번호로
@@ -382,7 +384,9 @@ def run(dev):
                 cm = lambda v: "  -- " if v is None else f"{v * 100:5.1f}"
                 who = "-" if wx is None else wid
                 side = "" if cut.gap is None else "(오른쪽)" if cut.gap >= 0 else "(왼쪽)"
-                print(f"{t:8.2f}s {doing:7} 작업자 {who:>4} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
+                period = "  -- " if log_t is None else f"{(t - log_t) / frames:5.3f}"      # 판단 한 번에 걸린 시간 (평균)
+                frames, log_t = 0, t
+                print(f"{t:8.2f}s 주기 {period}s {doing:7} 작업자 {who:>4} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
                       f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} 간격 {cm(None if cut.gap is None else abs(cut.gap))}{side} cm | {'정지' if stop else f'모터 {dev.pwm}'} | {why_ko}", flush=True)
                 shown, next_log = doing, t + 0.5
     finally:

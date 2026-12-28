@@ -186,11 +186,22 @@ MQ_FRONT_WORKER_TOPIC_NAME = None
 MQ_REAR_WORKER_TOPIC_NAME = None
 MQ_ROBOT_TOPIC_NAME = "LANE"
 MQ_ULTRASONIC_TOPIC_NAME = "ULTRASONICS"
-MQ_TARGET_TOPIC_NAME = "TARGET"
+
+MQ_TARGET_TOPIC_NAME = "TARGET"  # legacy selected target; not the new tracking ID
+MQ_TRACKING_TOPIC_NAMES = (
+    "WORKER_POSITION", "WORKER_VISIBLE",
+    "WORKER_LINE_DISTANCE", "WORKER_LINE_TIME",
+)
+MQ_TRACKING_FORECAST_HORIZON = 1.0  # s, constant approach approximation
+MQ_TRACKING_LINE_TOLERANCE = 0.01  # m, provisional diagnostic consistency check
+# Confirm the tracker line is the tape OUTER edge and t uses monotonic time
+# before permitting physical control. Neither is verified by a schema alone.
+MQ_TRACKING_FRAME_VERIFIED = False
 # TARGET is upstream tracking data, not a drive/cutin output.
 MQ_GUARD_OUTPUT_TOPIC_NAME = None
 MQ_MONITOR_TOPIC_NAMES = (
-    "WORKERS", "LANE", "CAR", "CONES", "ULTRASONICS", "TARGET", "MODE",
+    "WORKERS", "REAR_WORKERS", "LANE", "CAR", "CONES", "ULTRASONICS", "TARGET", "MODE",
+    *MQ_TRACKING_TOPIC_NAMES,
 )
 MQ_TRANSPORT_TIMEOUT = 0.3  # publication age; not acquisition time
 MQ_SIDE_D_UNIT = "m"  # confirmed right-side sensor distance (0..4 m)

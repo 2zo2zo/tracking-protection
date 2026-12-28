@@ -40,6 +40,7 @@ SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 MODES = ("STOP", "MANUAL", "AUTO")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
 REAR_SENSOR = (2304, 1296)      # 후방 센서를 읽는 방식. 화각 전체를 씀 (안 정하면 가운데만 읽어 확대될 수 있고, 그러면 calib_rear.npz와 안 맞아 거리가 틀림)
+REAR_FOCUS = {"AfMode": 0, "LensPosition": 1.0}      # 후방 초점 고정 (AfMode 0 = 수동). 보정할 때와 같아야 거리가 맞음
 
 
 def open_front():
@@ -56,6 +57,7 @@ def open_rear():
     # picamera2의 "RGB888"이 OpenCV가 쓰는 B, G, R 순서
     cam.configure(cam.create_video_configuration(main={"size": SIZE["rear"], "format": "RGB888"},
                                                  raw={"size": REAR_SENSOR}))
+    cam.set_controls(REAR_FOCUS)
     cam.start()
     return lambda: cv2.rotate(cam.capture_array(), cv2.ROTATE_180), cam.close      # 카메라가 거꾸로 달려 있어 180도 돌림
 

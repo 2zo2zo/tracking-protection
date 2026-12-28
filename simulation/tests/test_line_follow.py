@@ -146,13 +146,10 @@ def test_rear_is_used_only_when_front_fails():
 
 
 # ---------- 가상 영상 ----------
-@pytest.mark.parametrize("x", [0.45, 0.8, 1.0, 1.125, 1.5])
+@pytest.mark.parametrize("x", [0.45, 0.8, 1.125, 1.575, 1.9, 2.1, 2.4])
 @pytest.mark.parametrize("work_lane", [1, 2])
 def test_line_is_found_everywhere_in_work_zone(cfg, shoot, work_lane, x):
-    """작업 구간의 다섯 곳에서 전방이나 후방 카메라로 찾고, 찾은 값은 모두 2 cm, 2도 안에 있다.
-
-    두 카메라에 남은 라인이 모두 짧은 x = 0.78~0.80, 라인까지 0.19~0.20 m 근처에는 못 찾는 좁은 구간이 있다.
-    """
+    """작업 구간의 일곱 곳에서 전방이나 후방 카메라로 찾고, 찾은 값은 모두 2 cm, 2도 안에 있다."""
     cfg["WORK_LANE"] = work_lane
     core, missed, wrong = LineFollowCore(cfg, virtual=True), [], []
     for gap in GAPS:
@@ -193,7 +190,7 @@ def test_rear_image_matches_calibration(cfg):
 def test_photos_to_line_state(cfg, shoot):
     """영상을 보내면 같은 촬영 시각의 line_state가 나온다. 깨진 영상에는 멈추지 않고, 라인이 없으면 valid가 false다."""
     cfg["PORTS"] = {k: v + SHIFT + 1000 for k, v in cfg["PORTS"].items()}
-    near, start = shoot(0.04, 3, 0.8), shoot(0.04, 3)
+    near, far = shoot(0.04, 3, 0.8), shoot(0.04, 3, 2.025)      # 앞쪽 끝에 가까우면 후방 카메라로 찾는다
     blank = dict.fromkeys(near, np.full((480, 640, 3), 90, np.uint8))
     stop, pub, sub = threading.Event(), Publisher(cfg, "camera"), Subscriber(cfg, ("line_state",))
     node = threading.Thread(target=run, args=(cfg, lambda: not stop.is_set(), True))
@@ -215,7 +212,7 @@ def test_photos_to_line_state(cfg, shoot):
         end = time.time() + 15
         while not (got := play(near, 1.5)) and time.time() < end:       # 프로그램이 켜지기를 기다린다
             pass
-        for images, camera in ((near, "front"), (start, "rear")):
+        for images, camera in ((near, "front"), (far, "rear")):
             got = play(images, 2)
             assert len(got) >= 5 and {(m["valid"], m["camera"]) for m in got} == {(True, camera)}
             assert got[-1]["offset"] == pytest.approx(0.04, abs=0.02)

@@ -93,9 +93,9 @@ def test_ultrasonic_beam_edge(world):
     assert world.ultrasonic(0)["front"] is None
 
 
-def test_four_boards_make_two_580mm_lanes():
+def test_six_boards_make_two_580mm_lanes():
     c = load_config()
-    assert (2 * c["BOARD_LENGTH"], 2 * c["BOARD_WIDTH"]) == (near(c["TRACK_LENGTH"]), near(c["TRACK_WIDTH"]))
+    assert (3 * c["BOARD_LENGTH"], 2 * c["BOARD_WIDTH"]) == (near(c["TRACK_LENGTH"]), near(c["TRACK_WIDTH"]))
     s = line_strips(c)
     assert s == [(near(-0.60), near(-0.59)), (near(-0.01), near(0)), (near(0), near(0.01)), (near(0.59), near(0.60))]
     assert s[1][0] - s[0][1] == near(c["LANE_WIDTH"]) and s[3][0] - s[2][1] == near(c["LANE_WIDTH"])

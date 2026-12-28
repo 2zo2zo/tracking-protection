@@ -4,8 +4,7 @@
 
 # main.py가 부름. 창에서 버튼을 누르거나 1 = STOP, 2 = MODE 1 (MANUAL), 3 = MODE 2 (AUTO), q = 종료
 # 화면 표시: 초록 네모 = 사람 (위 숫자 = 카메라까지 바닥 거리), 주황 네모 = 라바콘
-#   보정 파일이 있는 카메라: 분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
-#   보정 파일이 없는 카메라: 빨간 테이프로 보이는 곳만 분홍색으로 칠함 (거리 없음)
+#   분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
 # 받는 값 (recv): topics.py의 모든 토픽. 아래 칸에 표시하고, 라바콘은 전방 화면에도 그림
 # AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복하고, 작업자가 위험하면 방호(auto/avoidance_side)가 끼어들거나 정지
 # MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
@@ -118,9 +117,9 @@ class Cam(Worker):
 class Finder(Worker):
     """두 카메라를 번갈아 보며 물체를 찾음. load() → (화면 → [(이름, 점수, (x1, y1, x2, y2))], 닫기 함수)."""
 
-    def __init__(self, label, load, cams, wait=0.0):
+    def __init__(self, label, load, cams):
         super().__init__()
-        self.label, self.load, self.cams, self.wait = label, load, cams, wait
+        self.label, self.load, self.cams = label, load, cams
         self.found = {name: (0, 0.0, []) for name in cams}      # 카메라: (화면 번호, 찾은 시간, 네모들)
 
     def work(self):
@@ -134,7 +133,7 @@ class Finder(Worker):
                         boxes, new = detect(frame), True
                         self.found[name] = (n, time.monotonic(), boxes)
                 self.error = ""
-                self.stopped.wait(self.wait if new else 0.01)
+                self.stopped.wait(0 if new else 0.01)
         finally:
             close()
 
@@ -154,14 +153,11 @@ class View:
     """카메라 한 칸: 차선과 네모칸 그리기."""
 
     def __init__(self, name, mq=None):
-        self.name, self.proc, self.seen, self.feet, self.dist = name, None, 0, {}, {}     # feet = 차선까지, dist = 카메라까지 (발 위치별)
+        self.name, self.seen, self.feet, self.dist = name, 0, {}, {}     # feet = 차선까지, dist = 카메라까지 (발 위치별)
         self.robot, self.cone_t = None, 0            # AUTO에 넘길 차선 값, 마지막으로 쓴 라바콘 값의 시간
         self.data = None                             # 사람을 새로 찾은 화면의 좌표 결과 (PPC에 넘김)
         self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
-        if CALIB[name].exists():
-            self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq, rear=name == "rear")
-        else:
-            print(f"[screen] {CALIB[name].name} 없음 → {name} 화면은 빨간 테이프만 칠함 (거리 없음)", flush=True)
+        self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq, rear=name == "rear")
 
     def draw(self, frame, n, persons, cones, cone_t=0):
         """frame에 그려서 돌려줌. n = 사람을 찾은 화면 번호 (새 결과일 때만 거리를 다시 계산)."""
@@ -169,24 +165,21 @@ class View:
         k = frame.shape[1] / 640                     # 큰 화면은 줄여서 보여 주므로 글자와 선을 그만큼 크게
         thick = round(2 * k)
         boxes = [b for _, _, b in persons]
-        if self.proc is None:
-            img[self.red_tape(frame, boxes + [b for _, _, b in cones])] = (255, 0, 255)
-        else:
-            res = self.proc.process(hide_cones(frame, cones), [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
-            cone = find_cone(cones, self.proc.H, res.lane, frame.shape, self.proc.img_size) if cone_t != self.cone_t else None
-            self.robot, self.cone_t = lane_robot(res, self.name == "rear", cone), cone_t
-            coord.draw_on_image(img, res.lane, self.proc.H)
+        res = self.proc.process(hide_cones(frame, cones), [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
+        cone = find_cone(cones, self.proc.H, res.lane, frame.shape, self.proc.img_size) if cone_t != self.cone_t else None
+        self.robot, self.cone_t = lane_robot(res, self.name == "rear", cone), cone_t
+        coord.draw_on_image(img, res.lane, self.proc.H)
+        if res.lane.ok:
+            self.psi = math.radians(res.robot["psi_deg"] or 0.0)
+        if n != self.seen:                       # 발 위치로 네모칸과 작업자를 짝지음
+            self.seen, self.feet = n, {}
+            self.dist = {(round(w.u), round(w.v)): math.hypot(w.x_robot, w.y_robot) for w in res.workers if w.u is not None}
+            self.data = {**res.to_dict(), "t": res.t}      # to_dict()는 시간을 반올림하므로 원래 값으로
             if res.lane.ok:
-                self.psi = math.radians(res.robot["psi_deg"] or 0.0)
-            if n != self.seen:                       # 발 위치로 네모칸과 작업자를 짝지음
-                self.seen, self.feet = n, {}
-                self.dist = {(round(w.u), round(w.v)): math.hypot(w.x_robot, w.y_robot) for w in res.workers if w.u is not None}
-                self.data = {**res.to_dict(), "t": res.t}      # to_dict()는 시간을 반올림하므로 원래 값으로
-                if res.lane.ok:
-                    side = 1 if self.name == "front" else -1     # 위험한 차선(로봇 왼쪽)이 후방 화면에서는 오른쪽
-                    self.feet = {(round(w.u), round(w.v)): coord.LANE_WIDTH / 2 - side * w.y for w in res.workers if w.u is not None}
-            if not res.lane.ok:
-                cv2.putText(img, "NO LANE", (round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
+                side = 1 if self.name == "front" else -1     # 위험한 차선(로봇 왼쪽)이 후방 화면에서는 오른쪽
+                self.feet = {(round(w.u), round(w.v)): coord.LANE_WIDTH / 2 - side * w.y for w in res.workers if w.u is not None}
+        if not res.lane.ok:
+            cv2.putText(img, "NO LANE", (round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
         for found, color in ((persons, (0, 220, 0)), (cones, (0, 140, 255))):
             for label, score, b in found:
                 x1, y1, x2, y2 = map(int, b)
@@ -200,17 +193,6 @@ class View:
                 cv2.putText(img, f"{d * 100:.0f}cm", (int(b[0]), min(int(b[3] + 24 * k), img.shape[0] - 8)), FONT, 0.8 * k, (0, 0, 255), thick)
         return img
 
-    @staticmethod
-    def red_tape(frame, boxes):
-        """흰 바닥 바로 옆의 빨간색 (사람·라바콘 네모 안은 뺌)."""
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        floor = cv2.inRange(hsv, (0, 0, coord.BOARD_COLOR["v_min"]), (179, coord.BOARD_COLOR["s_max"], 255))
-        mask = cv2.bitwise_and(coord.tape_mask_hsv(frame), cv2.dilate(floor, np.ones((15, 15), np.uint8)))
-        for b in boxes:
-            x1, y1, x2, y2 = (max(0, int(v)) for v in b)
-            mask[y1:y2, x1:x2] = 0
-        return mask > 0
-
 
 class Screen:
     def __init__(self, bot):
@@ -223,8 +205,6 @@ class Screen:
         self.cams = {"front": Cam("전방 카메라", open_front, SIZE["front"]), "rear": Cam("후방 카메라", open_rear, SIZE["rear"])}
         self.person = Finder("사람 찾기", load_person, self.cams)
         self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE)), {}
-        self.workers = self.rear_workers = self.lane = self.car = self.cones = None     # 받은 값 (None = 안 들어옴)
-        self.ultrasonics = self.target = self.got_mode = None
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
         self.cut_mq = MQ(CutIn.TOPICS)
         self.cut = CutIn(self.cut_mq, use_rear=True)                 # 끼어들기

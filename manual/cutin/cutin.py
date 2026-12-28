@@ -18,7 +18,7 @@ import time
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
+                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME,
                      SAFE_TIME, KEEP_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
 from .rear import RearWatch
@@ -205,7 +205,7 @@ class CutIn:
         self.straight, self.gap = False, None
         if not valid(robot_y) and self._last_wx is not None and valid(worker_x) and worker_id == self.target_id:
             self._last_wx = worker_x                 # 차선은 놓쳤어도 작업자까지 거리는 받은 값으로
-        cmd = None if valid(robot_y) else self._go_straight(t) or self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
+        cmd = None if valid(robot_y) else self._go_straight(t, valid(worker_x) and worker_id == self.target_id) or self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
         if cmd is None:
             self.robot_y = robot_y if valid(robot_y) else None
             cmd = self._judge(worker_x, worker_y, lane_y, robot_y, t, worker_id, safe)
@@ -233,9 +233,9 @@ class CutIn:
         return self._avoid.plan(cmd, self._ox, self.robot_y, self._lane_y, goal, None if x is None else (x, self._last_wy),
                                 forward=self.state != "GUARD" or cmd.target_x != 0)
 
-    def _go_straight(self, t):
+    def _go_straight(self, t, cam):
         """끼어들다 차선을 놓친 프레임: 바로 직진. 작업자와 부딪힐 줄이면 비킬 만큼만 옆으로 더 간 뒤 직진.
-        기억한 작업자 옆까지 왔거나 오른쪽 초음파에 작업자가 잡히면 정지. 끼어드는 중이 아니면 None."""
+        기억한 작업자 옆까지 왔거나, 작업자가 카메라에서 사라진 뒤 오른쪽 초음파에 15cm 이내로 잡히면 정지. 끼어드는 중이 아니면 None."""
         if self.state != "CUTIN" or self.lane_stop or None in (self._t, self.robot_y, self._last_wx) or not valid(t) or t < self._t:
             return None
         self.straight, c, clear = True, self._cmd, self._last_wy + STRAIGHT_CLEAR
@@ -243,9 +243,9 @@ class CutIn:
             dy, ahead = c.target_y - self.robot_y, LOOKAHEAD if c.target_x is None else c.target_x
             step = c.speed * min(t - self._t, 0.5) * abs(dy) / max(math.hypot(ahead, dy), 1e-6)
             self.robot_y += math.copysign(min(step, abs(dy)), dy)
-        beside = valid(self.side_d) and 0 <= self.side_d <= SIDE_DETECT \
+        beside = not cam and valid(self.side_d) and 0 <= self.side_d <= SIDE_STOP \
             and not self._avoid.beside(self._trk.side_y(self.robot_y, self.side_d), self._ox)
-        if self._last_wx <= -PASS_MAX or (beside and self._last_wx <= BESIDE_X):
+        if self._last_wx <= -PASS_MAX or (beside and self._last_wx <= HANDOFF_X):
             return Command(None, None, 0.0)
         if self.robot_y < clear - 0.01:
             return Command(0.0, clear, NORMAL_SPEED)
@@ -350,7 +350,7 @@ class CutIn:
                     return self._lost_frame(t, Command(None, None, 0.0))
                 cmd = Command(0.0, line, NORMAL_SPEED)    # 옆으로는 항상 저속
                 return cmd if cam else self._lost_frame(t, cmd)
-            here = near and (self._behind or self._last_wx <= BESIDE_X)      # 작업자 옆까지 왔을 때만 (아직 앞에 있으면 옆에 잡힌 것은 다른 물체)
+            here = near and (self._behind or not cam and beside and side_d <= SIDE_STOP)      # 앞에 있던 작업자가 카메라에서 사라진 뒤 초음파 15cm 이내
             if beside and here and not other:        # ② 옆에 작업자 → 초음파로 넘겨받아 방호
                 self.state = "GUARD"
             elif cam:

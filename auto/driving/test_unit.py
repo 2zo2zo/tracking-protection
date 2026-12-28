@@ -7,6 +7,7 @@
 # 실행:  python3 auto/driving/test_unit.py -v                      → 전부
 #        python3 auto/driving/test_unit.py -v Cone                 → 한 묶음만 (Drive, End, Lost, Guard, Cone, Pwm, Camera)
 
+import math
 import unittest
 
 import driving
@@ -16,6 +17,7 @@ DT = 0.05
 W = 0.58                             # 차선 폭 [m]
 HOME = W / 2 - driving.D0            # 왼쪽 라인에서 D0 떨어진 위치 y [m]
 STOP = DriveCommand()
+RADPS = driving.PWM_PER_RADPS         # driving.py 에 적힌 값 (Pwm 시험이 가짜 값으로 바꾸기 전)
 LOST = {"ok": False, "y": None, "psi_deg": None}
 
 
@@ -432,6 +434,26 @@ class Pwm(Case):
         """정지는 0 그대로, 아주 큰 명령은 255 까지만"""
         self.assertEqual(self.wheels(), (0, 0, 0, 0))
         self.assertEqual(self.wheels(vx=9), (255, 255, 255, 255))
+
+
+    @unittest.skipIf(driving.PWM_MIN, "PWM_MIN 을 재면 회전 계수의 뜻이 달라지므로 실차에서 확인")
+    def test_03(self):
+        """지금 회전 계수로 실측 모터(반시계 회전 속도표)를 돌려도 흔들리지 않고 헤딩을 맞춤"""
+        setattr(driving, "PWM_MIN", 0)
+        setattr(driving, "PWM_PER_RADPS", RADPS)
+        pwm, speed = (0, 3, 5, 7, 10, 14, 20, 50, 100, 255), (0, 0, 1.24, 1.34, 1.47, 1.80, 2.12, 2.67, 4.14, 6.24)
+        for start in (-20.0, 10.0):
+            t, psi, wz, seen = LineTracker(), start, 0.0, [start] * 4            # 카메라 값은 0.1초 늦음
+            for k in range(450):
+                cmd, _ = feed(t, see(HOME, psi=seen[-4]))
+                p = to_pwm(DriveCommand(wz=cmd.wz))["FR"]
+                i = max(n for n in range(len(pwm) - 1) if pwm[n] <= abs(p))
+                v = speed[i] + (speed[i + 1] - speed[i]) * (abs(p) - pwm[i]) / (pwm[i + 1] - pwm[i])
+                wz += (math.copysign(v, p) - wz) * 0.34                          # 모터 반응 시간 0.08초
+                psi += math.degrees(wz * DT)
+                seen.append(psi)
+                if k > 300:
+                    self.assertLess(abs(psi), 5.0)
 
 
 class Camera(Case):

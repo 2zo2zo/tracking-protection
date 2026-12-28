@@ -3,7 +3,7 @@
 # 12.24 최초 생성
 
 # main.py가 부름. 창에서 버튼을 누르거나 1 = STOP, 2 = MODE 1 (MANUAL), 3 = MODE 2 (AUTO), q = 종료
-# 화면 표시: 초록 네모 = 사람, 주황 네모 = 라바콘
+# 화면 표시: 초록 네모 = 사람 (위 숫자 = 카메라까지 바닥 거리), 주황 네모 = 라바콘
 #   보정 파일이 있는 카메라: 분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
 #   보정 파일이 없는 카메라: 빨간 테이프로 보이는 곳만 분홍색으로 칠함 (거리 없음)
 # 받는 값 (recv): topics.py의 모든 토픽. 아래 칸에 표시하고, 라바콘은 전방 화면에도 그림
@@ -154,7 +154,7 @@ class View:
     """카메라 한 칸: 차선과 네모칸 그리기."""
 
     def __init__(self, name, mq=None):
-        self.name, self.proc, self.seen, self.feet = name, None, 0, {}
+        self.name, self.proc, self.seen, self.feet, self.dist = name, None, 0, {}, {}     # feet = 차선까지, dist = 카메라까지 (발 위치별)
         self.robot, self.cone_t = None, 0            # AUTO에 넘길 차선 값, 마지막으로 쓴 라바콘 값의 시간
         self.data = None                             # 사람을 새로 찾은 화면의 좌표 결과 (PPC에 넘김)
         self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
@@ -180,6 +180,7 @@ class View:
                 self.psi = math.radians(res.robot["psi_deg"] or 0.0)
             if n != self.seen:                       # 발 위치로 네모칸과 작업자를 짝지음
                 self.seen, self.feet = n, {}
+                self.dist = {(round(w.u), round(w.v)): math.hypot(w.x_robot, w.y_robot) for w in res.workers if w.u is not None}
                 self.data = {**res.to_dict(), "t": res.t}      # to_dict()는 시간을 반올림하므로 원래 값으로
                 if res.lane.ok:
                     side = 1 if self.name == "front" else -1     # 위험한 차선(로봇 왼쪽)이 후방 화면에서는 오른쪽
@@ -190,7 +191,9 @@ class View:
             for label, score, b in found:
                 x1, y1, x2, y2 = map(int, b)
                 cv2.rectangle(img, (x1, y1), (x2, y2), color, thick)
-                cv2.putText(img, f"{label} {score:.2f}", (x1, max(round(18 * k), y1 - 6)), FONT, 0.6 * k, color, thick)
+                d = self.dist.get((round((b[0] + b[2]) / 2), round(b[3]))) if found is persons else None
+                far = "" if d is None else f" {d * 100:.0f}cm"
+                cv2.putText(img, f"{label} {score:.2f}{far}", (x1, max(round(18 * k), y1 - 6)), FONT, 0.6 * k, color, thick)
         for b in boxes:
             d = self.feet.get((round((b[0] + b[2]) / 2), round(b[3])))
             if d is not None:

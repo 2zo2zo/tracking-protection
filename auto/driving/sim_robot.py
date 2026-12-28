@@ -108,7 +108,7 @@ def simulate(secs=60, pwm_min=50, k_err=1.0, offset=(0.0, 0.0), tracker=LineTrac
         t = tracker()
         r = SimRobot(y=W / 2 - D0 + offset[0], psi_deg=offset[1], **over)
         n, drive, stops, first, flips = round(secs / DT), 0, 0, None, 0
-        ys, ps, last, last_dir = [], [], "DRIVE", 1
+        ys, ps, last, last_dir, ends = [], [], "DRIVE", 1, []
         for k in range(n):
             front, rear = r.camera()
             cmd, st = t.update(front, rear, dt=DT)
@@ -116,13 +116,14 @@ def simulate(secs=60, pwm_min=50, k_err=1.0, offset=(0.0, 0.0), tracker=LineTrac
             drive += st.state == "DRIVE"
             stops += st.state != "DRIVE" and last == "DRIVE"
             flips += st.direction != last_dir
+            ends.append(min(r.x, LANE_LEN - r.x) - r.p["cam_x"])     # 카메라에서 차선 끝까지
             last, last_dir = st.state, st.direction
             if first is None and st.state == "DRIVE":
                 first = k * DT
             if first is not None and k * DT > first + 5:         # 자리 잡은 뒤의 오차
                 ys.append(abs(r.y - (W / 2 - D0)) * 100)
                 ps.append(abs(math.degrees(r.psi)))
-        return dict(drive=drive / n, stops=stops, first=first, flips=flips, state=t.state,
+        return dict(end=min(ends), drive=drive / n, stops=stops, first=first, flips=flips, state=t.state,
                     y=sum(ys) / len(ys) if ys else None, ymax=max(ys, default=None),
                     psi=sum(ps) / len(ps) if ps else None, psimax=max(ps, default=None))
     finally:
@@ -131,8 +132,8 @@ def simulate(secs=60, pwm_min=50, k_err=1.0, offset=(0.0, 0.0), tracker=LineTrac
 
 
 def ok(r):
-    """갇히지 않고, 대부분 주행하고, 거리 오차가 멈춤 기준(3 cm) 안."""
-    return r["drive"] > 0.85 and r["flips"] >= 1 and r["ymax"] is not None and r["ymax"] < 3
+    """갇히지 않고, 대부분 주행하고, 거리 오차가 멈춤 기준(3 cm) 안이고, 차선 끝을 10 cm 넘게 지나치지 않음."""
+    return r["drive"] > 0.85 and r["flips"] >= 1 and r["ymax"] is not None and r["ymax"] < 3 and r["end"] > -0.10
 
 
 def show(name, r):
@@ -186,8 +187,9 @@ def main():
     print("\n== 무작위 로봇 100대 (각 40초), 게인을 바꿔 가며")
     for m in (0.5, 0.75, 1.0, 1.5, 2.0):
         gains = dict(K_Y=driving.K_Y * m, K_PSI=driving.K_PSI * m, KI_Y=driving.KI_Y * m * m, KI_PSI=driving.KI_PSI * m * m)
-        passed = sum(ok(simulate(40, const=gains, **random_robot(i))) for i in range(100))
-        print(f"  게인 {m:4.2f}배: 100대 중 {passed}대 통과")
+        res = [simulate(40, const=gains, **random_robot(i)) for i in range(100)]
+        passed = sum(map(ok, res))
+        print(f"  게인 {m:4.2f}배: 100대 중 {passed}대 통과   차선 끝까지 가장 가까웠던 거리 {min(r['end'] for r in res) * 100:.0f} cm")
         if m == 1.0:
             assert passed == 100
 

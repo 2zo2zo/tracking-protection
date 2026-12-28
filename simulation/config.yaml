@@ -306,7 +306,7 @@ SIM:
     REAR_VIDEO: [2]       # cv2.VideoCapture에서 후방 카메라로 볼 번호 (test_gain.py --rear --source 2). 나머지는 전방
     CALIB_FILES:          # 코드가 이 이름의 파일을 읽으면 가상 카메라의 보정값을 준다 (sim/calib.py)
       calib.npz: front
-      calib_pan90_tilt10.npz: front
+      calib_front.npz: front
       calib_rear.npz: rear
       calib_rear_share.npz: rear
     HEF_MODELS:           # 코드가 hailo_yolo로 이 이름의 .hef를 열면 대신 쓸 ONNX 모델 (sim/parts/hailo_yolo.py)

@@ -3,6 +3,7 @@
 # 12.17 최초 생성
 # 12.24 코드 작성
 
+import signal
 import sys
 from pathlib import Path
 
@@ -11,16 +12,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 어디서 �
 from Raspbot_Lib import Raspbot
 
 from communication import broker
+from control import Control
 from screen import Screen
 
 if __name__ == "__main__":
+    for name in ("SIGTERM", "SIGHUP"):      # 터미널 창을 닫아도 바퀴가 멈추게
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
     broker.start()
     try:
         bot = Raspbot()
         bot.Ctrl_Servo(1, 90)   # 팬
         bot.Ctrl_Servo(2, 10)  # 틸트
 
-        Screen(bot).run()   # 창을 닫거나 q를 누르면 끝남
+        Screen(Control(bot)).run()   # 창을 닫거나 q를 누르면 종료
     except KeyboardInterrupt:
         pass
     finally:

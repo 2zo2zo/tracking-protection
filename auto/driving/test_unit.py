@@ -96,13 +96,13 @@ class Drive(Case):
 class End(Case):
     def test_01(self):
         """차선 끝이 정한 프레임 수만큼 이어지면 후진으로 바뀜"""
-        near = see(x_far=driving.X_END - 0.05)
+        near = see(x_far=driving.END_STOP - 0.01)
         self.assertEqual(feed(self.t, near, driving.END_FRAMES - 1)[1].direction, +1)
         self.assertEqual(feed(self.t, near)[1].direction, -1)
 
     def test_02(self):
         """중간에 한 번이라도 멀리 보이면 다시 처음부터 셈"""
-        near = see(x_far=driving.X_END - 0.05)
+        near = see(x_far=driving.END_STOP - 0.01)
         feed(self.t, near, driving.END_FRAMES - 1)
         feed(self.t, see())
         self.assertEqual(feed(self.t, near, driving.END_FRAMES - 1)[1].direction, +1)
@@ -118,6 +118,69 @@ class End(Case):
         t = LineTracker()
         t.direction = -1                     # 후방 화면에서 y 가 -HOME 보다 작음 = 로봇은 라인에 너무 가까움
         self.check(t.update(None, see(-HOME - driving.A_D - 0.01), dt=DT), "ALIGN_LAT", vy=-1)
+
+    def approach(self):
+        """차선 끝이 가까운 것을 본 상태까지 전진"""
+        feed(self.t, see(), 20)
+        feed(self.t, see(x_far=0.70), driving.END_FRAMES)
+        self.assertEqual(self.t.direction, +1)
+
+    def go_blind(self, front, rear, n=400):
+        """전방이 라인을 놓친 채로 방향이 바뀔 때까지 간 거리 [m]"""
+        gone = 0.0
+        for _ in range(n):
+            cmd, st = self.t.update(front, rear, dt=DT)
+            if st.direction < 0:
+                return gone
+            gone += cmd.vx * DT
+        self.fail("방향이 바뀌지 않음")
+
+    def test_05(self):
+        """전방이 라인을 놓쳐도 후방 카메라로 맞추며, 끝에서 END_STOP 남은 곳까지 간 뒤 방향을 바꿈"""
+        self.approach()
+        self.t._scale = 1.0                                              # 명령한 만큼 가는 로봇
+        self.assertAlmostEqual(self.go_blind(LOST, see(-HOME)), 0.70 - driving.END_STOP, delta=0.02)
+
+    def test_06(self):
+        """후방 카메라로 맞출 때도 좌우가 맞음 (라인에 너무 가까우면 오른쪽으로)"""
+        self.approach()
+        cmd, st = self.t.update(LOST, see(-HOME - driving.A_D - 0.01), dt=DT)
+        self.assertEqual(st.state, "ALIGN_LAT")
+        self.assertLess(cmd.vy, 0)
+
+    def test_07(self):
+        """끝 가까이에서 두 카메라 모두 라인을 놓치면 더 가지 않고 방향을 바꿈"""
+        self.approach()
+        self.assertLess(self.go_blind(LOST, None), driving.SPEED * (driving.LOST_SEC + 2 * DT))
+
+    def test_08(self):
+        """끝이 가깝지 않을 때 전방이 놓치면, 후방에 보여도 정지"""
+        feed(self.t, see(), 20)
+        for _ in range(10):
+            cmd, st = self.t.update(LOST, see(-HOME), dt=DT)
+        self.assertEqual((cmd, st.state, st.direction), (STOP, "HOLD", +1))
+
+    def test_09(self):
+        """잠깐 가려 짧게 보였던 것이면, 다시 길게 보일 때 끝까지 남은 거리를 잊음"""
+        self.approach()
+        feed(self.t, see(), driving.END_FRAMES)
+        self.assertEqual(feed(self.t, see(), 200)[1].direction, +1)
+
+    def test_11(self):
+        """명령보다 1.3배 빠르게 가는 로봇도, 라인이 줄어드는 속도로 배워서 같은 곳에서 돎"""
+        x = 1.6                                                          # 차선 끝까지 실제로 남은 거리
+        while self.t.direction > 0:
+            cmd, _ = self.t.update(see(x_far=x) if x > 0.65 else LOST, see(-HOME), dt=DT)
+            x -= 1.3 * cmd.vx * DT
+            self.assertGreater(x, 0)
+        self.assertAlmostEqual(x, driving.END_STOP, delta=0.02)
+
+    def test_10(self):
+        """반대쪽 카메라로 맞추는 동안에도 라바콘은 진행 방향 것만 보고 피함"""
+        self.approach()
+        cone = {"dist": driving.AVOID_DIST - 0.02, "dy": 0.0}
+        self.assertEqual(self.t.update(LOST, {**see(-HOME), "cone": cone}, dt=DT)[1].state, "DRIVE")
+        self.assertEqual(self.t.update({**LOST, "cone": cone}, see(-HOME), dt=DT)[1].state, "AVOID")
 
 
 class Lost(Case):
@@ -281,10 +344,70 @@ class Cone(Case):
     def test_15(self):
         """지나가는 중 차선 끝에서 방향이 바뀌면 비킨 채로 다시 지나감"""
         feed(self.t, see(cone=(self.NEAR, 0.0)))
-        feed(self.t, see(self.ASIDE, x_far=driving.X_END - 0.05), driving.END_FRAMES)
+        feed(self.t, see(self.ASIDE, x_far=driving.END_STOP - 0.01), driving.END_FRAMES)
         cmd, st = feed(self.t, see(-self.ASIDE), 20)
         self.assertEqual((st.state, st.direction), ("PASS", -1))
         self.assertLess(cmd.vx, 0)
+
+    def turn_after_pass(self):
+        """라바콘을 지나 라인으로 돌아온 직후, 차선 끝에서 후진으로 바뀐 상태까지 진행"""
+        feed(self.t, see(cone=(self.NEAR, 0.0)))
+        while feed(self.t, see(self.ASIDE))[1].state != "ALIGN_LAT":
+            pass
+        feed(self.t, see(x_far=driving.END_STOP - 0.01), driving.END_FRAMES)
+        self.assertEqual((self.t.state, self.t.direction), ("DRIVE", -1))
+
+    def test_16(self):
+        """라바콘을 지난 직후 방향이 바뀌어도, 보이면 기준 거리까지 다가간 뒤 비킴"""
+        self.turn_after_pass()
+        feed(self.t, see(-HOME), 5)                                      # YOLO 결과가 아직 없는 프레임
+        self.check(feed(self.t, see(-HOME, cone=(driving.AVOID_DIST + 0.2, 0.0)), 20), "DRIVE", vx=-1)
+        self.assertEqual(feed(self.t, see(-HOME, cone=(self.NEAR, 0.0)))[1].state, "AVOID")
+
+    def test_17(self):
+        """방향이 바뀐 뒤 라바콘이 안 보이면 다가가지 않고 서서 찾다가, 끝까지 안 보이면 미리 비킴"""
+        self.turn_after_pass()
+        for _ in range(100):
+            cmd, st = feed(self.t, see(-HOME))
+            if st.state != "DRIVE":
+                break
+            self.assertGreaterEqual(cmd.vx, 0)                           # 라바콘 쪽(뒤)으로 가지 않음
+        self.assertEqual(st.state, "AVOID")
+
+    def test_18(self):
+        """방향이 바뀐 뒤 멀리 다른 라바콘이 보여도, 방금 지난 라바콘으로 착각해 달리지 않음"""
+        self.turn_after_pass()
+        far = driving.AVOID_DIST + 2 * driving.PASS_EXTRA + 0.1
+        cmd, _ = feed(self.t, see(-HOME, cone=(far, 0.0)), 10)
+        self.assertGreaterEqual(cmd.vx, 0)
+
+    def test_19(self):
+        """다가가던 라바콘을 YOLO 가 놓쳐도, 기억한 위치로 기준 거리에서 비킴"""
+        feed(self.t, see(), 20)
+        feed(self.t, see(cone=(driving.AVOID_DIST + 0.10, 0.0)))
+        gone = 0.0
+        while gone < 0.2:
+            cmd, st = feed(self.t, see())
+            if st.state == "AVOID":
+                break
+            gone += cmd.vx * DT
+        self.assertAlmostEqual(gone, 0.10, delta=0.02)
+
+    def test_20(self):
+        """오래 안 보이는 라바콘은 잊고 계속 주행 (치웠거나 잘못 본 것)"""
+        feed(self.t, see(), 20)
+        feed(self.t, see(cone=(driving.AVOID_DIST + 0.45, 0.0)))
+        for _ in range(100):
+            self.assertEqual(feed(self.t, see())[1].state, "DRIVE")
+
+    def test_21(self):
+        """라바콘에 다가가다 차선 끝에서 방향을 바꾸면, 멀어지는 라바콘은 잊음"""
+        feed(self.t, see(), 20)
+        feed(self.t, see(cone=(driving.AVOID_DIST + 0.10, 0.0)))
+        feed(self.t, see(x_far=driving.END_STOP - 0.01), driving.END_FRAMES)
+        for _ in range(60):
+            _, st = feed(self.t, see(-HOME))
+            self.assertEqual((st.state, st.direction), ("DRIVE", -1))
 
 
 class Pwm(Case):
@@ -322,7 +445,9 @@ class Camera(Case):
     def test_02(self):
         """후방에서 차선이나 라바콘을 못 봐도 오류가 나지 않음"""
         self.assertIsNone(from_rear(None))
-        self.assertEqual(from_rear(LOST), LOST)
+        self.assertEqual(from_rear(LOST)["ok"], False)
+        lost = from_rear({**LOST, "cone": {"dist": 0.3, "dy": 0.05}})        # 차선은 놓치고 라바콘만 봄
+        self.assertEqual((lost["y"], lost["cone"]["dy"]), (None, -0.05))
         self.assertIsNone(from_rear(see())["cone"])
 
     def test_03(self):

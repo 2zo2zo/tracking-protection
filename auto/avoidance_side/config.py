@@ -122,7 +122,7 @@ STOP_DISTANCE = None
 # 4. External coordinate interface (no calibration/vision here).
 # Active front calibration, re-measured at the pan90/tilt10 setting.
 # Values below denote servo settings from filename, not physical mount angles.
-FRONT_CALIBRATION = "calib_pan90_tilt10.npz"
+FRONT_CALIBRATION = "calib_front.npz"
 FRONT_PAN_SETTING = 90
 FRONT_TILT_SETTING = 10
 # Old files remain optional comparison references, never automatic fallbacks.

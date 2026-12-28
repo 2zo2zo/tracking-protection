@@ -4,6 +4,7 @@ import math
 
 # 인식 및 센서 데이터
 WORKERS = "perception.workers"
+REAR_WORKERS = "perception.rear_workers"
 LANE = "perception.lane"
 CAR = "perception.car"
 CONES = "perception.cones"
@@ -27,6 +28,10 @@ BBOX = "bbox"           # 화면 속 네모칸 [x1, y1, x2, y2] [px]
 # 토픽별 변수
 FIELDS = {
     WORKERS: {"workers": [{"id": int, "x": SEEN, "y": SEEN}]},    # 보이는 작업자 전원. x 로봇 기준, y 차선 가운데가 0
+    REAR_WORKERS: {                 # 후면 카메라에 보이는 작업자. 번호는 WORKERS와 따로 매김
+        "workers": [{"id": int, "x": SEEN, "y": SEEN}],         # x 로봇 기준 (뒤라서 음수), y 차선 가운데가 0, 왼쪽 +
+        "lane_detected": bool,      # 후면 화면에서 차선을 찾았는지. False면 y가 부정확함
+    },
     LANE: {
         "robot_y": POS,             # 로봇 위치. 차선 가운데가 0
         "robot_d": POS,             # 왼쪽 테이프 y - robot_y (테이프를 넘으면 음수)

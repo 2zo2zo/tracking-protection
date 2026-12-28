@@ -19,13 +19,13 @@
 #
 # 다른 모듈에서 쓰기
 #     from coordinate.coordinate import CoordinateProcessor      # 또는 sys.path에 coordinate 폴더를 넣고 import coordinate
-#     proc = CoordinateProcessor()                                # 같은 폴더의 calib.npz 사용
+#     proc = CoordinateProcessor()                                # 같은 폴더의 calib_front.npz 사용
 #     res = proc.process(frame, detections, t=time.time())
 #     res.primary      # Worker(id, x, y, vx, vy, src, in_lane, ...) 또는 None
 #     res.robot        # {"ok", "y"(차선 중앙 기준 로봇 횡위치, 왼쪽 +), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
-#     res.to_dict()    # avoidance_rear / avoidance_side 로 넘길 dict (JSON 가능)
+#     res.to_dict()    # auto/avoidance_rear / auto/avoidance_side 로 넘길 dict (JSON 가능)
 #   ZeroMQ로 보내기: CoordinateProcessor(calib, mq=MQ()) → process()할 때마다 LANE, WORKERS를 보냄. 받는 쪽은 recv(mq, cache, LANE)
-#   한 줄로: coordinate.process(frame, detections, t)  (처음 부를 때 calib.npz로 자동 생성)
+#   한 줄로: coordinate.process(frame, detections, t)  (처음 부를 때 calib_front.npz로 자동 생성)
 #
 # detections (tracing → coordinate) 형식, 아무거나:
 #     [{"bbox": [x1, y1, x2, y2], "score": 0.9, "cls": 0, "id": 3}, ...]   # score·cls·id 생략 가능
@@ -36,7 +36,7 @@
 #
 # 명령 (레포 최상위에서)
 #     python coordinate/coordinate.py tune --source 0                       # 테이프 색 맞추기 → TAPE_COLOR에 반영
-#     python coordinate/coordinate.py calibrate --source 0 --x1 0.75 --x2 1.65  # 4점 클릭 → coordinate/calib.npz
+#     python coordinate/coordinate.py calibrate --source 0 --x1 0.75 --x2 1.65  # 4점 클릭 → coordinate/calib_front.npz
 #     python coordinate/coordinate.py run --source 0 [--tracing 모듈:함수] --show   # 차선·좌표 확인 (JSON 출력)
 # 필요 패키지: numpy, opencv-python  (라즈베리파이 카메라 모듈이면 picamera2)
 import argparse
@@ -72,11 +72,11 @@ CAMERA = dict(
     width=640,
     height=480,
     mount_yaw_deg=8.35,  # 카메라가 로봇 정면에서 틀어져 달린 각도 [°] (왼쪽 +, 사진 3장 맞춤값).
-                         # 4점 캘리브레이션에서 로봇 ψ를 구할 때만 쓰고, calib.npz 안에는 이미 들어 있음.
+                         # 4점 캘리브레이션에서 로봇 ψ를 구할 때만 쓰고, calib_front.npz 안에는 이미 들어 있음.
 )
 
-# ---- 캘리브레이션 파일 (이 파일과 같은 폴더의 calib.npz) ----
-CALIB_FILE = os.path.join(_HERE, "calib.npz")
+# ---- 캘리브레이션 파일 (이 파일과 같은 폴더의 calib_front.npz) ----
+CALIB_FILE = os.path.join(_HERE, "calib_front.npz")
 
 # ---- 차선(흰 우드락 + 양쪽 가장자리 빨간 테이프) ----
 BOARD_WIDTH = 0.60       # 빨간 테이프 '바깥쪽 끝' 사이 거리 [m] (실측)
@@ -716,8 +716,11 @@ class CoordinateResult:
 
 
 class CoordinateProcessor:
-    def __init__(self, calib=None, H=None, img_size=None, mq=None):
-        self.mq = mq                         # 넘기면 process()마다 좌표를 ZeroMQ로 보냄 (전방 카메라만)
+    REAR_X = 0.16    # 전방 카메라에서 후면 카메라까지 앞뒤 거리 [m] (임시값 — 로봇에서 재서 고칠 것)
+
+    def __init__(self, calib=None, H=None, img_size=None, mq=None, rear=False):
+        self.mq = mq                         # 넘기면 process()마다 좌표를 ZeroMQ로 보냄
+        self.rear = rear                     # 후면 카메라면 True → LANE, WORKERS 대신 REAR_WORKERS를 보냄
         self.to_worker = np.eye(3)           # 바닥 위치 → 작업자 위치 (따로 없으면 그대로)
         if H is None:
             H, img_size = load_calib(calib)
@@ -794,7 +797,12 @@ class CoordinateProcessor:
     def _send(self, robot, workers):
         """perception.lane은 매 화면, perception.workers는 사람을 새로 찾은 화면에서만 보냄 (workers None = 새로 안 찾음)."""
         from communication.interface import send
-        from communication.topics import LANE, WORKERS
+        from communication.topics import LANE, REAR_WORKERS, WORKERS
+        if self.rear:                        # 뒤를 보므로 앞뒤와 좌우가 모두 반대
+            if workers is not None:
+                send(self.mq, REAR_WORKERS, lane_detected=bool(robot["ok"]),
+                     workers=[dict(id=w.id, x=-float(w.x) - self.REAR_X, y=-float(w.y)) for w in workers if w.src == "meas"])
+            return
         y = float(robot["y"]) if robot["ok"] and robot["y"] is not None else None
         send(self.mq, LANE, robot_y=y, robot_d=None if y is None else config.LANE_WIDTH / 2 - y,      # 왼쪽 테이프까지
              lane_detected=y is not None)
@@ -906,7 +914,7 @@ def cmd_calibrate(argv=None):
     ap.add_argument("--x2", "--y2", dest="y2", type=float, default=1.65, help="먼 두 점까지 정면 거리 x [m] (예: 우드락 끝)")
     ap.add_argument("--points", default=None, help='화면 없이: "u,v u,v u,v u,v" (클릭 순서와 같음)')
     ap.add_argument("--aligned", action="store_true", help="로봇이 차선 중앙에 나란히 있다고 보고 자세 보정 안 함")
-    ap.add_argument("--out", default=config.CALIB_FILE)   # 기본: 이 파일 옆 calib.npz
+    ap.add_argument("--out", default=config.CALIB_FILE)   # 기본: 이 파일 옆 calib_front.npz
     a = ap.parse_args(argv)
 
     cam = Camera(a.source, config.CAMERA["width"], config.CAMERA["height"])

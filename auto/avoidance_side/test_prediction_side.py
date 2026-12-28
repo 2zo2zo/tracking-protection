@@ -460,7 +460,7 @@ class TestFrontCalibration(unittest.TestCase):
     def test_active_front_calibration(self):
         import numpy as np
         path = resolve_front_calibration()
-        self.assertEqual(path.name, "calib_pan90_tilt10.npz")
+        self.assertEqual(path.name, "calib_front.npz")
         H, size = load_front_calibration()
         self.assertEqual(size, (640, 480))
         self.assertEqual(H.shape, (3, 3))

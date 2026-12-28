@@ -4,26 +4,38 @@
 #   작업자를 마우스로 끌어 왼쪽(가운데) 빨간 라인 20cm 안에 놓으면 로봇이 끼어듦. 스페이스바 = 작업자 움직임 켜기/끄기
 #   끝내기: 시뮬레이터 창 닫기
 #
-# 판단·주행은 cutin.py, 좌표는 coordinate.py, 실행 순서는 cutin_test.py 그대로. 로봇과 다른 부품만 바꿔 끼움 (초음파·LED는 가상 부품을 그대로 씀):
-#   YOLO(hailo_yolo) → 시뮬레이터의 YOLO, 카메라 보정값 → 가상 카메라 값
+# 판단·주행은 cutin.py, 좌표는 coordinate.py, 실행 순서는 cutin_test.py 그대로.
+# YOLO·카메라 보정값·초음파·LED·모터는 시뮬레이터가 알아서 가상 부품으로 바꿔 줌. 모터 속도는 manual/cutin/config.py의 실측값(LOW_PWM → NORMAL_SPEED, FAST_PWM → FAST_SPEED)에 맞춤
 import importlib.util
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SIM = ROOT / "simulation"
-START_X, START_GAP = 0.20, 0.30     # 로봇 출발 위치: 판 앞쪽 끝에서, 왼쪽 라인에서 [m]. (판이 1.8 m라 뒤쪽에서 출발하면 라인이 곧 끝남)
+START_X, START_GAP = 0.20, 0.30     # 로봇 출발 위치: 판 앞쪽 끝에서, 왼쪽 라인에서 [m]. (판이 2.7 m라 뒤쪽에서 출발하면 라인이 곧 끝남)
 
 
 def window():
-    """시뮬레이터 창 (출발 위치만 바꿔서 켬. simulation 폴더의 설정 파일은 그대로)."""
+    """시뮬레이터 창 (출발 위치와 모터 속도만 바꿔서 켬. simulation 폴더의 설정 파일은 그대로)."""
     sys.path.insert(0, str(SIM))
     import config
+    sys.path.append(str(ROOT))                            # 맨 뒤에: 시뮬레이터의 모듈이 먼저 쓰이게
+    from manual.cutin.config import FAST_PWM, FAST_SPEED, LOW_PWM, NORMAL_SPEED
     cfg = config.load_config()
+    cfg["SIM"]["PARTS"].update(MOTOR_MAX_SPEED=NORMAL_SPEED * 255 / LOW_PWM, MOTOR_DEAD=0)      # 모터값 LOW_PWM일 때 NORMAL_SPEED로 감
     cfg["START_X"], cfg["LINE_MARGIN"] = START_X, START_GAP - cfg["ROBOT_WIDTH"] / 2
     config.load_config = lambda *_: cfg
+    from sim.board import Board
+    handle, slope = Board.handle, (FAST_SPEED - NORMAL_SPEED) / max(1, FAST_PWM - LOW_PWM) * LOW_PWM / NORMAL_SPEED
+
+    def real_motor(board, op, **a):                       # 실제 모터는 LOW_PWM보다 크면 속도가 덜 늘어남
+        if op == "motor" and abs(a["speed"]) > LOW_PWM:
+            v = LOW_PWM + (abs(a["speed"]) - LOW_PWM) * slope
+            a["speed"] = round(v if a["speed"] > 0 else -v)
+        return handle(board, op, **a)
+
+    Board.handle = real_motor
     from sim.__main__ import main
     sys.argv = ["sim", "--view", "3d", "--parts-drive", "--no-keyboard"]
     main()
@@ -50,33 +62,17 @@ def launch():
 
 
 def connect():
-    """cutin_test.py의 로봇 부품을 가상 부품으로 바꿔 끼움."""
-    from detector.yolo import OnnxYolo
-    from sim.board import load_config
-    from sim.calib import homography
+    """cutin_test.py를 가상 카메라에 맞춤."""
     import cutin_test
     sys.path.insert(0, str(ROOT / "coordinate"))
     import coordinate
     coordinate.BEV["y_min"] = 0.15                         # 가상 카메라는 화각이 넓어 더 가까운 바닥도 보임
-    cfg, read = load_config(), coordinate.Camera.read
+    read = coordinate.Camera.read
 
     def patient_read(camera):                             # 화면이 잠깐 늦어도 끝내지 않고 5초까지 기다림
         return next((f for f in (read(camera) for _ in range(5)) if f is not None), None)
 
     coordinate.Camera.read = patient_read
-
-    class Yolo:
-        def __init__(self, score_th):
-            self.net = OnnxYolo({**cfg["DETECTOR"], "ONNX_MODEL": str(SIM / cfg["DETECTOR"]["ONNX_MODEL"])})
-
-        def detect(self, frame):
-            return [(label, score, box) for label, score, box in self.net(frame)]
-
-        def close(self):
-            pass
-
-    sys.modules["hailo_yolo"] = types.SimpleNamespace(HailoYolo=Yolo)
-    cutin_test.load_calib = lambda: homography(cfg, "front")
     cutin_test.aim = lambda bot: None                     # 가상 카메라는 이미 앞을 보고 있음
     return cutin_test
 

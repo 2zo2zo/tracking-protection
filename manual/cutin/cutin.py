@@ -6,6 +6,7 @@
 # 12.22 초음파 센서 + 칼만 필터 통한 작업자 추적 기능 구현
 # 12.24 옆 초음파 핀 수정, 옆 접근 경고 (LED + 정지)
 # 12.24 ZeroMQ로 값 받기 (step), 라바콘 피하기, 작업자는 TARGET으로 받기
+# 12.28 작업자가 걷는 속도를 재서, 안 보이는 동안에도 옆에 닿을 때까지 멈추지 않고 끼어들기
 
 # 좌표: 차량 좌표계(coordinate.py), x = 앞쪽 +, y = 두 테이프의 가운데 0, 왼쪽 +
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프. 로봇·작업자는 그 오른쪽에 있음. 작업자-차선 거리 = 왼쪽 테이프 y - 작업자 y (테이프를 넘으면 음수)
@@ -20,7 +21,8 @@ from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
                      ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME,
-                     SAFE_TIME, KEEP_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
+                     SAFE_TIME, KEEP_TIME, CHASE_MAX, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN, KF_CAM_R_FWD, KF_Q_ACC)
+from .kalman import Kalman1D
 from .rear import RearWatch
 from .receive import TOPICS, Receiver
 from .tracker import WorkerTracker
@@ -56,6 +58,9 @@ class CutIn:
         self._ret = 0             # 복귀 조건 연속 프레임 수
         self._lost = 0            # 작업자 연속 놓침 프레임 수
         self._last_wx = None      # 작업자까지 남은 앞쪽 거리 (TARGET x. 안 들어오는 동안은 로봇이 간 만큼 뺌)
+        self._walk = None         # 작업자가 앞으로 걷는 속도 추정 (끼어들기 시작 위치 기준 칼만 필터)
+        self._walked = 0.0        # 안 보이는 동안 작업자가 걸어갔다고 본 거리 (_last_wx에 더한 값) [m]
+        self._unseen = 0.0        # 작업자가 안 보이는 채로 앞으로 간 거리 [m]
         self._last_wy = None      # 마지막으로 잰 작업자 y (카메라 또는 방호 중 초음파)
         self._lane_y = 0.0        # 차선(왼쪽 테이프) y, 마지막 값
         self._arrived = False     # 끼어들기: 막는 줄에 도착했는지 (옆 이동 끝)
@@ -74,7 +79,8 @@ class CutIn:
 
     def _forget(self, keep_track=False):
         self._ret = self._lost = 0
-        self._last_wx = self._last_wy = None
+        self._last_wx = self._last_wy = self._walk = None
+        self._walked = self._unseen = 0.0
         self._arrived = self._behind = False
         if not keep_track:                    # 차선 유실 때는 고정 id·추적 필터 유지
             self._trk.clear()
@@ -103,6 +109,20 @@ class CutIn:
         self.state, self._safe_t = "SEARCH", None
         self._forget()
         return Command(None, None, 0.0)
+
+    def _see_worker(self, x):
+        """카메라로 본 작업자 x: 앞쪽 거리와 걷는 속도를 고침."""
+        self._last_wx, self._walked, self._unseen = x, 0.0, 0.0
+        r = (KF_CAM_R_FWD[0] + KF_CAM_R_FWD[1] * x * x) ** 2
+        if self._walk is None:
+            self._walk = Kalman1D(self._ox + x, r)
+        else:
+            self._walk.update(self._ox + x, r)
+
+    def _near(self):
+        """바로 앞까지 다가갔었는지. 안 보이는 동안은 작업자가 걸었을 수도, 섰을 수도 있어 가까운 쪽으로 봄."""
+        x = self._last_wx
+        return x is not None and (abs(x) if self._behind else x - self._walked) <= HANDOFF_X
 
     def _after(self, cam, beside, side_y, side_out, robot_y, t, safe):
         """막은 뒤 (BACK·SEARCH·RETURN). None이면 해제했거나, 다시 막으러 감 (state가 CUTIN·GUARD)."""
@@ -189,6 +209,14 @@ class CutIn:
                 self._left += step * dy
                 if self._last_wx is not None:
                     self._last_wx -= went
+                self._unseen += max(0.0, went)
+            if self._walk is not None and self._t is not None and t > self._t:
+                dt = min(t - self._t, 0.5)
+                self._walk.predict(dt, KF_Q_ACC)
+                if self.state == "CUTIN" and self._last_wx is not None and not self._behind:      # 작업자도 걸어간 만큼 (보이면 아래에서 잰 값으로 바뀜)
+                    walk = dt * max(0.0, min(self._walk.v, 0.9 * FAST_SPEED))
+                    self._last_wx += walk
+                    self._walked += walk
             self._clock = t
         if self.state == "IDLE":                     # 끼어들기 전에는 지금 보이는 라바콘만 (로봇이 움직인 거리를 모름)
             if self._rear is not None:
@@ -204,7 +232,7 @@ class CutIn:
             self._rear.see(rear, self._ox, self._clock)
         self.straight, self.gap = False, None
         if not valid(robot_y) and self._last_wx is not None and valid(worker_x) and worker_id == self.target_id:
-            self._last_wx = worker_x                 # 차선은 놓쳤어도 작업자까지 거리는 받은 값으로
+            self._see_worker(worker_x)               # 차선은 놓쳤어도 작업자까지 거리는 받은 값으로
         cmd = None if valid(robot_y) else self._go_straight(t, valid(worker_x) and worker_id == self.target_id) or self._coast(t)     # 차선을 잠깐 놓침 → 하던 동작 계속
         if cmd is None:
             self.robot_y = robot_y if valid(robot_y) else None
@@ -245,7 +273,7 @@ class CutIn:
             self.robot_y += math.copysign(min(step, abs(dy)), dy)
         beside = not cam and valid(self.side_d) and 0 <= self.side_d <= SIDE_STOP \
             and not self._avoid.beside(self._trk.side_y(self.robot_y, self.side_d), self._ox)
-        if self._last_wx <= -PASS_MAX or (beside and self._last_wx <= HANDOFF_X):
+        if self._last_wx <= -PASS_MAX or self._unseen >= CHASE_MAX or (beside and self._near()):
             return Command(None, None, 0.0)
         if self.robot_y < clear - 0.01:
             return Command(0.0, clear, NORMAL_SPEED)
@@ -325,14 +353,17 @@ class CutIn:
 
         if cam:
             self._lost, self._cam_t = 0, self._clock
-            self._last_wx, self._last_wy, self._behind = worker_x, worker_y, worker_x < 0
+            self._see_worker(worker_x)
+            self._last_wy, self._behind = worker_y, worker_x < 0
         elif self.state == "GUARD" and beside:
             self._last_wx, self._last_wy = 0.0, side_y
         # 막는 줄: 차선. 작업자가 차선에 너무 가까우면 차선 너머로 (작업자를 모르면 차선)
         line = self._lane_y if self._last_wy is None else max(self._lane_y, self._last_wy + SIDE_OFFSET + (REAR_MARGIN if self._behind else 0.0))
         # 바로 앞까지 다가갔었음 (근접 구간 전진·넘겨받기 조건)
-        near = self._last_wx is not None and (abs(self._last_wx) if self._behind else self._last_wx) <= HANDOFF_X
-        go_on = near or self._last_wx is not None and self._clock - self._cam_t < KEEP_TIME      # 멀리서 잠깐 안 보인 것 → 멈추지 않고 계속
+        near = self._near()
+        # 끼어드는 중 안 보임 → 작업자가 걷던 속도로 계속 간다고 보고 옆에 닿을 때까지 따라감 (안전한 사람만 보이면 안 따라감)
+        chase = self.state == "CUTIN" and self._last_wx is not None and not (cam or safe or self._behind) and self._unseen < CHASE_MAX
+        go_on = near or chase or self._last_wx is not None and self._clock - self._cam_t < KEEP_TIME      # 멀리서 잠깐 안 보인 것 → 멈추지 않고 계속
 
         # 작업자가 아직 앞에 보이는데 옆에 잡힌 것 = 안전하게 서 있는 다른 사람 → 무시하고 계속 전진
         other = beside and side_d >= SIDE_AWAY and cam and abs(worker_x) >= BESIDE_X
@@ -349,7 +380,7 @@ class CutIn:
                 if self._last_wy is None:
                     return self._lost_frame(t, Command(None, None, 0.0))
                 cmd = Command(0.0, line, NORMAL_SPEED)    # 옆으로는 항상 저속
-                return cmd if cam else self._lost_frame(t, cmd)
+                return cmd if cam or chase else self._lost_frame(t, cmd)
             here = near and (self._behind or not cam and beside and side_d <= SIDE_STOP)      # 앞에 있던 작업자가 카메라에서 사라진 뒤 초음파 15cm 이내
             if beside and here and not other:        # ② 옆에 작업자 → 초음파로 넘겨받아 방호
                 self.state = "GUARD"
@@ -359,8 +390,9 @@ class CutIn:
                 return self._lost_frame(t, Command(-LOOKAHEAD, line, NORMAL_SPEED) if go_on and self._last_wx < BESIDE_X
                                         else Command(None, None, 0.0))
             else:                                    # 카메라 아래로 들어감 → 초음파가 작업자 옆에 올 때까지만 가고 정지
-                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if go_on and self._last_wx > -PASS_MAX
-                                        else Command(None, None, 0.0))
+                go = go_on and self._last_wx > -PASS_MAX and self._unseen < CHASE_MAX
+                cmd = Command(None, line, FAST_SPEED) if go else Command(None, None, 0.0)
+                return cmd if go and chase else self._lost_frame(t, cmd)
 
         # GUARD: 정지. 작업자가 앞서가는 것이 카메라에 보일 때만 따라가서 다시 옆에 섬
         stop = Command(None, None, 0.0)

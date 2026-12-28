@@ -1,9 +1,9 @@
-# 끼어들기 명령 → 바퀴 속도 → 모터값 (속도 조절은 config.py의 LOW_PWM, SIDE_PWM)
+# 끼어들기 명령 → 바퀴 속도 → 모터값 (속도 조절은 config.py의 LOW_PWM, FAST_PWM, SIDE_PWM)
 
 import math
 
 from .command import valid
-from .config import LOOKAHEAD, LOW_PWM, NORMAL_SPEED, PSI_GAIN, PSI_MAX, SIDE_PWM
+from .config import FAST_PWM, FAST_SPEED, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, PSI_GAIN, PSI_MAX, SIDE_PWM
 
 
 def wheel_speeds(tx, dy, speed, psi):
@@ -19,10 +19,14 @@ def wheel_speeds(tx, dy, speed, psi):
 
 
 def wheel_pwm(speeds):
-    """바퀴 속도 [m/s] 4개 → 모터값 4개 (-255~255, Ctrl_Muto 순서). 옆걸음은 SIDE_PWM, 나머지는 LOW_PWM 기준."""
+    """바퀴 속도 [m/s] 4개 → 모터값 4개 (-255~255, Ctrl_Muto 순서). 옆걸음은 SIDE_PWM, 나머지는 LOW_PWM 기준.
+    NORMAL_SPEED보다 빠르면 실측한 두 점(LOW_PWM, FAST_PWM)을 잇는 직선으로 구함 (모터값을 2배로 해도 속도는 2배가 안 됨)."""
     fl, rl, fr, rr = speeds
     sideways = abs(-fl + rl + fr - rr) > 0.8 * abs(fl + rl + fr + rr)      # 45도 대각선도 옆걸음으로 봄
-    pwm = [v / NORMAL_SPEED * (SIDE_PWM if sideways else LOW_PWM) for v in speeds]
+    top, rate = abs(fl + rl + fr + rr) / 4, (SIDE_PWM if sideways else LOW_PWM) / NORMAL_SPEED
+    if not sideways and top > NORMAL_SPEED and FAST_SPEED > NORMAL_SPEED:
+        rate = (LOW_PWM + (top - NORMAL_SPEED) * (FAST_PWM - LOW_PWM) / (FAST_SPEED - NORMAL_SPEED)) / top
+    pwm = [v * rate for v in speeds]
     k = min(1.0, 255 / max(1.0, *map(abs, pwm)))          # 255를 넘으면 네 바퀴를 같은 비율로 줄임 (방향 유지)
     return [round(v * k) for v in pwm]
 

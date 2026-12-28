@@ -7,7 +7,7 @@
 #   보정 파일이 있는 카메라: 분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
 #   보정 파일이 없는 카메라: 빨간 테이프로 보이는 곳만 분홍색으로 칠함 (거리 없음)
 # 받는 값 (recv): topics.py의 모든 토픽. 아래 칸에 표시하고, 라바콘은 전방 화면에도 그림
-# AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복함
+# AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복하고, 작업자가 위험하면 방호(auto/avoidance_side)가 끼어들거나 정지
 # MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
 # 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
 import math
@@ -23,6 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "coordinate")]
 import coordinate as coord
+from auto.avoidance_side.guard import SideGuard
 from auto.driving.auto_drive import AutoDrive, lane_robot
 from auto.driving.cone import find_cone, hide_cones
 from communication.interface import recv, send
@@ -226,6 +227,8 @@ class Screen:
         self.cut = CutIn(self.cut_mq, use_rear=True)                 # 끼어들기
         self.follow = Follow()                                       # 작업자 추종
         self.auto = AutoDrive()                                      # 라인 추적
+        self.guard = SideGuard(lambda on: bot.Ctrl_WQ2812_ALL(int(on), 0),      # AUTO 방호 (빨간 LED, 부저)
+                               lambda on: bot.Ctrl_BEEP_Switch(int(on)))
         self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
         self.drawn = {name: (None, None) for name in self.cams}      # 카메라: (그린 재료의 번호, 그린 화면)
         w = 2 * VIEW_W
@@ -241,17 +244,20 @@ class Screen:
             self.bot.Ctrl_Muto(m, v)
 
     def drive(self):
-        """AUTO: 라인 추적. MANUAL: PPC 추종 → cutin 끼어들기 → PPC 추종. STOP이면 바퀴를 움직이지 않음."""
+        """AUTO: 라인 추적, 위험하면 방호. MANUAL: PPC 추종 → cutin 끼어들기 → PPC 추종. STOP이면 바퀴를 움직이지 않음."""
         self.link.update()
         cmd, front = self.cut.step(), self.views["front"]
         if self.mode != "MANUAL" or self.cut.active:
             self.follow.reset()
         if self.mode != "AUTO":
             self.auto.reset()
+            self.guard.reset()
         if self.mode == "STOP":
             return
         if self.mode == "AUTO":
-            self.wheels(self.auto.step(front.robot, self.views["rear"].robot))
+            rear = self.views["rear"]
+            guard = self.guard.step(front.data, rear.data, self.auto.tracker.direction, self.side_d)
+            self.wheels(self.auto.step(front.robot, rear.robot, guard))
         elif cmd is None:                              # cutin이 할 일이 없음 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))
         else:
@@ -296,7 +302,7 @@ class Screen:
             f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
         mode = "MODE --" if self.got_mode is None else LABEL.get(self.got_mode["mode"], self.got_mode["mode"])
         return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}  REAR {behind}",
-                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  {mode}  CUTIN {self.cut.state}  PPC {self.follow.why or '--'}  AUTO {self.auto.tracker.state}")
+                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  {mode}  CUTIN {self.cut.state}  PPC {self.follow.why or '--'}  AUTO {self.auto.tracker.state} {self.guard.why}")
 
     @staticmethod
     def fit(img):
@@ -374,6 +380,7 @@ class Screen:
             for w in reversed(threads):              # 물체 찾기를 먼저 끄고 카메라를 닫음
                 w.stop()
             self.cut.close()
+            self.guard.reset()                       # LED, 부저 끄기
             if self.side is not None:
                 self.side.close()
             for mq in (self.mq, self.link.mq, self.cut_mq):

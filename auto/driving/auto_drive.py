@@ -22,14 +22,16 @@ class AutoDrive:
     def reset(self):
         self.tracker, self.values, self.t, self.last = LineTracker(), [0] * 4, None, time.monotonic()
 
-    def step(self, front, rear):
-        """front, rear = lane_robot() 결과. 모터값 4개 (좌전, 좌후, 우전, 우후)를 돌려줌."""
+    def step(self, front, rear, guard=None):
+        """front, rear = lane_robot() 결과. 모터값 4개 (좌전, 좌후, 우전, 우후)를 돌려줌.
+        guard = 방호 중이면 (모터값, (앞 속도, 왼쪽 속도)). 그동안 라인 추적은 쉬고, None이 되면 원래 간격으로 복귀."""
         now, robot = time.monotonic(), front if self.tracker.direction > 0 else rear
         new = robot is not None and robot["t"] != self.t and now - robot["t"] < STALE
         if new or now - self.last >= STALE:              # 새 화면마다 한 번. 끊기면 차선을 놓친 것으로 → 정지
-            cmd, _ = self.tracker.update(*((front, rear) if new else (None, None)), dt=now - self.last)
-            pwm = to_pwm(cmd)
-            self.values, self.last = [pwm[w] for w in ("FL", "RL", "FR", "RR")], now
+            cmd, _ = self.tracker.update(*((front, rear) if new else (None, None)), takeover=guard is not None,
+                                         guard_cmd=guard[1] if guard else (0.0, 0.0), dt=now - self.last)
+            pwm = to_pwm(cmd) if cmd is not None else {}
+            self.values, self.last = [pwm.get(w, 0) for w in ("FL", "RL", "FR", "RR")], now
             if new:
                 self.t = robot["t"]
-        return self.values
+        return guard[0] if guard else self.values

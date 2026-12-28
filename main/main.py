@@ -3,6 +3,7 @@
 # 12.17 최초 생성
 # 12.24 코드 작성
 
+import signal
 import sys
 from pathlib import Path
 
@@ -14,6 +15,9 @@ from communication import broker
 from screen import Screen
 
 if __name__ == "__main__":
+    for name in ("SIGTERM", "SIGHUP"):      # 터미널 창을 닫아도 바퀴가 멈추게
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
     broker.start()
     try:
         bot = Raspbot()

@@ -2,7 +2,7 @@
 
 # test_gain.py — 비켜 놓고 출발시켜 복귀 시간·오버슈트·출렁임을 기록하고, 게인을 어떻게 바꿀지 알려준다.
 #
-# 먼저 필요한 것: calib.npz, calib_rear.npz (좌표 전처리), PWM_MIN 과 속도 계수 (test_pwm.py, test_speed.py)
+# 먼저 필요한 것: calib_front.npz, calib_rear.npz (좌표 전처리), PWM_MIN 과 속도 계수 (test_pwm.py, test_speed.py)
 # 실행 (로봇에서)
 #     python3 auto/driving/test_gain.py                    # 부호 확인. 모터를 쓰지 않고 y, 헤딩만 출력
 #     python3 auto/driving/test_gain.py --rear --source 2  # 후방 카메라 부호 확인
@@ -172,7 +172,7 @@ def main():
 
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     sys.path.insert(0, root)
-    calib = "calib_rear.npz" if a.rear else "calib.npz"
+    calib = "calib_rear.npz" if a.rear else "calib_front.npz"
     from coordinate.coordinate import Camera, CoordinateProcessor
     try:
         proc = CoordinateProcessor(os.path.join(root, "coordinate", calib))

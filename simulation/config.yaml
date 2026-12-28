@@ -298,7 +298,7 @@ SIM:
     REAR_VIDEO: [2]       # cv2.VideoCapture에서 후방 카메라로 볼 번호 (test_gain.py --rear --source 2). 나머지는 전방
     CALIB_FILES:          # 코드가 이 이름의 파일을 읽으면 가상 카메라의 보정값을 준다 (sim/calib.py)
       calib.npz: front
-      calib_pan90_tilt10.npz: front
+      calib_front.npz: front
       calib_rear.npz: rear
     BUZZER_SOUND: true    # PC 스피커로 부저 소리 내기
   VIEW_3D:              # 화면 모양에만 쓰는 값. 센서 계산에는 영향 없음

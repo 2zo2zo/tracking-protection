@@ -131,7 +131,7 @@ python tools/launch.py --code "C:\받은폴더\coordinate\coordinate.py" tune --
 | `Ctrl_Ulatist_Switch`, `read_data_array(0x1b / 0x1a, 1)` | 앞 초음파 거리(mm)의 위 / 아래 바이트 |
 | `gpiozero.DistanceSensor` | 우측 초음파 거리(m) |
 | `cv2.VideoCapture(0)` | 전방 카메라 영상. 2번은 후방 (`config.yaml`의 `SIM: PARTS: REAR_VIDEO`) |
-| `np.load("calib.npz")`, `calib_pan90_tilt10.npz`, `calib_rear.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
+| `np.load("calib.npz")`, `calib_front.npz`, `calib_rear.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
 | `picamera2.Picamera2` | 후방 카메라 영상 (`capture_array`). 640x480으로 받으면 위쪽 120줄이 검다 (로봇의 `camera`가 보내는 모양) |
 
 - `Raspbot_Lib`이나 `mecanum`을 쓰는 코드는 바퀴를 직접 돌리므로 `motor`, `sensors`, `alarm`을 켜지 않는다. 방향키도 듣지 않는다.

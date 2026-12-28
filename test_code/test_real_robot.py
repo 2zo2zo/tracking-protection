@@ -10,7 +10,7 @@ python test_real_robot.py --guard-drive --manual-world-x --guided-setup --weight
 python test_real_robot.py --input frames.jsonl
 python test_real_robot.py --input -
 python test_real_robot.py --camera-view
-python test_real_robot.py --camera --coordinate-calib calib_pan90_tilt10.npz --lane-only
+python test_real_robot.py --camera --coordinate-calib calib_front.npz --lane-only
 python test_real_robot.py --camera --weights yolov8n.pt
 
 The demo/replay CLI never imports a motor driver or sends PWM.

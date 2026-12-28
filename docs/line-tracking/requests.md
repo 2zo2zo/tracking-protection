@@ -11,7 +11,7 @@
 
 | # | 요청 | 이유 | 형식 |
 |---|---|---|---|
-| 1-1 | **카메라 보정 파일 2개 공유** | 레포에 없음. 없으면 y·ψ가 안 나옴 | 전방 `coordinate/calib.npz`, 후방 `coordinate/calib_rear.npz` |
+| 1-1 | **카메라 보정 파일 2개 공유** | 레포에 없음. 없으면 y·ψ가 안 나옴 | 전방 `coordinate/calib_front.npz`, 후방 `coordinate/calib_rear.npz` |
 | 1-2 | **`res.robot`에 `x_far` 추가** | 차선 끝 판단. 사각형 구역이라 직선 차선이 끝에서 끊김 → 보이는 라인이 짧아지는 것으로 판단 | `x_far: float \| None` — 따라가는 쪽 라인(테이프)에서 가장 멀리 검출된 점까지 종거리 [m]. 왼/오 라인 각각 주면 더 좋음 (`x_far_left`, `x_far_right`) |
 | 1-3 | **후방 카메라도 전방과 같은 출력** | 후진할 때는 거리·헤딩·차선 끝을 모두 후방 카메라로 판단 | `CoordinateProcessor(calib=후방 파일)`의 `res.robot` 그대로. 좌우 부호는 라인 추적이 변환하므로 **뒤집지 말고** 전달 |
 | 1-4 | **`process(frame, None)` 처리 시간 (Pi 5)** | 제어 주기 결정 | ms 단위 측정값 |

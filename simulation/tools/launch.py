@@ -63,6 +63,17 @@ def opens_camera(path):
     return mentions(path, "VideoCapture", "picamera2")
 
 
+def seeing_programs(programs, view, role=None, direct=False):
+    """camera를 켤 수 없으면 그 영상이 필요한 프로그램도 함께 뺀다. 빠진 프로그램의 메시지는 시뮬레이터가 대신 보낸다.
+
+    view = 화면 종류, role = 실행할 코드의 역할, direct = 그 코드가 카메라를 직접 여는가.
+    """
+    taken = direct and role not in ("camera", "detector")       # 카메라는 한 프로그램만 열 수 있다
+    if view == "3d" and not taken:      # 카메라 영상은 3D 화면에서만 나온다
+        return programs
+    return {n: a for n, a in programs.items() if n not in ("camera", "detector", "line_follow")}
+
+
 def ask_options(path):
     """옵션을 받는 파일이면 물어본다. 끌어다 놓기로는 옵션을 적을 수 없다."""
     source = path.read_text(encoding="utf-8", errors="replace")
@@ -105,9 +116,8 @@ def main():
     outside = find_programs(cfg["PI"]["OUTSIDE"])[0] if args.pi else {}     # Pi 성능 제한 없이 켤 것
     ready, _ = mode_programs(cfg, cfg["PI" if args.pi else "LAUNCH"]["PROGRAMS"])
     programs, role = {**outside, **ready}, None
-    seeing = {"camera", "detector"}
-    if cfg["SIM"]["VIEW"] != "3d":      # 카메라 영상은 3D 화면에서만 나온다
-        programs = {n: a for n, a in programs.items() if n not in seeing}
+    programs = seeing_programs(programs, cfg["SIM"]["VIEW"])
+    if cfg["SIM"]["VIEW"] != "3d":
         outside = {}
     if args.code:
         args.code = args.code.resolve()
@@ -118,8 +128,8 @@ def main():
         role = role_of(args.code, cfg)
         if role == "parts":         # 부품을 직접 다루는 코드와 motor, alarm이 다투지 않게
             programs = {}
-        elif role not in seeing and opens_camera(args.code):    # 카메라는 한 프로그램만 열 수 있다
-            programs = {n: a for n, a in programs.items() if n not in seeing}
+        else:
+            programs = seeing_programs(programs, cfg["SIM"]["VIEW"], role, opens_camera(args.code))
         programs.pop(role, None)
     real = [*programs, *([role] if role and role != "parts" else [])]
 

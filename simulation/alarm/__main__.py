@@ -35,7 +35,7 @@ def kind(level, mode, stale, a):
 def pattern(level, mode, stale, t, a):
     """지금 켤 (LED 색 번호 또는 None, 부저). 설계서의 단계별 LED·부저 표를 따른다.
 
-    stale = vehicle_risk나 state가 끊긴 상태.
+    stale = 이상 상태: vehicle_risk가 없거나, 받던 state가 끊겼다.
     """
     def blink(hz):
         return t * hz % 1 < 0.5
@@ -77,7 +77,9 @@ def run(cfg, going=lambda: True, backend=None):
                     seen[channel] = time.monotonic()
             now = time.monotonic()
             old = {c: now - t > a["TIMEOUT"] for c, t in seen.items()}
-            args = 0 if old["vehicle_risk"] else level, None if old["state"] else mode, any(old.values())
+            # state를 보내는 프로그램 없이 차량 경고만 쓸 수도 있으므로, state는 받다가 끊겼을 때만 이상 상태로 본다
+            stale = old["vehicle_risk"] or old["state"] and seen["state"] > -math.inf
+            args = 0 if old["vehicle_risk"] else level, None if old["state"] else mode, stale
             want = *pattern(*args, now, a), STATUS[kind(*args, a)]
             if want != shown or now - sent > 1:     # 바뀔 때와, 확인 삼아 1초마다 보낸다
                 try:

@@ -61,6 +61,20 @@ def line_strips(cfg):
     return strips
 
 
+def lane_flip(cfg):
+    """2차로에서 작업할 때의 트랙 y에 곱하는 부호. 1차로에서 작업하면 추적 라인(y = 0)을 기준으로 좌우를 뒤집는다."""
+    if cfg["WORK_LANE"] not in (1, 2):
+        raise RuntimeError(f"config.yaml의 WORK_LANE은 1이나 2여야 합니다: {cfg['WORK_LANE']!r}")
+    return 1 if cfg["WORK_LANE"] == 2 else -1
+
+
+def work_strip(cfg):
+    """로봇이 작업하는 차로의 라인 안쪽 (y 최소, y 최대)."""
+    strips = line_strips(cfg)
+    low, high = strips[0][1], strips[1][0]
+    return (low, high) if lane_flip(cfg) == 1 else (-high, -low)
+
+
 def ray_circle(ox, oy, dx, dy, cx, cy, r):
     """광선이 원에 처음 닿는 거리. 안 닿으면 None, 안에서 시작하면 0."""
     fx, fy = ox - cx, oy - cy
@@ -109,10 +123,10 @@ class World:
     BEAM_RAYS = 9   # 초음파 빔을 나눠 쏘는 광선 수
 
     def __init__(self, cfg):
-        self.cfg = cfg
+        self.cfg, self.flip = cfg, lane_flip(cfg)
         s = cfg["SIM"]
         self.home_robot()
-        self.workers = [Worker(*p, look=i) for i, p in enumerate(s["WORKERS"])]
+        self.workers = [Worker(x, self.flip * y, look=i) for i, (x, y) in enumerate(s["WORKERS"])]
         self.vehicles = []      # 트랙에 나와 있는 차량. sim/traffic.py가 움직인다
         self.cones = []         # 바닥에 놓은 라바콘. sim/cones.py가 놓고 뺀다
         self.cameras = {   # 이름: (로봇 좌표 x, 보는 방향, 화각 절반)
@@ -211,7 +225,8 @@ class World:
     # ---- 이동 ----
     def home_robot(self):
         """로봇을 시작 위치에 놓는다."""
-        self.place_robot(float(self.cfg["START_X"]), -(self.cfg["LINE_MARGIN"] + self.cfg["ROBOT_WIDTH"] / 2), 0.0)
+        y = -(self.cfg["LINE_MARGIN"] + self.cfg["ROBOT_WIDTH"] / 2)
+        self.place_robot(float(self.cfg["START_X"]), self.flip * y, 0.0)
 
     def place_robot(self, x, y, yaw):
         """로봇을 이 자리에 놓는다. 이동량(moved)은 여기부터 다시 잰다."""

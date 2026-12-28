@@ -84,6 +84,19 @@ def test_validate_finds_problem(name, change, word):
     assert any(word in e for e in m.validate(name, {**MADE[name], **change}))
 
 
+def test_worker_time_to_line():
+    """null도 뜻이 있는 값이라 그대로 넣고, 주지 않으면 키가 없다."""
+    base = (3, .4, -.2, 0, .1, .3, "approach", True)
+    assert "time_to_line" not in m.make_worker(*base)
+    for v in (None, 0, 2.3):
+        w = m.make_worker(*base, time_to_line=v)
+        assert w["time_to_line"] == v and m.validate("workers", m.make_workers([w], None)) == []
+    for bad in (-0.1, "1", True, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            m.make_worker(*base, time_to_line=bad)
+        assert len(m.validate("workers", m.make_workers([{**w, "time_to_line": bad}], None))) == 1
+
+
 def test_worker_optional_keys():
     """움직임과 가능성은 없어도 되지만, 있으면 값이 맞아야 한다."""
     base = (3, .4, -.2, 0, .1, .3, "approach", True)

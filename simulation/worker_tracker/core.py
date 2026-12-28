@@ -5,10 +5,14 @@
 보내는 작업자와 라바콘 x의 원점은 전방 카메라 렌즈를 바닥에 투영한 점이다 (실제 로봇의 coordinate.py와 같다).
 축은 로봇 정면 방향이고, 안에서 계산할 때는 로봇 중심을 원점으로 쓴다.
 
+로봇이 작업하는 차로(WORK_LANE)의 작업자를 추적한다. 1차로에서 작업하면 라인이 로봇 오른쪽에 있다.
+이때는 입력의 좌우를 뒤집어 받고 보낼 때 되돌려서, 아래 계산은 언제나 라인이 왼쪽(y = 0)에 있다고 보고 한다.
+우측 초음파는 1차로에서 작업자가 아니라 차가 오는 쪽을 보므로 쓰지 않는다.
+
 막을 대상(가장 위험한 작업자)은 고르지 않는다. 모든 작업자를 똑같이 보내고 target_id는 항상 None이다.
 
 ZeroMQ와 시계를 쓰지 않는다. 메시지 dict와 현재 시각 t를 받는다.
-추적은 모두 트랙 좌표에서 하므로 전방·후방 카메라가 같은 추적 목록을 쓴다.
+추적은 모두 (1차로면 좌우를 뒤집은) 트랙 좌표에서 하므로 전방·후방 카메라가 같은 추적 목록을 쓴다.
 """
 import math
 from collections import deque
@@ -42,7 +46,8 @@ class Track:
     kf: ConstantVelocityKalman
     quick: ConstantVelocityKalman   # 걸음의 변화를 빨리 따라가는 필터. 다음 움직임에만 쓴다
     last_seen: float                # 마지막으로 탐지된 시각
-    last_expected: float            # 마지막으로 탐지됐거나 사각지대에 있던 시각
+    last_expected: float            # 마지막으로 탐지됐거나, 사각지대나 다른 것 뒤에 있던 시각
+    hits: int = 1                   # 탐지된 횟수
     last_held: float = -math.inf    # 마지막으로 우측 초음파가 옆에 있다고 확인한 시각
     zone: str = "observe"
     seen_y: float = -math.inf       # 카메라나 초음파로 마지막으로 확인한 y
@@ -52,6 +57,9 @@ class Track:
 class WorkerTrackerCore:
     def __init__(self, cfg):
         self.p = cfg["WORKER_TRACKER"]
+        if cfg["WORK_LANE"] not in (1, 2):
+            raise RuntimeError(f"config.yaml의 WORK_LANE은 1이나 2여야 합니다: {cfg['WORK_LANE']!r}")
+        self.flip = 1 if cfg["WORK_LANE"] == 2 else -1      # 입력과 출력의 왼쪽 방향 값에 곱하는 부호
         self.max_age = cfg["MSG_MAX_AGE"]
         self.lane_width = cfg["LANE_WIDTH"]
         self.zone_approach, self.zone_block = cfg["ZONE_APPROACH"], cfg["ZONE_BLOCK"]
@@ -69,11 +77,10 @@ class WorkerTrackerCore:
         self.ultrasonic = None
         self.camera_t = {camera: -math.inf for camera in self.cameras}      # 카메라별 마지막 촬영 시각
 
-    @staticmethod
-    def _camera(cfg, name, direction):
+    def _camera(self, cfg, name, direction):
         tan = math.tan(math.radians(cfg[name + "_FOV_DEG"] / 2))
         down = math.atan(tan * cfg["CAMERA"]["HEIGHT"] / cfg["CAMERA"]["WIDTH"]) - math.radians(cfg[name + "_CAM_PITCH_DEG"])
-        return Camera(cfg[name + "_CAM_X"], direction + math.radians(cfg.get(name + "_CAM_YAW_DEG", 0)), tan,
+        return Camera(cfg[name + "_CAM_X"], direction + self.flip * math.radians(cfg.get(name + "_CAM_YAW_DEG", 0)), tan,
                       cfg[name + "_CAM_Z"] / math.tan(down) if down > 0 else math.inf)
 
     def _walks(self):
@@ -90,7 +97,7 @@ class WorkerTrackerCore:
     def on_odom(self, msg, t):
         if self._stale(msg, t) or (self.odom and msg["t"] <= self.odom[-1][0]):
             return
-        self.odom.append((msg["t"], msg["x"], msg["y"], msg["yaw"]))
+        self.odom.append((msg["t"], msg["x"], self.flip * msg["y"], self.flip * msg["yaw"]))
         while msg["t"] - self.odom[0][0] > self.max_age:
             self.odom.popleft()
 
@@ -99,12 +106,13 @@ class WorkerTrackerCore:
         odom = self._odom_at(msg["t"])
         if self._stale(msg, t) or not msg["valid"] or odom is None:
             return
-        yaw = msg["angle"]
-        y = -msg["offset"] - self.half_width * math.cos(yaw)
+        yaw = self.flip * msg["angle"]
+        y = self.flip * (-msg["offset"] - self.half_width * math.cos(yaw))      # offset은 어느 차로든 로봇 왼쪽 끝에서 잰다
         self.line_fix = (y - odom[1], math.remainder(yaw - odom[2], math.tau))
 
     def on_ultrasonic(self, msg, t):
-        self.ultrasonic = msg
+        if self.flip == 1:
+            self.ultrasonic = msg
 
     def on_detections(self, msg, t):
         pose = self._pose_at(msg["t"])
@@ -112,14 +120,15 @@ class WorkerTrackerCore:
             return
         self.camera_t[msg["camera"]] = max(self.camera_t[msg["camera"]], msg["t"])
         camera, points = self.cameras[msg["camera"]], []        # points = [(x, y, 오차 공분산)], 트랙 좌표
-        for obj in msg["objects"]:
+        objects = [{**obj, "ground": [obj["ground"][0], self.flip * obj["ground"][1]]} for obj in msg["objects"]]
+        for obj in objects:
             if obj["cls"] != "person" or self._too_tall(obj, camera):
                 continue
             ground, noise = self._measure(obj, camera, pose[2])
             x, y = self._to_track(ground, pose)
             if y >= -self.lane_width:       # 라인을 넘은 쪽(y > 0)은 아래에서 기존 추적에만 쓴다
                 points.append((x, y, noise))
-        self.cones.add([self._cone_point(obj, camera, pose) for obj in msg["objects"]
+        self.cones.add([self._cone_point(obj, camera, pose) for obj in objects
                         if self._clear_cone(obj, camera, self.p["CONE_RANGE"][msg["camera"]])], msg["t"])
         for track in self.tracks:
             track.kf.predict(msg["t"])
@@ -132,6 +141,7 @@ class WorkerTrackerCore:
             track.kf.update(*point)
             track.quick.update(*point)
             track.last_seen = track.last_expected = max(track.last_seen, msg["t"])
+            track.hits += 1
             self._confirm(track)
         for x, y, noise in rest:
             if y <= 0:
@@ -161,14 +171,15 @@ class WorkerTrackerCore:
             ahead, left = self._to_robot((x, y), pose)
             probs = self._move_probs(track)
             workers.append(messages.make_worker(
-                track.id, ahead - self.cameras["front"].x, left, c * vx + s * vy, -s * vx + c * vy,
+                track.id, ahead - self.cameras["front"].x, self.flip * left, c * vx + s * vy, self.flip * (-s * vx + c * vy),
                 abs(y), track.zone, self._visible(track, t),
-                move=max(probs, key=probs.get), enter_prob=self._enter_prob(track, y, vy, t), move_probs=probs))
+                move=max(probs, key=probs.get), enter_prob=self._enter_prob(track, y, vy, t), move_probs=probs,
+                time_to_line=self._time_to_line(y, vy, track.kf.vy_std())))
         self.cones.prune(t, lambda cone: self._cone_in_view(cone, pose, t))
         cones = []
         for cone in self.cones.numbered():
             ahead, left = self._to_robot(cone.pos, pose)
-            cones.append(messages.make_cone(cone.id, ahead - self.cameras["front"].x, left,
+            cones.append(messages.make_cone(cone.id, ahead - self.cameras["front"].x, self.flip * left,
                                             t - cone.last_seen <= self.p["VISIBLE_AGE"]))
         return messages.make_workers(workers, None, t=t, cones=cones)
 
@@ -178,7 +189,7 @@ class WorkerTrackerCore:
         out = []
         for track in self.tracks:
             x, y, vx, vy = self._state_at(track, t)
-            out.append({"id": track.id, "x": x, "y": y, "vx": vx, "vy": vy, "last_seen": track.last_seen})
+            out.append({"id": track.id, "x": x, "y": self.flip * y, "vx": vx, "vy": self.flip * vy, "last_seen": track.last_seen})
         return out
 
     # ---------- 좌표 ----------
@@ -238,6 +249,23 @@ class WorkerTrackerCore:
             if depth >= camera.near and abs(side) <= depth * camera.tan:
                 return False
         return True
+
+    def _occluded(self, track, pose, t):
+        """이 사람을 볼 수 있는 카메라마다, 그 앞을 지금 보이는 다른 작업자나 라바콘이 가리는지."""
+        spot = self._to_robot(self._state_at(track, t)[:2], pose)
+        others = [self._state_at(k, t)[:2] for k in self.tracks if k is not track and self._visible(k, t)]
+        others += [c.pos for c in self.cones.numbered() if t - c.last_seen <= self.p["VISIBLE_AGE"]]
+        others = [self._to_robot(p, pose) for p in others]
+        hidden = False
+        for camera in self.cameras.values():
+            depth, side = camera.view(*spot)
+            if depth < camera.near or abs(side) > depth * camera.tan:
+                continue
+            seen = [camera.view(*p) for p in others]
+            if not any(0 < d < depth and abs(s * depth / d - side) < self.p["OCCLUDE_WIDTH"] for d, s in seen):
+                return False
+            hidden = True
+        return hidden
 
     # ---------- 측정 오차 ----------
     def _measure(self, obj, camera, robot_yaw):
@@ -322,8 +350,17 @@ class WorkerTrackerCore:
             return "block"
         if zone != "observe":
             return "approach" if dist < self.zone_approach + extra else "observe"
-        closing = vy >= max(self.p["APPROACH_SPEED_MIN"], self.p["APPROACH_SPEED_SIGMA"] * vy_std)
-        return "approach" if dist < self.zone_approach and closing else "observe"
+        return "approach" if dist < self.zone_approach and self._closing(vy, vy_std) else "observe"
+
+    def _closing(self, vy, vy_std):
+        """라인 쪽으로 걷는 것이 뚜렷한지."""
+        return vy >= max(self.p["APPROACH_SPEED_MIN"], self.p["APPROACH_SPEED_SIGMA"] * vy_std)
+
+    def _time_to_line(self, y, vy, vy_std):
+        """지금 속도로 계속 걸을 때 라인에 닿기까지 남은 시간 (초). 이미 넘었으면 0, 라인 쪽으로 걷는 것이 뚜렷하지 않으면 None."""
+        if y >= 0:
+            return 0.0
+        return -y / vy if self._closing(vy, vy_std) else None
 
     def _move_probs(self, track):
         """다음 1초의 움직임별 가능성 {움직임: 0~1}, 합은 1.
@@ -409,16 +446,23 @@ class WorkerTrackerCore:
         self.next_id += 1
 
     def _prune(self, t):
-        """사각지대에서는 PREDICT_MAX, 보여야 하는 곳에서는 LOST_MAX까지만 남긴다.
+        """사각지대나 다른 것 뒤에서는 PREDICT_MAX, 보여야 하는 곳에서는 LOST_KEEP까지만 남긴다.
+
+        몇 번 탐지되지 않은 것은 잘못 찾은 것일 수 있어, 가려져도 기다리지 않고 LOST_MAX까지만 남긴다.
+
+        보여야 하는 곳에서 안 보인 시간은 두 카메라가 모두 찍은 때까지만 센다. 탐지가 느려 새 사진이 없는 동안은
+        사라졌는지 알 수 없다.
 
         우측 초음파로 확인된 동안은 탐지된 것과 같이 센다.
         """
-        pose = self._pose_at(t)
+        pose, looked = self._pose_at(t), min(t, *self.camera_t.values())
         keep = []
         for track in self.tracks:
-            if pose and self._in_blind_spot(*self._to_robot(self._state_at(track, t)[:2], pose)):
+            sure = track.hits >= self.p["KEEP_HITS"]
+            if pose and (self._in_blind_spot(*self._to_robot(self._state_at(track, t)[:2], pose))
+                         or sure and self._occluded(track, pose, t)):
                 track.last_expected = max(track.last_expected, t)
             if (t - max(track.last_seen, track.last_held) <= self.p["PREDICT_MAX"]
-                    and t - max(track.last_expected, track.last_held) <= self.p["LOST_MAX"]):
+                    and looked - max(track.last_expected, track.last_held) <= self.p["LOST_KEEP" if sure else "LOST_MAX"]):
                 keep.append(track)
         self.tracks = keep

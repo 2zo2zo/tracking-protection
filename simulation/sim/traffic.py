@@ -1,4 +1,4 @@
-"""1차로를 지나가는 차량들: 출발, 저마다 다른 속도, 앞차 따라가기."""
+"""로봇의 옆 차로를 지나가는 차량들: 출발, 저마다 다른 속도, 앞차 따라가기."""
 import random
 
 from sim.world import Vehicle
@@ -12,6 +12,7 @@ def kmh(cfg, speed):
 class Traffic:
     def __init__(self, world):
         self.world, self.c = world, world.cfg["SIM"]["VEHICLE"]
+        self.y = world.flip * self.c["LANE_Y"]     # 차량 가운데의 트랙 y
         self.moving = True      # False면 모두 멈춘다
         self.auto = False       # 차량이 계속 온다
         self.waiting = 0        # 입구가 비기를 기다리는 차량 수
@@ -64,11 +65,11 @@ class Traffic:
 
     def _enter(self):
         c = self.c
-        first = self._ahead(c["START_X"] - c["LENGTH"], c["LANE_Y"])
+        first = self._ahead(c["START_X"] - c["LENGTH"], self.y)
         if self.waiting and (first is None or first.box[0] >= c["START_X"] + c["GAP"]):
             self.waiting -= 1
             speed = self.rng.uniform(*c["SPEED"]) if self.speed is None else self.speed
-            self.world.vehicles.append(Vehicle(c["START_X"], c["LANE_Y"], c["LENGTH"], c["WIDTH"], speed))
+            self.world.vehicles.append(Vehicle(c["START_X"], self.y, c["LENGTH"], c["WIDTH"], speed))
 
     def step(self, dt):
         if self.auto and self.moving:

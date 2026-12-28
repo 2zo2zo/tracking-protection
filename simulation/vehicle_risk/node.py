@@ -28,6 +28,7 @@ def dispatch(core, channel, msg, t):
 
 def run(cfg, going=lambda: True):
     core = VehicleRiskCore(cfg)
+    print(f"[vehicle_risk] {cfg['WORK_LANE']}차로에서 작업: {3 - cfg['WORK_LANE']}차로로 오는 차를 봅니다", flush=True)
     pub = Publisher(cfg, "vehicle_risk")
     sub = Subscriber(cfg, INPUTS)       # poll이 MSG_MAX_AGE보다 오래된 메시지를 버린다
     team = TeamSender()

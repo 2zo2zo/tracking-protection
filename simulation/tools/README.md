@@ -29,7 +29,7 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 |---|---|
 | 방향키 | 로봇 이동 (화면에 보이는 방향) |
 | `Q` / `E` | 반시계 / 시계 회전 |
-| `V` 또는 차량 출발 버튼 | 1차로에 차량을 한 대씩 보내기 (최대 3대). 입구에 차가 있으면 비킨 뒤에 들어온다 |
+| `V` 또는 차량 출발 버튼 | 로봇의 옆 차로에 차량을 한 대씩 보내기 (최대 3대). 입구에 차가 있으면 비킨 뒤에 들어온다 |
 | `N` 또는 차량 연속 버튼 | 차량이 무작위 간격으로 계속 오게 하기 / 그만 오게 하기 |
 | `B` 또는 차량 멈춤 버튼 | 모든 차량 멈춤 / 다시 출발 |
 | `]` / `[` 또는 차속 +/- 버튼 | 모든 차량의 속도를 약 1.1 km/h씩 올리기 / 내리기 (1.1~21.4 km/h, 모형 0.05~1.00 m/s) |
@@ -48,6 +48,18 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 | 센서 표시 | 카메라 화각과 초음파 표시 켜고 끄기 |
 | `T` 또는 추적 표시 버튼 | `worker_tracker`의 추적 결과 켜고 끄기 (기본 켜짐) |
 | `A`/`D`, `W`/`S` 또는 전방 카메라 화면 드래그 | 전방 카메라를 좌우, 위아래로 돌리기. `C`는 처음 각도로 |
+
+### 작업 차로 바꾸기
+`config.yaml`의 `WORK_LANE`을 바꾸고 시뮬레이터를 다시 켠다.
+
+| 값 | 로봇, 작업자, 라바콘 | 차량 |
+|---|---|---|
+| `2` (기본) | 2차로 | 1차로 |
+| `1` | 1차로 | 2차로 |
+
+- 1이면 가운데 라인을 기준으로 좌우가 바뀐다. 로봇의 앞 방향과 차량의 진행 방향은 그대로다.
+- `line_state.offset`은 1차로에서도 로봇 왼쪽 끝에서 라인까지라서 음수다(라인까지 4 cm면 약 -0.206).
+- 1차로에서는 우측 초음파가 작업자가 아니라 차량 쪽을 보므로 `worker_tracker`가 쓰지 않는다. 그래서 로봇 바로 옆에 멈춰 카메라에 안 보이는 작업자는 잠시 뒤 추적 목록에서 사라진다(2차로에서는 초음파로 유지된다).
 
 ### 라바콘
 시연용 라바콘(판 8×8 cm, 높이 12 cm)이다. 크기와 색은 `config.yaml`의 `SIM: CONE`에 있고, 판 두께와 몸통 지름은 사진에서 어림한 값이다.
@@ -131,14 +143,20 @@ python tools/launch.py --code "C:\받은폴더\coordinate\coordinate.py" tune --
 | `Ctrl_Ulatist_Switch`, `read_data_array(0x1b / 0x1a, 1)` | 앞 초음파 거리(mm)의 위 / 아래 바이트 |
 | `gpiozero.DistanceSensor` | 우측 초음파 거리(m) |
 | `cv2.VideoCapture(0)` | 전방 카메라 영상. 2번은 후방 (`config.yaml`의 `SIM: PARTS: REAR_VIDEO`) |
-| `np.load("calib.npz")`, `calib_front.npz`, `calib_rear.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
-| `picamera2.Picamera2` | 후방 카메라 영상 (`capture_array`). 640x480으로 받으면 위쪽 120줄이 검다 (로봇의 `camera`가 보내는 모양) |
+
+| `np.load("calib.npz")`, `calib_pan90_tilt10.npz`, `calib_rear.npz`, `calib_rear_share.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
+| `picamera2.Picamera2` | 후방 카메라 영상 (`capture_array`). 로봇처럼 거꾸로 나오므로 코드에서 180도 돌린다. 16:9가 아닌 크기로 받으면 양옆이 잘린다 |
+| `hailo_yolo.HailoYolo` | AI HAT+ 대신 PC에서 YOLO를 돌린다. 결과의 모양은 교수님 자료(`raspbot_setup`)와 같다 |
+
 
 - `Raspbot_Lib`이나 `mecanum`을 쓰는 코드는 바퀴를 직접 돌리므로 `motor`, `sensors`, `alarm`을 켜지 않는다. 방향키도 듣지 않는다.
 - 그때는 화면 오른쪽에 시작 위치에서 움직인 거리와 각도(`이동`)가 나오고, `R` 키를 누르면 로봇이 시작 위치로 돌아가 0부터 다시 잰다. `test_speed.py`처럼 거리를 재서 입력하는 코드는 이 값을 적으면 된다.
 - 가상 모터로 잰 값(`PWM_MIN`, `PWM_PER_MPS_X` 등)은 가정한 모터 성능에서 나온 것이다. 실물 로봇에는 로봇에서 다시 잰 값을 넣는다.
-- 카메라를 직접 여는 코드(불러 쓰는 파일 포함)를 돌리면 `camera`, `detector`는 켜지 않는다. 그동안은 시뮬레이터가 `detections`를 대신 보낸다.
+- 카메라를 직접 여는 코드(불러 쓰는 파일 포함)를 돌리면 `camera`, `detector`, `line_follow`는 켜지 않는다. 그동안은 시뮬레이터가 `detections`와 `line_state`를 대신 보낸다. 2D 화면도 같다.
 - 카메라 영상은 3D 화면에서만 나온다.
+- `.hef`는 PC에서 돌릴 수 없어 짝이 되는 `.onnx`를 쓴다. 짝은 `config.yaml`의 `SIM: PARTS: HEF_MODELS`에 적는다. 파일을 정하지 않은 코드는 `yolov8n.onnx`를 쓴다.
+- 사람, 차량, 라바콘을 합친 모델이 아직 없어도 `HailoYolo("새모델.hef", labels=["person", "car", "cone"])`처럼 부르면 모델 두 개의 결과를 합쳐 준다. 합친 모델이 나오면 `.onnx`를 `models`에 넣고 `HEF_MODELS`에 한 줄 더한다. `labels`의 순서는 학습한 순서와 같아야 한다.
+- `hailo_yolo`의 점수는 로봇과 조금 다르다(로봇은 칩용으로 변환한 모델). 두 프로그램이 칩을 함께 쓰지 못하는 문제는 나타나지 않는다. `hailo_platform`을 직접 부르는 코드는 돌지 않는다.
 
 팀의 `coordinate.py`, `test_gain.py`처럼 카메라로 라인을 찾는 코드는 이렇게 돌린다.
 1. 라인 색을 코드에 맞춘다. 처음 색은 실물과 같은 빨강이다. 노란 테이프만 찾는 예전 코드는 `L`을 눌러 노랑으로 바꾸고 돌린다.

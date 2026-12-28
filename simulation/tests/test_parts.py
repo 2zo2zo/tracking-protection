@@ -19,7 +19,7 @@ from sensors.__main__ import read_front, valid
 from sensors.__main__ import run as run_sensors
 from sim.core import Sim
 from sim.world import World
-from tools.launch import ask_options, opens_camera, role_of
+from tools.launch import ask_options, opens_camera, role_of, seeing_programs
 
 DT = 1 / 30
 
@@ -235,7 +235,7 @@ def test_alarm_program(cfg, make_sim, program):
     yellow, red, off = (255, 255, 0), (255, 0, 0), (0, 0, 0)
     try:
         spin(s, 0.5)
-        assert s.board.leds[0] == red                   # state가 아직 없음 = 이상 상태
+        assert s.board.leds[0] == off                   # state를 아직 받지 않음 = 정상
         assert look(0) == ({off}, {False})
         assert look(1) == ({yellow}, {False})
         assert look(2) == ({yellow, off}, {True, False})
@@ -318,6 +318,17 @@ def test_launch_looks_into_imported_files(cfg, project):
         assert files and not any(opens_camera(f) for f in files)
 
 
+def test_programs_that_need_camera():
+    """camera를 켤 수 없으면 line_follow도 빼서 시뮬레이터가 line_state를 대신 보낸다."""
+    every = dict.fromkeys(("camera", "detector", "line_follow", "motor"))
+    assert seeing_programs(every, "3d") == every
+    assert list(seeing_programs(every, "2d")) == ["motor"]
+    assert list(seeing_programs(every, "3d", None, True)) == ["motor"]
+    assert seeing_programs(every, "3d", "line_follow", False) == every      # camera의 영상을 받는 line_follow
+    assert list(seeing_programs(every, "3d", "line_follow", True)) == ["motor"]     # 카메라를 직접 여는 line_follow
+    assert seeing_programs(every, "3d", "camera", True) == every
+
+
 def test_ask_options(project, monkeypatch):
     code = project / "main" / "opt.py"
     code.write_text("import argparse", encoding="utf-8")
@@ -393,6 +404,27 @@ def test_calibration_files(project):
         assert r.returncode == 0 and "(3, 3) 640 False" in r.stdout and "\n2\n" in r.stdout, r.stderr
         file = project / "eye" / "calib.npz"
         assert (file.read_bytes() if file.exists() else None) == robot_file
+
+
+def test_rear_calibration_and_hailo_without_robot_modules(project):
+    """후방 보정값은 1280x720 기준이고, detector와 config라는 이름이 겹치는 프로젝트에서도 hailo_yolo가 열린다."""
+    (project / "detector.py").write_text("x = 1", encoding="utf-8")
+    code = project / "main" / "see.py"
+    code.write_text("import sys\nsys.path.append('/home/pi/raspbot_examples')\nimport numpy as np, detector, config\n"
+                    "from hailo_yolo import HailoYolo, COCO, draw, put, nearest\n"
+                    "d = np.load('calib_rear.npz')\nprint(int(d['img_w']), int(d['img_h']), len(COCO), detector.x, config.SPEED)\n"
+                    "print(HailoYolo('best_cone.hef', 0.5, ['cone']).detect(np.zeros((640, 640, 3), np.uint8)))", encoding="utf-8")
+    r = run_code(code)
+    assert r.returncode == 0 and "1280 720 80 1 5" in r.stdout and "\n[]" in r.stdout, r.stdout + r.stderr
+
+
+def test_shared_rear_calibration_has_worker_plane(project):
+    """calib_rear_share.npz를 H와 H_worker로 읽는 코드(ground_h.py)도 가상 후방 카메라의 값을 받는다."""
+    code = project / "main" / "rear.py"
+    code.write_text("import numpy as np\nz = np.load('calib_rear_share.npz')\n"
+                    "print(z['H'].shape, (z['H'] == z['H_worker']).all(), int(z['img_w']), int(z['img_h']))", encoding="utf-8")
+    r = run_code(code)
+    assert r.returncode == 0 and "(3, 3) True 1280 720" in r.stdout, r.stdout + r.stderr
 
 
 def test_servo_turns_front_camera(make_sim):

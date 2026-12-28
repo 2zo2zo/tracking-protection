@@ -39,7 +39,10 @@ class Crowd:
         self.half = cfg["ROBOT_LENGTH"] / 2, cfg["ROBOT_WIDTH"] / 2
         strips, (x1, x2) = line_strips(cfg), cfg["WORK_ZONE_X"]
         self.x_range = x1 + r, x2 - r
-        self.y_range = strips[0][1] + r, strips[1][0] - r   # 바깥 라인과 가운데 라인 사이
+        self.flip = world.flip
+        self.y_far, self.y_near = self.flip * (strips[0][1] + r), self.flip * (strips[1][0] - r)    # 바깥 라인과 가운데 라인 앞
+        self.y_work = -self.flip * self.c["WORK_DISTANCE"]      # 평소에는 여기보다 라인에 가까이 가지 않는다
+        self.y_range = min(self.y_far, self.y_near), max(self.y_far, self.y_near)
         self.people = [Person(b, i) for i, b in enumerate(world.workers)]
         for p in self.people:
             p.wait = self._rng(p).uniform(0, self.c["PAUSE"][1])
@@ -93,7 +96,7 @@ class Crowd:
         if len(free) < 2:
             return False
         a, b = free[0], free[-1]
-        spots = [(p.body.x, min(p.body.y, -self.c["WORK_DISTANCE"])) for p in (a, b)]
+        spots = [(p.body.x, self.y_work if self._near_line(p.body.y) else p.body.y) for p in (a, b)]
         for p, goal in ((a, spots[1]), (b, spots[0])):
             p.goal, p.approaching, p.blocked, p.speed = goal, False, 0.0, self.c["SPEED"][1]
             p.left = math.dist(goal, (p.body.x, p.body.y)) / p.speed * 1.5 + 2.0
@@ -104,7 +107,7 @@ class Crowd:
         """평소 일하는 곳에서 taken, 라바콘, 로봇과 떨어진 곳: (여유 거리, 위치). 넉넉한 곳이 없으면 그중 가장 나은 곳."""
         best = -math.inf, None
         for _ in range(GOAL_TRIES):
-            g = rng.uniform(*self.x_range), rng.uniform(self.y_range[0], -self.c["WORK_DISTANCE"])
+            g = rng.uniform(*self.x_range), rng.uniform(self.y_far, self.y_work)
             room = min([math.dist(g, t) - self.person_gap for t in taken]
                        + [math.dist(g, (o.x, o.y)) - self.cone_gap for o in self.world.cones] + [self.robot_distance(*g)[0] - self.robot_gap])
             best = max(best, (room, g))
@@ -118,6 +121,10 @@ class Crowd:
         return random.Random(f"{self.seed}-{p.index}-{p.decisions}")
 
     # ---- 거리 ----
+    def _near_line(self, y, margin=0.0):
+        """평소 일하는 곳보다 margin 넘게 라인 쪽인가."""
+        return self.flip * (y - self.y_work) > margin
+
     def outside_zone(self, x, y):
         """작업 구간을 벗어난 거리. 안이면 0."""
         (x1, x2), (y1, y2) = self.x_range, self.y_range
@@ -162,13 +169,12 @@ class Crowd:
         rng, b, c = self._rng(p), p.body, self.c
         p.speed = rng.uniform(*c["SPEED"])
         approach = rng.random() < c["APPROACH_CHANCE"]
-        work_top = -c["WORK_DISTANCE"]
         busy = sum(q.approaching for q in self.people if q is not p)
         p.approaching = (approach and not p.approaching and busy < c["MAX_APPROACH"]
-                         and self.outside_zone(b.x, b.y) == 0 and b.y <= work_top + 0.02)
+                         and self.outside_zone(b.x, b.y) == 0 and not self._near_line(b.y, 0.02))
         if p.approaching:
             x = b.x + rng.uniform(-0.15, 0.15)
-            p.goal = min(self.x_range[1], max(self.x_range[0], x)), self.y_range[1]
+            p.goal = min(self.x_range[1], max(self.x_range[0], x)), self.y_near
         else:
             taken = [q.goal or (q.body.x, q.body.y) for q in self.people if q is not p]
             p.goal = self._find_place(rng, taken)[1]

@@ -294,3 +294,22 @@ def test_held_position_follows_ultrasonic(cfg):
     for t, right in ((3.8, 0.12), (8.5, 0.10)):
         w = at(out, t)["workers"][0]
         assert (w["x"], w["y"]) == pytest.approx((cfg["RIGHT_US_X"] - LENS, cfg["RIGHT_US_Y"] - right), abs=0.03)
+
+
+# ---------- 라인 도달 시간 ----------
+@pytest.mark.parametrize("speed", [0.1, 0.2])
+def test_time_to_line(cfg, speed):
+    """곧장 걸어오는 사람은 실제로 닿을 때까지 남은 시간이 나오고, 라인을 넘으면 0이다."""
+    arrive = 0.45 / speed
+    out = run(cfg, [line((1.4, -0.45), (0, speed))], arrive + 0.5, noise=0.01)
+    for t, m in out:
+        if 1 < t < arrive - 0.1:
+            assert m["workers"][0]["time_to_line"] == pytest.approx(arrive - t, abs=0.25 * (arrive - t) + 0.15), t
+    assert out[-1][1]["workers"][0]["time_to_line"] == 0
+
+
+@pytest.mark.parametrize("velocity", [(0, 0), (0.1, 0), (0, -0.05)])
+def test_no_time_to_line_unless_approaching(cfg, velocity):
+    """서 있거나, 라인을 따라 걷거나, 멀어지는 사람은 닿는 시간이 없다."""
+    out = run(cfg, [line((1.4, -0.3), velocity)], 4)
+    assert out and all(m["workers"][0]["time_to_line"] is None for _, m in out)

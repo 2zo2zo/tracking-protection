@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import zmq
 
-from config import load_config
+from config import blank_rows, load_config
 
 ROOT = Path(__file__).resolve().parent.parent
 PARTS = ROOT / "sim" / "parts"
@@ -159,10 +159,11 @@ def ask(op, **a):
 
 
 class Camera:
-    """가상 카메라 하나에서 새 영상을 받는다."""
+    """가상 카메라 하나에서 새 영상을 받는다. 위쪽의 검은 줄은 camera가 붙이는 것이라 떼고 준다."""
 
     def __init__(self, name):
         self.name, self.last = name, 0
+        self.blank = blank_rows(load_config()["CAMERA"], name)
 
     def read(self, timeout):
         """아직 받지 않은 가장 새 영상 (BGR 배열). 시간 안에 없으면 None."""
@@ -174,10 +175,21 @@ class Camera:
                 return None
             if head:
                 self.last, h, w = head
-                return np.frombuffer(data, np.uint8).reshape(h, w, 3)
+                return np.frombuffer(data, np.uint8).reshape(h, w, 3)[self.blank:]
             time.sleep(0.004)
         self.last = 0       # 시뮬레이터가 다시 켜져 번호가 처음부터 시작했을 수 있다
         return None
+
+
+def fit(frame, size):
+    """실물 카메라처럼 비율이 다르면 가운데만 남기고 (폭, 높이) = size로 바꾼다."""
+    import cv2
+    (h, w), (tw, th) = frame.shape[:2], size
+    cw, ch = min(w, round(h * tw / th)), min(h, round(w * th / tw))
+    x, y = (w - cw) // 2, (h - ch) // 2
+    frame = frame[y:y + ch, x:x + cw]
+    # 키울 때는 점을 그대로 늘린다. 코드가 다시 줄였을 때 흐려지지 않게
+    return cv2.resize(frame, (tw, th), interpolation=cv2.INTER_NEAREST if tw > cw else cv2.INTER_AREA)
 
 
 def _request(op, **a):

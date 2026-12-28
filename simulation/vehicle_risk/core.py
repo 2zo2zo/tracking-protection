@@ -2,6 +2,9 @@
 
 ZeroMQ와 시계를 쓰지 않는다. 메시지 dict와 현재 시각 t를 받는다.
 위치는 모두 로봇 좌표이므로 거리의 변화율은 로봇과 차량의 상대 속도다.
+
+로봇이 작업하는 차로(WORK_LANE)의 옆 차로에서 오는 차를 본다. 1차로에서 작업하면 차가 로봇 오른쪽(2차로)으로 온다.
+이때는 입력의 좌우를 뒤집어 받아서, 아래 계산은 언제나 차가 왼쪽 차로로 온다고 보고 한다.
 """
 import math
 from collections import deque
@@ -24,16 +27,23 @@ class VehicleTrack:
 class VehicleRiskCore:
     def __init__(self, cfg):
         self.p = cfg["VEHICLE_RISK"]
+        if cfg["WORK_LANE"] not in (1, 2):
+            raise RuntimeError(f"config.yaml의 WORK_LANE은 1이나 2여야 합니다: {cfg['WORK_LANE']!r}")
+        self.mirrored = cfg["WORK_LANE"] == 1
         self.max_age = cfg["MSG_MAX_AGE"]
         self.lane_width = cfg["LANE_WIDTH"]
         self.half_width, self.half_length = cfg["ROBOT_WIDTH"] / 2, cfg["ROBOT_LENGTH"] / 2
         self.ttc_limits = cfg["TTC_CAUTION"], cfg["TTC_WARN"], cfg["TTC_DANGER"]
         self.cam_x = cfg["REAR_CAM_X"]
         half, self.cam_yaw = math.radians(cfg["REAR_FOV_DEG"] / 2), math.radians(cfg["REAR_CAM_YAW_DEG"])
+        if self.mirrored:
+            self.cam_yaw = -self.cam_yaw
         self.cam_tan = math.tan(half)
-        self.lane_tan = math.tan(half - self.cam_yaw)       # 1차로 쪽 화면 끝 방향의 y / 거리
-        self.last_column = cfg["CAMERA"]["WIDTH"] - 1
-        self.center_column = cfg["CAMERA"]["WIDTH"] / 2
+        self.lane_tan = math.tan(half - self.cam_yaw)       # 차가 오는 차로 쪽 화면 끝 방향의 y / 거리
+        self.width = cfg["CAMERA"]["WIDTH"]
+        self.center_column = self.width / 2
+        self.last_row = cfg["CAMERA"]["HEIGHT"] - 1
+        self.edges = (1, self.width) if self.mirrored else (0, self.width - 1)      # 화면 양 끝에 닿은 박스의 열
         self.line = None            # 마지막으로 본 라인의 (offset, angle)
         self.rear_t = -math.inf     # 마지막 후방 촬영 시각
         self.tracks = []
@@ -45,7 +55,10 @@ class VehicleRiskCore:
     def on_line_state(self, msg, t):
         """라인을 못 보면 마지막으로 본 위치를 계속 쓴다."""
         if not self._stale(msg, t) and msg["valid"]:
-            self.line = msg["offset"], msg["angle"]
+            offset, angle = msg["offset"], msg["angle"]
+            if self.mirrored:       # 로봇 오른쪽 끝에서 라인까지, 오른쪽 +
+                offset, angle = -offset - 2 * self.half_width * math.cos(angle), -angle
+            self.line = offset, angle
 
     def on_detections(self, msg, t):
         if msg["camera"] != "rear" or self._stale(msg, t) or msg["t"] <= self.rear_t:
@@ -53,7 +66,8 @@ class VehicleRiskCore:
         self.rear_t = msg["t"]
         if self.line is None:
             return
-        cars = self._one_per_car([obj for obj in msg["objects"] if self._accept(obj)])
+        objects = map(self._mirror, msg["objects"]) if self.mirrored else msg["objects"]
+        cars = self._one_per_car([obj for obj in objects if self._accept(obj)])
         left = min((obj["bbox"][0] for obj in cars), default=None)
         self._match([p for obj in cars for p in self._points(obj, obj["bbox"][0] == left, msg["t"])], msg["t"])
 
@@ -73,6 +87,12 @@ class VehicleRiskCore:
         return self._hold(messages.make_vehicle_risk(level, ttc if level else None, distance, track_id, t=t), t)
 
     # ---------- 판단 ----------
+    def _mirror(self, obj):
+        """좌우를 뒤집은 탐지. 시뮬레이터가 영상 없이 보내는 빈 박스([0, 0, 0, 0])는 뒤집을 것이 없어 그대로 둔다."""
+        (x1, y1, x2, y2), (x, y) = obj["bbox"], obj["ground"]
+        bbox = [self.width - x2, y1, self.width - x1, y2] if x2 > x1 else obj["bbox"]
+        return {**obj, "bbox": bbox, "ground": [x, -y]}
+
     def _stale(self, msg, t):
         return t - msg["t"] > self.max_age
 
@@ -82,14 +102,15 @@ class VehicleRiskCore:
         return (offset + self.half_width * math.cos(angle) - x * math.sin(angle)) / math.cos(angle)
 
     def _accept(self, obj):
-        """로봇 뒤쪽 1차로에 있는 차량인지."""
+        """로봇 뒤쪽 옆 차로에 있는 차량인지."""
         x, y = obj["ground"]
         line_y = self._line_y_at(x)
         return obj["cls"] in messages.VEHICLE_CLASSES and x < 0 and line_y < y < line_y + self.lane_width
 
     def _cut(self, obj):
-        """박스가 화면 옆에서 잘렸는지. 차 앞면이 화면 밖이면 박스가 옆면을 가리켜 실제보다 멀게 나온다."""
-        return obj["bbox"][0] <= 0 or obj["bbox"][2] >= self.last_column
+        """박스가 화면 옆이나 아래에서 잘렸는지. 차 앞면이 화면 밖이면 박스의 바닥 위치가 실제보다 멀게 나온다."""
+        x1, _, x2, y2 = obj["bbox"]
+        return x1 <= self.edges[0] or x2 >= self.edges[1] or y2 >= self.last_row
 
     def _points(self, obj, last, t):
         """박스 하나가 가리키는 차들의 [(x, y, 잘렸는지, 꼬리로 쟀는지)]. last = 가장 왼쪽, 곧 줄의 맨 뒤 박스인지.
@@ -107,15 +128,20 @@ class VehicleRiskCore:
             return [front, rear]
         tails = [self._x_at(track, t) for track in self.tracks if track.by_tail]
         alone = front[0] - x <= self.p["MATCH_DIST"]        # 박스에 한 대만 있다
-        # 앞면이 화면을 벗어난 맨 뒤 차는 아랫변으로 잴 수 없으므로, 예측이 어긋났어도 꼬리를 믿는다
+        # 앞면이 화면을 벗어난 맨 뒤 차는 아랫변으로 잴 수 없으므로 꼬리로 잰다
         known = (any(abs(a - x) <= self.p["MATCH_DIST"] for a in tails)
                  or (tails or front[2]) and last and alone and self._out_of_view(x, rear[1]))
-        if not known or any(a - x > self.p["MATCH_DIST"] for a in ahead):
+        # 차 앞부분만 담은 박스의 왼쪽 끝은 꼬리가 아니라서 앞면이 실제보다 앞으로 나온다. 따라가던 차들보다 앞으로 튀거나,
+        # 박스의 바닥 위치보다 차 길이 넘게 앞이면 그런 박스로 본다
+        others = ahead + tails
+        partial = (x - front[0] > self.p["CAR_LENGTH"]
+                   or others and x - max(others) > self.p["MATCH_DIST"])
+        if not known or partial or any(a - x > self.p["MATCH_DIST"] for a in ahead):
             return [front]
         return [rear] if alone else [front, rear]
 
     def _x_from_tail(self, obj):
-        """박스 왼쪽 끝을 1차로 가운데로 오는 차의 꼬리로 보고, 차 길이를 더해 구한 앞면의 x."""
+        """박스 왼쪽 끝을 옆 차로 가운데로 오는 차의 꼬리로 보고, 차 길이를 더해 구한 앞면의 x."""
         column = (obj["bbox"][0] - self.center_column) / self.center_column * self.cam_tan
         slope = math.tan(math.atan(column) - self.cam_yaw) - math.tan(self.line[1])     # 라인에서 본 왼쪽 끝 방향의 y / 거리
         side = self._line_y_at(self.cam_x) + (self.lane_width - self.p["CAR_WIDTH"]) / 2    # 카메라 옆에서 차 옆면의 y
@@ -123,12 +149,23 @@ class VehicleRiskCore:
 
     @staticmethod
     def _one_per_car(objects):
-        """YOLO는 차 일부만 담은 박스를 더 주기도 한다. 아랫변 가운데가 더 가까운 차의 박스 안이면 같은 차로 본다."""
+        """YOLO는 차 일부만 담은 박스를 더 주기도 한다. 겹친 박스는 가장 가까운 것 하나로 합치고, 왼쪽 끝(꼬리)은 넓은 쪽을 쓴다.
+
+        아랫변 가운데가 더 가까운 박스 안이거나, 더 가까운 박스의 한가운데가 이 박스 안이면 겹친 것이다.
+        이어서 오는 두 대가 합쳐져도 왼쪽 끝이 뒤차의 꼬리라서 _points가 뒤차를 따로 잰다.
+        """
+        def inside(u, v, box):
+            return box[0] <= u <= box[2] and box[1] <= v <= box[3]
+
         out = []
         for obj in sorted(objects, key=lambda o: -o["ground"][0]):      # 가까운 것부터
-            u, v = (obj["bbox"][0] + obj["bbox"][2]) / 2, obj["bbox"][3]
-            if not any(o["bbox"][0] <= u <= o["bbox"][2] and o["bbox"][1] <= v <= o["bbox"][3] for o in out):
-                out.append(obj)
+            x1, y1, x2, y2 = box = list(obj["bbox"])
+            same = next((o["bbox"] for o in out if inside((x1 + x2) / 2, y2, o["bbox"])
+                         or inside((o["bbox"][0] + o["bbox"][2]) / 2, (o["bbox"][1] + o["bbox"][3]) / 2, box)), None)
+            if same is None:
+                out.append({**obj, "bbox": box})
+            else:
+                same[0] = min(same[0], x1)
         return out
 
     def _speed(self, track):

@@ -99,6 +99,40 @@ def test_fault_when_messages_stop(cfg, program):
             p.close()
 
 
+@pytest.mark.parametrize("name, after", [("vehicle_risk", "fault"), ("state", "fault"), (None, "off")])
+def test_state_is_optional_until_received(cfg, program, name, after):
+    """state가 처음부터 없으면 정상이고 차량 경고도 나온다. 받던 state나 vehicle_risk가 끊기면 이상 상태다."""
+    rec = Recorder()
+    pubs = {c: Publisher(cfg, p, watch=True) for c, p in (("vehicle_risk", "vehicle_risk"), ("state", "behavior_manager"))}
+
+    def play(seconds, channels, level=0):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if "vehicle_risk" in channels:
+                pubs["vehicle_risk"].send("vehicle_risk", messages.make_vehicle_risk(
+                    level, *((1.5, 0.45, 1) if level else ())))
+            if "state" in channels:
+                pubs["state"].send("state", messages.make_state("patrol", "forward"))
+            time.sleep(0.05)
+    try:
+        program(run_alarm, backend=rec)
+        assert all(p.wait_subscriber(c, 5) for c, p in pubs.items())
+        if name is None:
+            play(1.3, ["vehicle_risk"])
+            assert statuses(rec.log)[-1] == "off"
+            play(0.3, ["vehicle_risk"], level=2)
+            assert statuses(rec.log)[-1] == "warn"
+            play(0.3, ["vehicle_risk"])
+        else:
+            play(0.3, pubs)
+            assert statuses(rec.log)[-1] == "off"
+            play(1.3, set(pubs) - {name})
+        assert statuses(rec.log)[-1] == after
+    finally:
+        for p in pubs.values():
+            p.close()
+
+
 @pytest.mark.parametrize("on", [False, True])
 def test_block_buzzer_is_optional(cfg, on):
     a = dict(cfg["ALARM"], BEEP_ON_BLOCK=on)

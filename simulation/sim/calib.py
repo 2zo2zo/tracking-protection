@@ -2,6 +2,8 @@
 
 실물은 바닥의 점을 클릭해서 구하지만, 가상 카메라는 위치와 각도를 정확히 알므로 계산한다.
 팀의 coordinate.py가 읽는 calib.npz와 같은 형식이다: H, img_w, img_h.
+후방에는 실물처럼 H_worker(작업자 받침 높이의 평면)도 있다. 가상 작업자는 받침이 없어 H와 같다.
+후방은 실물 보정값처럼 바로 세운 1280x720 영상(config.yaml의 CAMERA: REAR_SIZE)이 기준이다.
 """
 import io
 import math
@@ -9,7 +11,13 @@ from pathlib import Path
 
 import numpy as np
 
-from config import blank_rows, load_config
+from config import load_config
+
+
+def image_size(cfg, name):
+    """보정값이 기준으로 삼는 영상의 (폭, 높이)."""
+    c = cfg["CAMERA"]
+    return tuple(c["REAR_SIZE"]) if name == "rear" else (c["WIDTH"], c["HEIGHT"])
 
 
 def homography(cfg, name):
@@ -17,10 +25,10 @@ def homography(cfg, name):
 
     카메라 바로 아래 바닥이 원점이고, 후방 카메라는 뒤쪽이 앞이다.
     """
-    key, w, h = name.upper(), cfg["CAMERA"]["WIDTH"], cfg["CAMERA"]["HEIGHT"]
+    key, (w, h) = name.upper(), image_size(cfg, name)
     f = w / 2 / math.tan(math.radians(cfg[key + "_FOV_DEG"]) / 2)
     pitch, height = math.radians(cfg[key + "_CAM_PITCH_DEG"]), cfg[key + "_CAM_Z"]
-    c, s, cx, cy = math.cos(pitch), math.sin(pitch), (w - 1) / 2, (h + blank_rows(cfg["CAMERA"], name) - 1) / 2
+    c, s, cx, cy = math.cos(pitch), math.sin(pitch), (w - 1) / 2, (h - 1) / 2
     H = np.array([[height, 0, -height * cx],
                   [0, height * s, height * (f * c - cy * s)],
                   [0, c, -f * s - cy * c]])
@@ -53,7 +61,9 @@ def install():
             return load(file, *args, **kw)
         tell(f"{Path(file).name} 대신 가상 {'전방' if name == 'front' else '후방'} 카메라의 보정값을 씁니다.")
         data = io.BytesIO()
-        savez(data, H=homography(cfg, name), img_w=cfg["CAMERA"]["WIDTH"], img_h=cfg["CAMERA"]["HEIGHT"])
+        w, h = image_size(cfg, name)
+        H = homography(cfg, name)
+        savez(data, H=H, **({"H_worker": H} if name == "rear" else {}), img_w=w, img_h=h)
         data.seek(0)
         return load(data)
 

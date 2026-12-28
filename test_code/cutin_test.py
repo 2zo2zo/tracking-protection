@@ -2,7 +2,7 @@
 #
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프 (로봇·작업자는 그 오른쪽)
 # 동작: ① 가만히 서서 coordinate.py가 주는 작업자 좌표를 지켜봄
-#       ② 여러 명 중 차선 20cm 이내인 작업자가 있으면 그 사람에게 끼어듦 (여기부터 cutin.py가 주행 명령을 냄)
+#       ② 여러 명 중 차선 20cm 이내인 작업자가 있으면 (둘 이상이면 차선에 가장 붙은) 그 사람에게 끼어듦 (여기부터 cutin.py가 주행 명령을 냄)
 #       ③ 작업자가 차선에서 멀어지면 끼어들기 전에 서 있던 줄로 돌아가 다시 가만히 있음
 #
 # 실행: 이 파일을 열고 F5 (또는 python3 test_code/cutin_test.py)
@@ -295,12 +295,14 @@ def same_person(people, lane_y, target_id):
 
 
 def pick(people, lane_y, robot_y, target_id, rear=False):
-    """TARGET을 보내는 쪽 대신, 막을 사람의 번호를 고름: 끼어드는 중인 사람 → 위험한 사람 → 가장 가까운 사람."""
-    if target_id is not None:
-        return target_id
+    """TARGET을 보내는 쪽 대신, 막을 사람의 번호를 고름: 위험한 사람 중 차선에 가장 붙은 사람 (끼어드는 중에도. main과 같음) → 끼어드는 중인 사람 → 가장 가까운 사람."""
     ahead = {i: math.hypot(x, y - robot_y) for i, (x, y) in people.items() if x >= 0 or rear}
     danger = [i for i in ahead if lane_y - people[i][1] <= LANE_MARGIN]
-    return min(danger or ahead, key=ahead.get, default=None)
+    if danger:
+        return max(danger, key=lambda i: (people[i][1], -i))      # 차선을 넘었으면 더 많이 넘은 사람
+    if target_id is not None:
+        return target_id
+    return min(ahead, key=ahead.get, default=None)
 
 
 def run(dev):
@@ -313,6 +315,8 @@ def run(dev):
         while (m := dev.read()) is not None:
             t, y, psi, workers = m
             wid = None if y is None else pick(workers, dev.lane_y, y, cut.target_id, dev.rear)      # TARGET 대신: 막을 사람 고르기
+            if dev.rear and wid != cut.target_id and wid == same_person(workers, dev.lane_y, cut.target_id):
+                wid = cut.target_id                       # 막던 사람이 반대쪽 카메라로 넘어간 것 → 같은 번호로
             wx, wy = workers.get(same_person(workers, dev.lane_y, wid) if dev.rear else wid, (None, None))
             robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
             worker_d = None if wy is None else dev.lane_y - wy

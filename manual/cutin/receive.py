@@ -3,7 +3,7 @@
 from communication.interface import recv
 from communication.topics import (CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKER_LINE_DISTANCE, WORKER_LINE_TIME,
                                   WORKER_POSITION, WORKER_VISIBLE, WORKERS)
-from .config import LANE_MARGIN
+from .config import LANE_MARGIN, LANE_OUT, PERSON_FAR
 
 TOPICS = (WORKERS, REAR_WORKERS, LANE, CONES, ULTRASONICS, TARGET, MODE,      # MQ를 만들 때 넘길 토픽
           WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)
@@ -49,8 +49,8 @@ class Receiver:
         ok = self.lane_ok and lane["lane_detected"]
         self.robot_y = lane["robot_y"] if ok else None
         self.lane_y = lane["robot_y"] + lane["robot_d"] if ok else None      # robot_d = 왼쪽 테이프 y - 로봇 y
-        self.safe = bool(self.lane_y is not None and target is None and workers and workers["workers"]
-                         and all(self.lane_y - w["y"] > LANE_MARGIN for w in workers["workers"]))
+        people = [w for w in workers["workers"] if w["x"] <= PERSON_FAR and w["y"] - self.lane_y < LANE_OUT] if ok and workers else []      # 구경하는 사람은 뺌
+        self.safe = target is None and bool(people) and all(self.lane_y - w["y"] > LANE_MARGIN for w in people)
         self.cones = None
         if self.new and cones is not None and self._cache[CONES]["timestamp"] != self._cone_stamp:
             self._cone_stamp = self._cache[CONES]["timestamp"]

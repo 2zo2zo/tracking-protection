@@ -7,6 +7,7 @@
 # 12.24 옆 초음파 핀 수정, 옆 접근 경고 (LED + 정지)
 # 12.24 ZeroMQ로 값 받기 (step), 라바콘 피하기, 작업자는 TARGET으로 받기
 # 12.28 작업자가 걷는 속도를 재서, 안 보이는 동안에도 옆에 닿을 때까지 멈추지 않고 끼어들기
+# 12.28 끼어드는 중에 다른 작업자가 TARGET으로 들어오면(더 위험한 사람) 그 사람으로 바꿈
 
 # 좌표: 차량 좌표계(coordinate.py), x = 앞쪽 +, y = 두 테이프의 가운데 0, 왼쪽 +
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프. 로봇·작업자는 그 오른쪽에 있음. 작업자-차선 거리 = 왼쪽 테이프 y - 작업자 y (테이프를 넘으면 음수)
@@ -87,7 +88,7 @@ class CutIn:
 
     @property
     def target_id(self):
-        return self._trk.target_id      # 끼어들기 시작 때 고정한 작업자 id
+        return self._trk.target_id      # 지금 막는 작업자 id
 
     def release(self):
         """끼어들기 끝. 찾는 중에 바로 끝내고 싶을 때 직접 불러도 됨."""
@@ -98,6 +99,11 @@ class CutIn:
 
     def _start_cutin(self, robot_y):
         self.state, self._left, self._start_y = "CUTIN", 0.0, robot_y
+
+    def _switch(self, robot_y):
+        """더 위험한 작업자로 대상을 바꿈: 앞 사람의 기록을 지우고 지금 자리에서 새로 끼어듦."""
+        self._forget()
+        self._start_cutin(robot_y)
 
     def _start_back(self, t):
         self.state, self._back_t = "BACK", self._clock
@@ -188,7 +194,7 @@ class CutIn:
         worker_x, worker_y  막을 작업자 위치 (TARGET). PPC가 위험하다고 판단한 사람만 넘어옴 → 들어오면 끼어듦. None = 없음
         lane_y   왼쪽 테이프 y      robot_y  로봇 y (None = 차선 유실)
         t        프레임 시간 [s] (None·NaN·거꾸로 → 그 프레임 예측 건너뜀)
-        worker_id 카메라 작업자의 추적 id. 끼어들기 시작 때 target_id로 고정, 이후 다른 id·None은 작업자 없음
+        worker_id 카메라 작업자의 추적 id. 끼어드는 중에 다른 id가 들어오면 그 사람으로 대상을 바꿈 (None은 작업자 없음)
         side_d   오른쪽 초음파 거리 (None = 못 잼)
         cones    이번에 본 라바콘 [(앞 x, 로봇 기준 y)] (None = 새 값 없음). 차선을 놓친 동안에도 넘길 것
         rear     이번에 후면 카메라로 본 사람 전원 [(x 로봇 기준, 뒤는 음수, y 차선 기준)] (None = 새 값 없음). use_rear일 때만 씀
@@ -324,6 +330,8 @@ class CutIn:
         cam = valid(worker_y) and valid(worker_x) and (worker_x >= 0 or self._rear is not None)      # PPC가 넘긴 위험한 작업자가 있음
         beside = valid(side_d) and 0 <= side_d <= SIDE_DETECT \
             and not self._avoid.beside(self._trk.side_y(robot_y, side_d), self._ox)      # 오른쪽에 무언가 있음 (라바콘 빼고)
+        if cam and self.state in ("CUTIN", "GUARD") and None not in (worker_id, self.target_id) and worker_id != self.target_id:
+            self._switch(robot_y)
         cam, beside = self._trk.check(cam, beside, robot_y, worker_x, worker_y, side_d, worker_id,
                                       self.state in ("CUTIN", "GUARD"))
         if valid(lane_y):

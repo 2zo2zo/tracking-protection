@@ -1,6 +1,7 @@
 """Raspbot V2 physical test runner (install in test_code).
 
-옵션 없이 실행하면 카메라로 보고 스스로 끼어들기 시작: python3 test_code/test_real_robot.py
+
+옵션 없이 실행하면 무구동 사전 점검: python3 test_code/test_real_robot.py
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
 python test_real_robot.py --demo
@@ -45,7 +46,8 @@ import config as cfg
 from coordinate_transform import (CoordinateResultBridge, resolve_front_calibration,
                                   load_front_calibration, load_coordinate_provider,
                                   load_rear_calibration, project_rear_pixel,
-                                  rear_display_to_calibration_pixel, MQGuardAdapter, TeamMQReader, team_payload_preview)
+                                  rear_display_to_calibration_pixel, MQGuardAdapter, TeamMQReader, team_payload_preview,
+                                  tracking_payload_preview)
 from prediction_side import PredictionSide, PredictionResult, CUTIN_DISTANCE
 from cutin_side import CutinSide
 
@@ -1045,6 +1047,8 @@ def mq_interface_check():
                 "MQ_ULTRASONIC_TOPIC_NAME","MQ_GUARD_OUTPUT_TOPIC_NAME"):
         name=getattr(cfg,key,None)
         print(key, name, "FOUND" if name is not None and hasattr(topics,name) else "UNCONFIRMED")
+    for name in cfg.MQ_TRACKING_TOPIC_NAMES:
+        print(name, getattr(topics,name,None), "FOUND" if hasattr(topics,name) else "MISSING")
     print("Schema check callable:",callable(getattr(topics,"check",None)))
     print("No connection or output created. Current schema has no guard output topic.")
     return 0
@@ -1062,7 +1066,7 @@ class LiveGuardInputs:
         from communication import topics
         self.side=1 if args.side=="left" else -1
         self.line=self.side*cfg.BOARD_WIDTH/2
-        self.names=("WORKERS","LANE","TARGET","ULTRASONICS")
+        self.names=(*cfg.MQ_TRACKING_TOPIC_NAMES,"LANE","ULTRASONICS")
         self.topics={name:getattr(topics,name) for name in self.names}
         schema_check=topics.check
         self.mq=MQ(topics=tuple(self.topics.values()))
@@ -1072,41 +1076,28 @@ class LiveGuardInputs:
         self.mq.close()
 
     @staticmethod
-    def sample_from_states(states, side):
+    def sample_from_states(states, side, *, now_ts=None):
+        now = time.monotonic() if now_ts is None else now_ts
+        preview=tracking_payload_preview(states, now_ts=now,
+                            line_y=side*cfg.BOARD_WIDTH/2, road_side=side)
+        if not preview["valid"]:
+            raise ValueError(preview["reason"])
+        row=next(w for w in preview["workers"] if w["id"]==preview["selected"]["id"])
         def data(name):
             state=states.get(name,{})
             if state.get("fresh") is not True or state.get("schema_valid") is not True:
                 raise ValueError("waiting for fresh/schema-valid "+name)
-            value=state.get("data")
-            if not isinstance(value,dict):
-                raise ValueError("missing "+name)
-            return value
-        def num(v):
-            if not isinstance(v,(int,float)) or isinstance(v,bool):
-                raise ValueError("unknown or nonnumeric position/sensor")
-            return finite(v)
-        workers=data("WORKERS").get("workers")
-        if not isinstance(workers,list) or len(workers)!=1:
-            raise ValueError("test requires exactly one visible dummy")
-        w=workers[0]
-        if type(w.get("id")) is not int:
-            raise ValueError("unknown worker ID")
+            return state["data"]
         lane=data("LANE")
         if lane.get("lane_detected") is not True:
             raise ValueError("lane not detected")
-        ry=num(lane.get("robot_y"))
-        wx,wy=num(w.get("x")),num(w.get("y"))
-        target=data("TARGET")
-        if target.get("target_id")!=w["id"] or target.get("target_src")!="meas":
-            raise ValueError("TARGET is missing, predicted or a different ID")
-        tx,ty=num(target.get("target_x")),num(target.get("target_y"))
-        vx,vy=num(target.get("target_vx")),num(target.get("target_vy"))
-        right=num(data("ULTRASONICS").get("side_d"))
-        if not .05 < right < 3.99:
-            raise ValueError("right sensor near/unknown/out of range; no movement")
-        d=side*(side*cfg.BOARD_WIDTH/2-wy)
-        return dict(id=w["id"],x=wx,y=wy,robot_y=ry,target_x=tx,target_y=ty,
-                    vx=vx,vy=vy,distance=d,right_cm=right*100)
+        ry=finite(lane.get("robot_y"))
+        right=finite(data("ULTRASONICS").get("side_d"))
+        if not 0 < right < 3.99:
+            raise ValueError("right sensor unknown/out of range")
+        return dict(row, robot_y=ry, right_cm=right*100,
+                    risk_level=preview["selected"]["risk_level"],
+                    worker_count=len(preview["workers"]))
 
     def states(self):
         return {name:self.reader.read(topic) for name,topic in self.topics.items()}
@@ -1132,15 +1123,7 @@ class LiveGuardInputs:
         raise ValueError("MQ wait timeout: "+last+"; check broker and topic producers")
 
     def verify_measured(self,rx,ry,wx,wy,allowance):
-        sample=self.read()
-        # Do not equate message publication with actual sensor capture.
-        # The independently measured stopped pose must agree with both streams.
-        eps=min(allowance,.01)
-        if (math.dist((wx-rx,wy),(sample["x"],sample["y"]))>eps or
-            math.dist((wx-rx,wy),(sample["target_x"],sample["target_y"]))>eps or
-            abs(ry-sample["robot_y"])>eps):
-            raise ValueError("MQ coordinates disagree with independent measurements (> verified tolerance)")
-        return sample
+        raise ValueError("new tracking MQ interface is diagnostic-only; physical synchronization and corridor verification required")
 
 
 def mq_guard_test(args, *, drive=False):
@@ -1149,8 +1132,7 @@ def mq_guard_test(args, *, drive=False):
     live=LiveGuardInputs(args)
     try:
         if drive:
-            live.wait(args.mq_seconds)
-            return manual_hardware(args,live=live)
+            raise ValueError("new tracking MQ drive disabled; use --mq-guard-test for passive verification")
         start=time.monotonic()
         found=False
         if not math.isfinite(args.mq_seconds) or args.mq_seconds<=0:
@@ -1161,18 +1143,17 @@ def mq_guard_test(args, *, drive=False):
                 r=live.sample_from_states(states,live.side)
                 found=True
                 d=r["distance"]
-                approaching=live.side*r["vy"]>cfg.APPROACH_MIN_SPEED
-                state=("CROSSED / STOP" if d<=0 else
+                state=("RIGHT 5cm / WARNING" if r["right_cm"]<=5 else
+                       "CROSSED / STOP" if d<=0 else
                        "INSIDE 20cm / STOP" if d<=CUTIN_DISTANCE else
-                       "APPROACH / proposed CUT_IN" if d<=cfg.APPROACH_DISTANCE and approaching
-                       else "OBSERVE")
-                print(f'{state} | ID={r["id"]} | distance={d*100:.1f}cm | '
-                      f'vy={r["vy"]:.3f}m/s | robot_y={r["robot_y"]:.3f}m | '
-                      f'right={r["right_cm"]:.1f}cm | MOTOR=OFF',flush=True)
+                       "APPROACH / proposed CUT_IN" if r["will_enter_20cm"] else "OBSERVE")
+                print(f'{state} | ID={r["id"]} | workers={r["worker_count"]} | distance={d*100:.1f}cm | '
+                      f'line_time={r["time_to_line"]}s | entry20={r["time_to_20cm"]}s | '
+                      f'robot_y={r["robot_y"]:.3f}m | right={r["right_cm"]:.1f}cm | MOTOR=OFF',flush=True)
             except (ValueError,KeyError,TypeError) as exc:
-                partial=team_payload_preview(states,line_y=live.line,road_side=live.side)
+                partial=team_payload_preview(states,line_y=live.line,road_side=live.side,now_ts=time.monotonic())
                 print(f"WAIT {time.monotonic()-start:.1f}s: {exc} | MOTOR=OFF "
-                      f"| workers={partial['workers']} | right_cm={partial['right_reported_distance_cm']}",flush=True)
+                      f"| tracking={partial['tracking']} | right_cm={partial['right_reported_distance_cm']}",flush=True)
             time.sleep(.25)
         return 0 if found else 1
     finally:
@@ -1197,7 +1178,7 @@ def mq_monitor(args):
                       for name, topic in zip(names, subscriptions)}
             seen.update(name for name, state in states.items()
                         if state["fresh"] and state["schema_valid"] is True)
-            preview=team_payload_preview(states,line_y=cfg.ROAD_LINE,road_side=cfg.ROAD_SIDE)
+            preview=team_payload_preview(states,line_y=cfg.LEFT_TAPE_OUTER_Y if args.side=="left" else cfg.RIGHT_TAPE_OUTER_Y,road_side=1 if args.side=="left" else -1,now_ts=time.monotonic())
             print(json.dumps(dict(topics=states,preview=preview),
                              ensure_ascii=False,allow_nan=False),flush=True)
             time.sleep(.2)
@@ -1244,7 +1225,10 @@ def mq_replay(args):
     return 0 if rows and rows[-1]["mode"]!="STOP" else 1
 
 
-# ---------- 옵션 없이 실행: 카메라로 보고 스스로 끼어들기 (cutin.py) ----------
+
+
+# ---------- 기존 별도 실험용 카메라 구동 함수 (CLI에서 자동 실행하지 않음) ----------
+#e7962c5 (feat: integrate worker tracking topics for side protection)
 REAR_CALIB = REPO_ROOT / "coordinate" / "calib_rear.npz"      # 후면 카메라 보정 파일 (1280x720)
 REAR_EVERY = 3       # 전방 화면 이만큼마다 후면을 한 번 봄 (사람 찾기를 앞뒤가 번갈아 씀)
 
@@ -1384,7 +1368,7 @@ def main():
                        help='Actual supervised camera-based guard pulse with independently measured chassis X')
     group.add_argument('--ultrasonic-test',action='store_true',help='BCM 23/24 sensor warning diagnostic, no motor')
     group.add_argument('--mq-guard-test',action='store_true',help='Live stationary approach diagnostic, no motor')
-    group.add_argument('--mq-guard-drive',action='store_true',help='Supervised MQ-assisted dummy test; independent measurements and GO for each pulse')
+    group.add_argument('--mq-guard-drive',action='store_true',help='Disabled until new tracking frame and synchronization are verified')
     group.add_argument('--mq-monitor',action='store_true',help='Passive live subscriber, no motor or publish')
     p.add_argument('--mq-seconds',type=float,default=10.0,help='MQ monitor duration in seconds')
     group.add_argument('--mq-check',action='store_true',help='Inspect installed team communication API without connecting')

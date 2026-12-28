@@ -1,6 +1,6 @@
 """worker_tracker: 탐지·위치·초음파·라인을 받아 작업자와 라바콘 목록(workers)을 보낸다.
 
-보이는 작업자의 번호와 위치는 팀 통신의 WORKERS 토픽으로도 보낸다 (team.py).
+작업자의 위치, 가려짐 여부, 라인까지의 거리와 시간은 팀 통신으로도 보낸다. 토픽 하나에 정보 하나씩이다 (team.py).
 
 실행: python -m worker_tracker.node [--config 다른_설정.yaml]
 """

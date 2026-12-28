@@ -8,6 +8,7 @@ import messages
 from fake import detection, events, line, mirror, mirrored, tracker_config
 from sim.world import Worker, World
 from worker_tracker import team
+from communication.topics import WORKER_POSITION       # team이 찾는 곳을 더한 뒤에 부른다
 from worker_tracker.core import WorkerTrackerCore
 
 
@@ -123,7 +124,7 @@ def test_team_y_is_from_the_center_of_the_work_lane(lane, y, sent):
     for i in range(30):
         t = 100 + i / 15
         out = see(world, core, t, rng)
-    row, = team.visible_workers(out, core.tracks_at(t), team.lane_center(cfg))
+    row, = team.worker_topics(out, core.tracks_at(t), team.lane_center(cfg))[WORKER_POSITION]
     assert row["y"] == pytest.approx(sent, abs=0.03)
 
 

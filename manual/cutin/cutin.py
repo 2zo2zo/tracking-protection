@@ -18,7 +18,7 @@ import time
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_BEHIND, HANDOFF_X, STRAIGHT_CLEAR,
+                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME,
                      SAFE_TIME, KEEP_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
 from .rear import RearWatch
@@ -245,7 +245,7 @@ class CutIn:
             self.robot_y += math.copysign(min(step, abs(dy)), dy)
         beside = valid(self.side_d) and 0 <= self.side_d <= SIDE_DETECT \
             and not self._avoid.beside(self._trk.side_y(self.robot_y, self.side_d), self._ox)
-        if self._last_wx <= -SIDE_BEHIND or (beside and self._last_wx <= HANDOFF_X):
+        if self._last_wx <= -PASS_MAX or (beside and self._last_wx <= BESIDE_X):
             return Command(None, None, 0.0)
         if self.robot_y < clear - 0.01:
             return Command(0.0, clear, NORMAL_SPEED)
@@ -350,7 +350,8 @@ class CutIn:
                     return self._lost_frame(t, Command(None, None, 0.0))
                 cmd = Command(0.0, line, NORMAL_SPEED)    # 옆으로는 항상 저속
                 return cmd if cam else self._lost_frame(t, cmd)
-            if beside and near and not other:        # ② 옆에 작업자 → 초음파로 넘겨받아 방호
+            here = near and (self._behind or self._last_wx <= BESIDE_X)      # 작업자 옆까지 왔을 때만 (아직 앞에 있으면 옆에 잡힌 것은 다른 물체)
+            if beside and here and not other:        # ② 옆에 작업자 → 초음파로 넘겨받아 방호
                 self.state = "GUARD"
             elif cam:
                 return Command(worker_x, line, NORMAL_SPEED if self._behind else FAST_SPEED)
@@ -358,7 +359,7 @@ class CutIn:
                 return self._lost_frame(t, Command(-LOOKAHEAD, line, NORMAL_SPEED) if go_on and self._last_wx < BESIDE_X
                                         else Command(None, None, 0.0))
             else:                                    # 카메라 아래로 들어감 → 초음파가 작업자 옆에 올 때까지만 가고 정지
-                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if go_on and self._last_wx > -SIDE_BEHIND
+                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if go_on and self._last_wx > -PASS_MAX
                                         else Command(None, None, 0.0))
 
         # GUARD: 정지. 작업자가 앞서가는 것이 카메라에 보일 때만 따라가서 다시 옆에 섬

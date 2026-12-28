@@ -18,7 +18,7 @@ import time
 from .avoid import ConeAvoider
 from .command import Command, valid
 from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, HANDOFF_X, STRAIGHT_CLEAR,
+                     ARRIVE_TOL, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_BEHIND, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME, BACK_MORE,
                      VIEW_DIST, SEEK_TIME, WAIT_FRAMES, LOOKAHEAD, REAR_TOL, REAR_MARGIN)
 from .rear import RearWatch
@@ -245,7 +245,7 @@ class CutIn:
             self.robot_y += math.copysign(min(step, abs(dy)), dy)
         beside = valid(self.side_d) and 0 <= self.side_d <= SIDE_DETECT \
             and not self._avoid.beside(self._trk.side_y(self.robot_y, self.side_d), self._ox)
-        if self._last_wx <= 0 or (beside and self._last_wx <= HANDOFF_X):
+        if self._last_wx <= -SIDE_BEHIND or (beside and self._last_wx <= HANDOFF_X):
             return Command(None, None, 0.0)
         if self.robot_y < clear - 0.01:
             return Command(0.0, clear, NORMAL_SPEED)
@@ -354,8 +354,8 @@ class CutIn:
             elif self._behind:                       # 후면 카메라 아래로 들어감 → 옆에 올 때까지 뒤로 (지나쳤을 만큼 갔으면 정지)
                 return self._lost_frame(t, Command(-LOOKAHEAD, line, NORMAL_SPEED) if near and self._last_wx < BESIDE_X
                                         else Command(None, None, 0.0))
-            else:                                    # 카메라 아래로 들어감 → 작업자 옆(남은 거리 0)까지만 가고 정지
-                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if near and self._last_wx > 0
+            else:                                    # 카메라 아래로 들어감 → 초음파가 작업자 옆에 올 때까지만 가고 정지
+                return self._lost_frame(t, Command(None, line, NORMAL_SPEED) if near and self._last_wx > -SIDE_BEHIND
                                         else Command(None, None, 0.0))
 
         # GUARD: 끼어든 다음에는 무조건 정지. 작업자를 계속 놓치면 _lost_frame이 물러나기로 넘김

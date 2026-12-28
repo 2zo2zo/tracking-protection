@@ -32,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
 from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
-                                 SIDE_BODY, WARN_DIST)
+                                 SIDE_BEHIND, SIDE_BODY, WARN_DIST)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import wheel_pwm, wheel_speeds
@@ -125,7 +125,7 @@ class Robot:
         self.res = res = self.proc.process(frame, self.boxes, t)
         ok = res.robot["ok"]
         return (t, res.robot["y"] if ok else None, math.radians(res.robot["psi_deg"]) if ok else 0.0,
-                {w.id: (w.x, w.y) for w in res.workers if w.in_lane and w.x <= PERSON_FAR} if ok else {})
+                {w.id: (w.x, w.y) for w in res.workers if w.src == "meas" and w.in_lane and w.x <= PERSON_FAR} if ok else {})      # 이번에 본 사람만 (main과 같음)
 
     def why_none(self):
         """차선-작업자 거리를 못 재는 이유 (화면용 영어, 터미널용 한글)."""
@@ -209,7 +209,7 @@ class Sim:
 
     def __init__(self, walk, seconds=26, rear=False):
         self.rear = rear
-        self.t, self.end, self.walk, self.seen = 0.0, seconds, walk, 0.0
+        self.t, self.end, self.walk = 0.0, seconds, walk
         self.x, self.y, self.psi = 0.0, self.lane_y - 0.35, math.radians(3)
         self.wx, self.wy = -1.0 if rear else 1.2, self.lane_y - 0.40
         self.other = 0.9, self.lane_y - 0.55              # 2번 작업자
@@ -218,10 +218,8 @@ class Sim:
         if self.t >= self.end:
             return None
         dx = self.wx - self.x
-        if dx > 0.35:                                     # 카메라는 앞 0.35 m부터 보임
-            self.seen = self.t
         people = {}
-        if dx >= 0 and self.t - self.seen <= 1.5:         # 안 보여도 1.5초는 coordinate.py가 예상함
+        if dx > 0.35:                                     # 카메라는 앞 0.35 m부터 보임
             people[1] = dx, self.wy
         self.behind = {1 + REAR_ID: (dx, self.wy)} if self.rear and dx < -0.35 else {}      # 후면 카메라는 뒤 0.35 m부터 보임
         people.update(self.behind)
@@ -234,7 +232,7 @@ class Sim:
 
     def side(self):
         """가짜 오른쪽 초음파: 로봇 오른쪽 면 ↔ 작업자."""
-        near = [self.y - y - SIDE_BODY for x, y in ((self.wx, self.wy), self.other) if abs(x - self.x) < 0.15]
+        near = [self.y - y - SIDE_BODY for x, y in ((self.wx, self.wy), self.other) if abs(x - self.x + SIDE_BEHIND) < 0.15]
         return min((d for d in near if d >= 0), default=None)
 
     def wheels(self, speeds):

@@ -30,6 +30,8 @@ class Receiver:
         """매 프레임 호출. 최신 값으로 바꿈."""
         mode = recv(self._mq, self._cache, MODE)
         target = recv(self._mq, self._cache, TARGET)
+        if target is not None and target["target_id"] is None:      # 막을 작업자 없음
+            target = None
         lane = recv(self._mq, self._cache, LANE)
         ultrasonics = recv(self._mq, self._cache, ULTRASONICS)
         cones = recv(self._mq, self._cache, CONES)

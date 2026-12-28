@@ -6,7 +6,7 @@ from communication.interface import recv
 from communication.topics import LANE, WORKERS
 from manual.cutin.config import LANE_MARGIN, LANE_OUT, PERSON_FAR
 from .risk_selector import RiskSelector
-from .target_sender import send_target
+from .target_sender import send_none, send_target
 
 TOPICS = (WORKERS, LANE)
 
@@ -28,4 +28,6 @@ class RiskLink:
         best = self.selector.update(dict(t=self.cache[WORKERS]["timestamp"], workers=people),
                                     dict(t=self.cache[LANE]["timestamp"], valid=True, angle=0.0, offset=lane["robot_d"]),
                                     now=time.monotonic())
+        if best is None and self.selector.status in ("OBSERVE", "NO VISIBLE"):      # 새 화면에 위험한 작업자가 없음 → 바로 알림 (옛 값이 0.3초 남아 옆 초음파를 무시하지 않게)
+            send_none(self.mq)
         return send_target(self.mq, best)

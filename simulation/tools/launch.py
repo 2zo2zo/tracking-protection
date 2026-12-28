@@ -3,6 +3,7 @@
 "시뮬레이터 실행.bat"   python tools/launch.py              LAUNCH.PROGRAMS 중 만들어진 것 + monitor
 "Pi 성능으로 실행.bat"  python tools/launch.py --pi         PI.PROGRAMS를 pi_run으로 Pi 5 성능에 맞춰 실행
 "내 코드 실행.bat"      python tools/launch.py --code 파일 [옵션]  그 파일을 가상 부품과 함께 실행
+"기능별 실행" 폴더      python tools/launch.py --feature 이름      팀의 기능 하나만 실행 (config.yaml의 FEATURES: RUN)
 우분투에서는 같은 이름의 .sh를 쓴다. --pi는 윈도우에서만 된다.
 
 아직 없는 프로그램이 할 일은 시뮬레이터가 대신한다.
@@ -102,6 +103,7 @@ def wait_for_sim(sim, seconds=20):
 def main():
     ap = argparse.ArgumentParser(description="한 번에 실행")
     ap.add_argument("--pi", action="store_true", help="로봇 프로그램들을 Pi 5 성능으로 실행")
+    ap.add_argument("--feature", metavar="이름", help="기능 하나만 실행 (config.yaml의 FEATURES: RUN에 있는 이름)")
     ap.add_argument("--ask", action="store_true", help="--code 파일의 옵션을 물어보기")
     ap.add_argument("--code", nargs=argparse.REMAINDER, metavar=("파일", "옵션"),
                     help="가상 부품과 함께 실행할 파이썬 파일. 뒤에 적은 것은 모두 그 파일의 옵션이 된다")
@@ -113,8 +115,21 @@ def main():
     options = args.code[1:] if args.code else []
     args.code = Path(args.code[0]) if args.code else None
     cfg = load_config()
+    feature = None
+    if args.feature:
+        if args.code or args.pi:
+            ap.error("--feature는 --code, --pi와 함께 쓸 수 없습니다")
+        feature = cfg["FEATURES"]["RUN"].get(args.feature)
+        if feature is None:
+            ap.error("--feature에 쓸 수 있는 이름: " + ", ".join(cfg["FEATURES"]["RUN"]))
+        if "CODE" in feature:
+            args.code, options = ROOT / feature["CODE"], feature.get("OPTIONS", [])
+        print(f"{feature['TITLE']}\n{feature['HELP']}\n시뮬레이터 창을 닫으면 모두 끝납니다.\n", flush=True)
     outside = find_programs(cfg["PI"]["OUTSIDE"])[0] if args.pi else {}     # Pi 성능 제한 없이 켤 것
-    ready, _ = mode_programs(cfg, cfg["PI" if args.pi else "LAUNCH"]["PROGRAMS"])
+    if feature:
+        ready, _ = find_programs(feature.get("PROGRAMS", []))
+    else:
+        ready, _ = mode_programs(cfg, cfg["PI" if args.pi else "LAUNCH"]["PROGRAMS"])
     programs, role = {**outside, **ready}, None
     programs = seeing_programs(programs, cfg["SIM"]["VIEW"])
     if cfg["SIM"]["VIEW"] != "3d":
@@ -154,6 +169,8 @@ def main():
         sim_args = ["-m", "sim", "--real", ",".join(real)] if real else ["-m", "sim"]
         if role == "parts":
             sim_args.append("--parts-drive")
+        if feature:
+            sim_args += ["--feature", args.feature]
         windows.append(start([*sim_args, *(["--no-keyboard"] if auto else [])], pos["SIM_POS"]))
         if (real or role == "parts") and not wait_for_sim(windows[0]):
             sys.exit("시뮬레이터가 켜지지 않았습니다. 위의 메시지를 확인하세요.")
@@ -167,7 +184,7 @@ def main():
         if args.code:
             what = {"parts": "부품을 직접 다루는 코드", None: "일반 코드"}.get(role, f"{role} 프로그램")
             print(f"실행: {' '.join([args.code.name, *options])} ({what})\n" + "-" * 50, flush=True)
-            code = start(["-u", "-m", "sim.run_code", str(args.code), *options])
+            code = start(["-u", "-m", "sim.run_code", *(["-m"] if feature and feature.get("MODULE") else []), str(args.code), *options])
         elif not args.pi:
             others.append(start(["tools/monitor.py"]))
         while all(p.poll() is None for p in windows):

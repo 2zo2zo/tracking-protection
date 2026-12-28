@@ -147,7 +147,7 @@ def test_front_camera_is_not_used(cfg):
 
 # ---------- 1차로 판정 ----------
 def sway(t):
-    """2모드처럼 2차로 안을 좌우로 오간다. offset 0.04 ~ 0.34m."""
+    """1모드처럼 2차로 안을 좌우로 오간다. offset 0.04 ~ 0.34m."""
     return ROBOT[0], -0.273 + 0.15 * math.cos(2 * t)
 
 

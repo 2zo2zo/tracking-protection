@@ -2,11 +2,13 @@
 
 실물에서 프로젝트 맨 위 폴더에 서서 `python 폴더/파일.py 옵션`을 친 것과 같게 만든다.
 같은 폴더에 제조사 Raspbot_Lib.py가 있어도 가상 부품이 먼저 쓰이게 순서를 정한다.
+첫 옵션이 -m이면 `python -m 폴더.파일 옵션`을 친 것과 같게 한다 (같은 폴더의 파일을 .으로 부르는 코드).
 반대로 mecanum.py는 실행하는 코드 쪽에 있으면 그것을 쓰고, 없을 때만 가상 mecanum을 쓴다.
 """
 import ast
 import os
 import runpy
+import signal
 import sys
 from pathlib import Path
 
@@ -68,6 +70,9 @@ def files_of(path):
 
 
 if __name__ == "__main__":
+    as_module = sys.argv[1] == "-m"
+    if as_module:
+        del sys.argv[1]
     path = Path(sys.argv[1]).resolve()
     top = project_of(path)
     sys.argv = [str(path), *sys.argv[2:]]
@@ -79,7 +84,12 @@ if __name__ == "__main__":
     sim.calib.install()
     if top != ROOT:     # 실행할 코드에 같은 이름의 파일(config.py 등)이 있으면 그쪽을 쓰게
         sys.modules.pop("config", None)
-    sys.path = [parts, *dict.fromkeys([str(path.parent), str(top), str(ROOT)]), *rest,
+    sys.path = [parts, *dict.fromkeys([*([] if as_module else [str(path.parent)]), str(top), str(ROOT)]), *rest,
                 str(ROOT / "sim" / "parts_extra")]
     os.chdir(top)
-    runpy.run_path(str(path), run_name="__main__")
+    if not hasattr(signal, "SIGHUP"):      # 윈도우에 없는 신호. 창을 닫을 때 오는 비슷한 신호로 대신한다
+        signal.SIGHUP = signal.SIGBREAK
+    if as_module:
+        runpy.run_module(".".join(path.relative_to(top).with_suffix("").parts), run_name="__main__", alter_sys=True)
+    else:
+        runpy.run_path(str(path), run_name="__main__")

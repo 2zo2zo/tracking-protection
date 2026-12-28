@@ -35,10 +35,15 @@ from pathlib import Path
 if __name__ == "__main__":
     print("[test_real_robot] Starting; loading project modules...", flush=True)
 
-# test_code is a sibling of auto/ (which holds avoidance_side) in the Git repository.
+# Support the dev layout and the older avoidance_side branch layout.
 HERE = Path(__file__).resolve().parent
-ALGORITHM_DIR = HERE if (HERE / "config.py").is_file() else HERE.parent / "auto" / "avoidance_side"
 REPO_ROOT = HERE.parent
+ALGORITHM_DIR = next(
+    (p for p in (REPO_ROOT / "auto" / "avoidance_side",
+                 REPO_ROOT / "avoidance_side", HERE)
+     if (p / "config.py").is_file()),
+    REPO_ROOT / "auto" / "avoidance_side",
+)
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(ALGORITHM_DIR))
 
@@ -1227,129 +1232,42 @@ def mq_replay(args):
 
 
 
-# ---------- 기존 별도 실험용 카메라 구동 함수 (CLI에서 자동 실행하지 않음) ----------
-#e7962c5 (feat: integrate worker tracking topics for side protection)
-REAR_CALIB = REPO_ROOT / "coordinate" / "calib_rear.npz"      # 후면 카메라 보정 파일 (1280x720)
-REAR_EVERY = 3       # 전방 화면 이만큼마다 후면을 한 번 봄 (사람 찾기를 앞뒤가 번갈아 씀)
+def report_trial(test, csv_path, label):
+    """Report the same checks for synthetic and recorded-input trials."""
+    print(label)
+    prev=None
+    for r in test.rows:
+        if r['mode']!=prev:
+            print(f"{r['t']:5.1f}s | {r['mode']:7} | distance={r['distance']:.3f} m | {r['reason']}")
+            prev=r['mode']
+    if test.stop_reason:
+        print('STOP reason:', test.stop_reason)
+    checks=test.checks()
+    for key,value in checks.items():
+        print(f"{key:45} {'PASS' if value else 'FAIL'}")
+    if test.rows:
+        path=Path(csv_path)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with path.open('w',newline='',encoding='utf-8') as f:
+            w=csv.DictWriter(f,fieldnames=list(test.rows[0]))
+            w.writeheader()
+            w.writerows(test.rows)
+    overall=all(checks.values())
+    print('OVERALL:', 'PASS' if overall else 'FAIL')
+    print('No motor output. Not a physical safety certification.')
+    return 0 if overall else 1
 
 
-def make_robot():
-    """cutin_test.py의 로봇(전방 카메라, 사람 찾기, 초음파, 바퀴, 화면)에 후면 카메라를 더함. main.py는 필요 없음."""
-    import threading
-    import cv2
-    import cutin_test
+def auto_cutin(csv_path='results/stationary_guard.csv'):
+    """Run our independent synthetic guard trial, never drive hardware.
 
-    class Robot(cutin_test.Robot):
-        rear = True
-
-        def __init__(self):
-            super().__init__("0", None)
-            from coordinate import CoordinateProcessor
-            self.rear_proc = CoordinateProcessor(str(REAR_CALIB))
-            self.rear_x = CoordinateProcessor.REAR_X
-            self.count, self.behind, self.targets, self.targets_t = 0, None, {}, -9.0
-            self.rear_frame = self.rear_view = self.picam = self.thread = None
-            self.stop = threading.Event()
-            try:
-                from picamera2 import Picamera2
-                self.picam = Picamera2(0)
-                self.picam.configure(self.picam.create_video_configuration(main={"size": self.rear_proc.img_size, "format": "RGB888"}))
-                self.picam.start()
-                self.thread = threading.Thread(target=self.shoot_rear, daemon=True)
-                self.thread.start()
-            except Exception as e:
-                print(f"후면 카메라를 못 켬 → 앞쪽만 막고 후진은 하지 않음 ({e})", flush=True)
-
-        def shoot_rear(self):
-            try:
-                while not self.stop.is_set():
-                    self.rear_frame = cv2.rotate(self.picam.capture_array(), cv2.ROTATE_180)      # 거꾸로 달려 있어 180도 돌림
-            except Exception as e:
-                print(f"후면 카메라가 끊김 → 후진은 하지 않음 ({e})", flush=True)
-
-        def read(self):
-            m = super().read()
-            if m is None:
-                return None
-            t, y, psi, people = m
-            people = {i: p for i, p in people.items() if p[0] >= 0}
-            self.behind, self.count = None, self.count + 1
-            if self.count % REAR_EVERY == 0:
-                self.look_back(t)
-            if y is not None and t - self.targets_t <= 0.5:
-                people.update(self.targets)
-            return t, y, psi, people
-
-        def look_back(self, t):
-            """후면 화면에서 사람을 찾아 로봇 기준 위치로 (뒤를 보므로 앞뒤와 좌우가 모두 반대)."""
-            frame, self.rear_frame = self.rear_frame, None      # 같은 화면을 두 번 쓰지 않음
-            if frame is None:
-                return
-            boxes = self.detect(frame)
-            res = self.rear_proc.process(frame, boxes, t)
-            seen = [(w, -w.x - self.rear_x, -w.y) for w in res.workers if w.src == "meas"]
-            self.behind = [(x, y) for _, x, y in seen]          # 후진 확인용
-            self.targets = {cutin_test.REAR_ID + w.id: (x, y) for w, x, y in seen if w.in_lane and -x <= 2.5} if res.lane.ok else {}      # 막을 사람
-            self.targets_t = t
-            if self.window:
-                img = frame.copy()
-                self.coord.draw_on_image(img, res.lane, self.rear_proc.H)
-                for b in boxes:
-                    cv2.rectangle(img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 220, 0), 3)
-                for w, _, y in seen:
-                    d = f"{(self.lane_y - y) * 100:.0f}cm" if res.lane.ok else "?"
-                    cv2.putText(img, d, (int(w.u) - 40, min(int(w.v) + 45, 700)), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 0), 4)
-                cv2.putText(img, "REAR" if res.lane.ok else "REAR: NO TAPE", (16, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 200, 255), 4)
-                self.rear_view = cv2.resize(img, (640, 360))
-
-        def rear_people(self):
-            return self.behind
-
-        def show(self, *a):
-            if self.window and self.rear_view is not None:
-                try:
-                    cv2.imshow("rear", self.rear_view)
-                except cv2.error:
-                    pass
-            return super().show(*a)
-
-        def close(self):
-            try:
-                super().close()                       # 바퀴부터 정지
-            finally:
-                self.stop.set()
-                if self.thread is not None:
-                    self.thread.join(2)
-                if self.picam is not None:
-                    self.picam.close()
-
-    return Robot()
-
-
-def auto_cutin():
-    """바로 시작. 끝낼 때는 Ctrl+C. 로봇이 아니면(PC) 가상으로만 실행."""
-    import cutin_test
-    if importlib.util.find_spec("Raspbot_Lib") is None:
-        print("로봇이 아님 → 가상 실행 (바퀴 안 움직임)")
-        ok = True
-        for rear in (False, True):
-            states = cutin_test.run(cutin_test.Sim(0.05, rear=rear))
-            print("작업자가 뒤에 있을 때:" if rear else "작업자가 앞에 있을 때:", " → ".join(states), flush=True)
-            ok &= states[:3] == ["IDLE", "CUTIN", "GUARD"] and states[-1] == "IDLE"
-        print("결과:", "정상" if ok else "예상과 다름")
-        return 0 if ok else 1
-    for name in ("SIGTERM", "SIGHUP"):                # 터미널 창을 닫아도 정지하게
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
-    try:
-        dev = make_robot()
-    except RuntimeError as e:
-        print(f"시작 못 함: {e}\n카메라를 쓰는 다른 프로그램(main.py 등)이 켜져 있으면 끄고 다시 실행", flush=True)
-        return 2
-    time.sleep(3)                                     # 손을 뗄 시간
-    print("시작: 앞이나 뒤의 작업자가 왼쪽 차선 20cm 이내로 들어오면 끼어듦 (정지: Ctrl+C)", flush=True)
-    cutin_test.run(dev)
-    return 0
+    Uses StationaryGuardTest -> CoordinateResultBridge -> PredictionSide
+    and CutinSide (including target generation), with demo_frames supplying
+    synthetic poses and cmd_speed updating the ideal plant.
+    """
+    test=StationaryGuardTest(demo=True)
+    demo_frames(test)
+    return report_trial(test, csv_path, 'SYNTHETIC DEMO')
 
 
 def main():
@@ -1357,7 +1275,7 @@ def main():
     group=p.add_mutually_exclusive_group()
     group.add_argument('--preflight',action='store_true',help='Inspect configuration and dependencies without motion (default)')
     group.add_argument('--axis-check',action='store_true',help='Single supervised empty-area calibrated axis pulse')
-    group.add_argument('--demo',action='store_true')
+    group.add_argument('--demo','--sim',dest='demo',action='store_true',help='Independent synthetic protection trial; no hardware')
     group.add_argument('--motor-check',action='store_true',help='Supervised lifted-wheel direction check')
     group.add_argument('--hardware',action='store_true',help='Supervised manual measured-position pulse test')
     group.add_argument('--camera-view',action='store_true',help='Show dual camera video only, no motor')
@@ -1396,12 +1314,6 @@ def main():
     p.add_argument('--wheel-signs',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed forward polarity per wheel')
     group.add_argument('--input',help='Recorded JSONL frames; - for stdin. Replay, no motor output.')
     p.add_argument('--csv',default='results/stationary_guard.csv')
-    if len(sys.argv)==1:
-        try:
-            return auto_cutin()
-        except KeyboardInterrupt:
-            print('정지')
-            return 0
     args=p.parse_args()
     if args.demo_geometry and not args.mq_replay:
         p.error("--demo-geometry applies only to --mq-replay")
@@ -1456,46 +1368,30 @@ def main():
             print('PHYSICAL TEST STOP:',exc,file=sys.stderr)
             return 2
     try:
-        test=StationaryGuardTest(demo=args.demo)
+        if args.demo:
+            return auto_cutin(args.csv)
+        test=StationaryGuardTest(demo=False)
     except (TypeError,ValueError) as exc:
         print('CONFIGURATION STOP:',exc,file=sys.stderr)
         return 2
-    if args.demo:
-        demo_frames(test)
-    else:
-        source=sys.stdin if args.input=='-' else open(args.input,encoding='utf-8')
-        try:
-            for line in source:
-                if not line.strip(): continue
-                try:
-                    f=json.loads(line)
-                    # recorded reception timestamp must use acquisition clock;
-                    # not wall clock now, because CLI is replay-only.
-                    q=test.step(f,now_ts=f['received_t'])
-                except (ValueError,TypeError,KeyError) as exc:
-                    q=test._stop(str(exc))
-                print(q)
-                if q['mode']=='STOP' or test.done: break
-        finally:
-            if source is not sys.stdin: source.close()
-    print('SYNTHETIC DEMO' if args.demo else 'RECORDED DATA REPLAY (no motor output)')
-    prev=None
-    for r in test.rows:
-        if r['mode']!=prev:
-            print(f"{r['t']:5.1f}s | {r['mode']:7} | distance={r['distance']:.3f} m | {r['reason']}")
-            prev=r['mode']
-    if test.stop_reason:
-        print('STOP reason:', test.stop_reason)
-    checks=test.checks()
-    for key,value in checks.items(): print(f"{key:45} {'PASS' if value else 'FAIL'}")
-    if test.rows:
-        path=Path(args.csv); path.parent.mkdir(parents=True,exist_ok=True)
-        with path.open('w',newline='',encoding='utf-8') as f:
-            w=csv.DictWriter(f,fieldnames=list(test.rows[0])); w.writeheader(); w.writerows(test.rows)
-    overall=all(checks.values())
-    print('OVERALL:', 'PASS' if overall else 'FAIL')
-    print('No motor output. Not a physical safety certification.')
-    return 0 if overall else 1
+    source=sys.stdin if args.input=='-' else open(args.input,encoding='utf-8')
+    try:
+        for line in source:
+            if not line.strip():
+                continue
+            try:
+                f=json.loads(line)
+                # Use recorded reception time in the source acquisition clock.
+                q=test.step(f,now_ts=f['received_t'])
+            except (ValueError,TypeError,KeyError) as exc:
+                q=test._stop(str(exc))
+            print(q)
+            if q['mode']=='STOP' or test.done:
+                break
+    finally:
+        if source is not sys.stdin:
+            source.close()
+    return report_trial(test, args.csv, 'RECORDED DATA REPLAY (no motor output)')
 
 
 if __name__=='__main__':

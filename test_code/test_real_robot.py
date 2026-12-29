@@ -5,15 +5,15 @@
 PC에서는 기존 무구동 사전 점검. --preflight는 항상 읽기 전용.
 명시적으로 VNC 실행: python3 test_code/test_real_robot.py --vnc
 전방 카메라만 쓰는 감독형 실차 시험: python3 test_code/test_real_robot.py --vnc --front-only
-VNC에서 q는 미리보기 종료이며, DRIVE를 입력해야 실제 시험 준비를 시작합니다.
-실물 시험은 독립 측정한 X와 매 단계 GO 확인을 유지합니다.
+VNC에서 q는 미리보기 종료이며, DRIVE 후 검증·READY를 거쳐야 실제 시험을 시작합니다.
+실물 시험은 독립 측정한 X와 한 번에 최대 0.1초의 SideGuard 축 펄스를 사용합니다.
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
 python test_real_robot.py --demo
 python test_code/test_real_robot.py --team-sim  # team simulation GUI, no hardware
 python3 test_code/test_real_robot.py --ultrasonic-test
 python3 test_code/test_real_robot.py --rear-camera --weights yolov8n.pt
-python test_real_robot.py --guard-drive --manual-world-x --guided-setup --weights <local.pt> --motor-ids <FL RL FR RR> --wheel-signs <FL RL FR RR>
+python test_real_robot.py --guard-drive --manual-world-x --guided-setup --right-ultrasonic --weights <local.pt> --motor-ids <FL RL FR RR> --wheel-signs <FL RL FR RR>
 python test_real_robot.py --input frames.jsonl
 python test_real_robot.py --input -
 python test_real_robot.py --camera-view
@@ -64,8 +64,10 @@ from coordinate_transform import (CoordinateResultBridge, resolve_front_calibrat
                                   tracking_payload_preview)
 from prediction_side import PredictionSide, PredictionResult, CUTIN_DISTANCE
 from cutin_side import CutinSide, guard_warning_led
+from guard import SideGuard
 
 ZERO = (0, 0, 0)
+ZERO_WHEELS = (0, 0, 0, 0)
 APPROACH_DISTANCE = cfg.APPROACH_DISTANCE
 
 
@@ -827,14 +829,167 @@ def guided_guard_setup():
     print("Trial-local measured configuration accepted. No permanent config changes.")
 
 
-def camera_run(args, drive=False):
-    """Use the supplied FRONT CoordinateProcessor, raw rear preview only.
+def sideguard_camera_drive(args):
+    """Run short SideGuard pulses after one arm and fresh measured X inputs."""
+    import cv2
 
-    The new pan90/tilt10 NPZ is the active front calibration. Rear has its
-    own calibration, but is diagnostic-only until frame registration. No
-    absolute chassis X is available from coordinate.py. Supervised pulses
-    optionally accept independently measured world X; no synthetic odometry.
+    if not robot_launch_environment():
+        raise ValueError("physical SideGuard drive is available only on the robot")
+    if not args.manual_world_x:
+        raise ValueError("--camera-drive requires --manual-world-x")
+    if not args.right_ultrasonic:
+        raise ValueError("--camera-drive requires --right-ultrasonic")
+    if args.motor_ids is None or args.wheel_signs is None:
+        raise ValueError("explicit verified motor IDs and wheel signs required")
+    if args.guided_setup:
+        guided_guard_setup()
+    if cfg.ROAD_SIDE != 1:
+        raise ValueError("SideGuard physical trial supports the configured left tape only")
+    if not SideGuard._physical_guard_verified():
+        raise ValueError("SideGuard physical verification is incomplete; no motor output")
+    if not 0 < cfg.DT <= .1:
+        raise ValueError("guard pulse duration must be in (0, 0.1] seconds")
+
+    provider = load_coordinate_provider()
+    path = resolve_test_calibration("front", args.coordinate_calib)
+    if path != resolve_test_calibration("front"):
+        raise ValueError("physical trial must use the active front calibration")
+    H, size = calibration_inspect(path)
+    if (args.width, args.height) != size:
+        raise ValueError("camera dimensions must match the active front calibration")
+    if (not math.isclose(provider.BOARD_WIDTH, cfg.BOARD_WIDTH, abs_tol=1e-9)
+            or not math.isclose(provider.LANE_WIDTH, cfg.LANE_WIDTH, abs_tol=1e-9)):
+        raise ValueError("coordinate.py and guard lane geometry mismatch")
+    if not args.weights or not Path(args.weights).is_file():
+        raise ValueError("a local person-detection model is required")
+    from ultralytics import YOLO
+    from cutin_side import RightUltrasonicSensor
+
+    model = YOLO(args.weights)
+    processor = provider.CoordinateProcessor(H=H, img_size=size)
+    motor = sensor = camera = guard = None
+    try:
+        if input("Dummy only, verified stop distance, clear lane and cutoff observer ready? Type READY: ").strip() != "READY":
+            return 2
+        motor = DirectMotor(args.motor_ids, args.wheel_signs)
+        sensor = RightUltrasonicSensor()
+        guard = SideGuard(
+            lambda on: motor.bot.Ctrl_WQ2812_ALL(int(on), 0),
+            lambda on: motor.bot.Ctrl_BEEP_Switch(int(on)),
+        )
+        camera = open_camera("front", args)
+        print("SideGuard live trial: short supervised pulses only; q/Q stops.", flush=True)
+
+        while True:
+            motor.stop()
+            raw_x = input("Independently measured chassis X (cm), or Q: ").strip()
+            if raw_x.upper() == "Q":
+                break
+            world_x = finite(raw_x) / 100.0
+
+            frame, frame_t = read_camera(camera)
+            if (frame.shape[1], frame.shape[0]) != size:
+                raise ValueError("front image size does not match calibration")
+            result = model.predict(
+                frame, classes=[args.person_class], conf=args.confidence,
+                imgsz=320, verbose=False
+            )[0]
+            detections = provider.from_ultralytics(result)
+            coordinate = processor.process(frame, detections, t=frame_t)
+            side_cm = sensor.read_cm()
+            if side_cm is None:
+                motor.stop()
+                raise ValueError("right ultrasonic invalid; physical trial stopped")
+
+            payload = coordinate.to_dict()
+            payload["t"] = frame_t
+            robot = payload["robot"]
+            if abs(finite(robot["psi_deg"])) > min(
+                    2.0, finite(cfg.COORDINATE_MAX_ALIGNMENT_DEG)):
+                raise ValueError("heading exceeds fixed-axis guard limit")
+            check_lane_motion(robot, guard.cut, world_x=world_x)
+            output = guard.step(
+                payload, None, 1, side_cm / 100.0,
+                side_t=time.monotonic(),
+            )
+            wheels = ZERO_WHEELS if output is None else tuple(output[0])
+            if any(wheels):
+                wheel_x, wheel_y = wheels[0], wheels[2]
+                if wheels[0] == wheels[1] == wheels[2] == wheels[3]:
+                    axis_cmd = (wheel_x, 0, 0)
+                elif wheels[0] == wheels[1] and wheels[2] == wheels[3] == -wheels[0]:
+                    axis_cmd = (0, wheel_y, 0)
+                else:
+                    raise ValueError("SideGuard produced an unsupported wheel pattern")
+                check_lane_motion(
+                    robot, guard.cut, axis_cmd, world_x=world_x
+                )
+                if time.monotonic() - frame_t > cfg.MAX_AGE:
+                    raise ValueError("expired camera frame; no pulse")
+
+            visual = provider.draw_on_image(frame.copy(), coordinate.lane, processor.H,
+                                            lane_debug=True)
+            for detection in detections:
+                cv2.rectangle(
+                    visual,
+                    (int(detection.x1), int(detection.y1)),
+                    (int(detection.x2), int(detection.y2)),
+                    (0, 255, 0), 2,
+                )
+            cv2.imshow("SideGuard supervised trial", visual)
+            if cv2.waitKey(1) & 255 in (ord("q"), 27):
+                break
+
+            seen = [
+                worker for worker in payload["workers"]
+                if worker["src"] == "meas" and worker["in_lane"]
+            ]
+            nearest = max(
+                seen,
+                key=lambda worker: cfg.LEFT_TAPE_OUTER_Y - worker["y"],
+                default=None,
+            )
+            print(
+                f"{guard.mode} | id={guard._target_worker_id} "
+                f"| worker_line_cm="
+                f"{None if nearest is None else round((cfg.LEFT_TAPE_OUTER_Y-nearest['y'])*100, 1)} "
+                f"| right_cm={side_cm:.1f} | pwm={list(wheels)} | {guard.why}",
+                flush=True,
+            )
+            if guard.mode == "STOP" and guard.cut.fault:
+                motor.stop()
+                break
+            if any(wheels):
+                if time.monotonic() - frame_t > cfg.MAX_AGE:
+                    raise ValueError("expired frame; no pulse")
+                motor.pulse(wheels, cfg.DT)
+                if cfg.STOP_DELAY:
+                    time.sleep(cfg.STOP_DELAY)
+        return 0
+    finally:
+        try:
+            if guard is not None:
+                guard.reset()
+        finally:
+            try:
+                if motor is not None:
+                    motor.stop()
+            finally:
+                if sensor is not None:
+                    sensor.close()
+                if camera is not None:
+                    close_camera(camera)
+                cv2.destroyAllWindows()
+
+
+def camera_run(args, drive=False):
+    """Preview cameras or route physical pulses through the production guard.
+
+    The preview path is read-only. Physical pulses use SideGuard and require
+    verified configuration, an independent X measurement and one READY arm.
     """
+    if drive:
+        return sideguard_camera_drive(args)
     import cv2
     import numpy as np
     provider = load_coordinate_provider()

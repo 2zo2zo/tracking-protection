@@ -10,7 +10,7 @@
 ## 준비. 탐지 횟수 재기
 
 가장 먼저 한다. main이 토픽을 보내지 않아도 잴 수 있다. main을 끄고, 로봇의 데스크톱에서, 저장소 맨 위에서 실행한다.
-main의 카메라, YOLO, 좌표 계산, 화면을 그대로 켜지만 바퀴, LED, 부저는 움직이지 않는다. 약 1분 뒤 저절로 끝난다.
+main의 카메라, YOLO, 좌표 계산, 화면을 그대로 켜지만 바퀴, LED, 부저는 움직이지 않는다. 두 카메라에서 첫 결과가 나오고 5초 뒤부터 60초 동안 재고 저절로 끝난다.
 
 ```bash
 python3 simulation/worker_tracker/detect_rate.py
@@ -28,7 +28,9 @@ python3 simulation/worker_tracker/detect_rate.py
 
 ## 0. 켜기와 연결
 
-3~7번은 main이 `DETECTIONS`, `LANE_POSE`, `WHEELS`를 보내야 할 수 있다. 2026-12-29에는 main에 아직 없었다.
+2026-12-29에 `dev`의 main은 `manual/cutin/back_line.py`가 없어 켜지지 않았다. `integration`의 main에는 있다.
+3번과 5~7번은 main이 `DETECTIONS`, `LANE_POSE`, `WHEELS`를 보내야 할 수 있다. 두 브랜치의 main 모두 아직 보내지 않는다. 보낼 때 지킬 것은 `docs/main_requests.md`에 있다. 특히 `WHEELS`는 STOP일 때도 0을 계속 보내야 한다. 안 보내면 0.5초 뒤 추적이 멈춘다.
+1번, 2번과 4번의 표는 지금도 할 수 있다.
 
 터미널 1, 저장소 맨 위에서:
 
@@ -36,17 +38,13 @@ python3 simulation/worker_tracker/detect_rate.py
 python3 main/main.py
 ```
 
-터미널 2와 3, `simulation` 폴더에서 하나씩:
+터미널 2, 저장소 맨 위에서 (`team_input`, `worker_tracker`, `vehicle_risk`를 함께 켠다):
 
 ```bash
-python3 -m team_input
+bash "simulation/로봇 실행.sh"
 ```
 
-```bash
-python3 -m worker_tracker
-```
-
-터미널 4, `simulation` 폴더에서 **보기 명령**:
+터미널 3, `simulation` 폴더에서 **보기 명령**:
 
 ```bash
 python3 - <<'E'

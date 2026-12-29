@@ -128,6 +128,8 @@ class SideGuard:
         self._worker_loss_travel = 0.0
         self._worker_loss_lateral_travel = 0.0
         self._worker_loss_path_length = 0.0
+        self._worker_clear_since = None
+        self._worker_clear_confirmed = False
         self._last_guard_speed = 0.0
         self._last_guard_lateral_speed = 0.0
         self._last_step_t = None
@@ -158,10 +160,29 @@ class SideGuard:
             front, rear = (d if d is not None and 0 <= now - d["t"] <= MAX_AGE else None for d in (front, rear))
             key = (front and front["t"], rear and rear["t"], direction)
             view = front if direction == 1 else rear
+            if key != self._key:
+                if (view is None or isinstance(direction, bool)
+                        or direction not in (-1, 1)
+                        or (direction == -1
+                            and not self._rear_coordinate_verified())):
+                    self._worker_clear_since = None
+                    self._worker_clear_confirmed = False
+                else:
+                    robot = view["robot"]
+                    pose_valid = (
+                        robot.get("ok") is True
+                        and robot.get("y") is not None
+                        and robot.get("psi_deg") is not None
+                        and math.isfinite(float(robot["y"]))
+                        and math.isfinite(float(robot["psi_deg"]))
+                    )
+                    self._update_worker_clear(
+                        view, direction, pose_valid, now
+                    )
             if isinstance(direction, bool) or direction not in (-1, 1):
                 self._out, self._key = self._stop("invalid_direction"), None
             elif self.cut.fault:
-                self._out, self._key = self._stop("latched_stop"), None
+                self._out, self._key = self._stop("latched_stop"), key
             elif pause:
                 self._out, self._key = self._stop(pause, latch=False), None
             elif view is None:
@@ -178,8 +199,13 @@ class SideGuard:
                      > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL)):
             self._out, self._key = self._stop("worker_lost"), None
         # Guard mode and proximity both drive the red warning callback.
-        self._write(guard_warning_led(self.mode, now, warn.proximity_detected),
-                    warn.buzzer_on)
+        self._write(
+            guard_warning_led(
+                self.mode, now, warn.proximity_detected,
+                worker_clear=self._worker_clear_confirmed,
+            ),
+            warn.buzzer_on,
+        )
         # Keep the existing None handoff for main/control.py. A standalone
         # caller can also supply its normal lane controller explicitly.
         if self._out is None and self.mode == "NORMAL" and lane_step is not None:
@@ -223,15 +249,18 @@ class SideGuard:
             line_y=cfg.LEFT_TAPE_OUTER_Y, road_side=1)
 
     def _judge(self, front, rear, direction, now):
+        if direction == -1 and not self._rear_coordinate_verified():
+            return self._stop("rear_coordinate_unverified")
         poses = {}
         if front and front["robot"]["ok"] is True:
             poses[+1] = front["robot"]["y"]
         if rear and rear["robot"]["ok"] is True:
             poses[-1] = -rear["robot"]["y"]                  # 뒤를 보면 좌우가 반대
         robot_y = poses.get(direction)
-        people = self._people(front if 1 in poses else None, rear if -1 in poses else None)
-        if self.cut.fault:
-            return self._stop("latched_stop")
+        people = self._people(
+            front if direction == 1 and 1 in poses else None,
+            rear if direction == -1 and -1 in poses else None
+        )
         if robot_y is None:
             return self._stop("no_lane", latch=self._held and not self._right.pending)
         robot_y = float(robot_y)
@@ -310,7 +339,8 @@ class SideGuard:
             self._last_target_prediction = q
             self._last_target_seen_t = t
         c = self.cut.update(q, (0.0, robot_y), robot_valid=True, area_clear=True,
-                            other_workers=[(w.x, w.y) for w in all_ if w.id != best.id])
+                            other_workers=[(w.x, w.y) for w in all_ if w.id != best.id],
+                            direction=direction)
         if c.mode == "RELEASE":
             return self._release()
         if c.mode == "NORMAL":
@@ -355,6 +385,35 @@ class SideGuard:
         self._worker_loss_travel = 0.0
         self._worker_loss_lateral_travel = 0.0
         self._worker_loss_path_length = 0.0
+
+    def _update_worker_clear(self, data, direction, robot_pose_valid, now):
+        if not robot_pose_valid:
+            self._worker_clear_since = None
+            self._worker_clear_confirmed = False
+            return
+        sign = 1 if direction == 1 else -1
+        measured = []
+        for worker in data["workers"]:
+            if worker["src"] != "meas":
+                continue
+            y = sign * float(worker["y"])
+            vy = float(worker["vy"])
+            distance = cfg.LEFT_TAPE_OUTER_Y - y
+            if not all(map(math.isfinite, (y, vy, distance))):
+                raise ValueError("invalid_worker_clearance")
+            entering = distance - sign * vy * FORECAST <= CUTIN_DISTANCE
+            measured.append(
+                distance >= cfg.GUARD_CLEAR_DISTANCE and not entering
+            )
+        if not measured:
+            return
+        if not all(measured):
+            self._worker_clear_since = None
+            self._worker_clear_confirmed = False
+        elif self._worker_clear_since is None:
+            self._worker_clear_since = now
+        elif now - self._worker_clear_since >= cfg.CLEAR_HOLD:
+            self._worker_clear_confirmed = True
 
     def _start_worker_loss(self, now, direction):
         if (self._last_target_prediction is None
@@ -419,7 +478,7 @@ class SideGuard:
         )
         control = self.cut.update(
             prediction, (0.0, robot_y), robot_valid=True, area_clear=True,
-            other_workers=other_workers)
+            other_workers=other_workers, direction=direction)
         if control.mode == "STOP":
             return self._stop(control.reason)
         if control.mode == "RELEASE":
@@ -446,16 +505,31 @@ class SideGuard:
         return [0] * 4, (0.0, 0.0)
 
     @staticmethod
+    def _rear_coordinate_verified():
+        offset_x = cfg.REAR_CAMERA_OFFSET_X
+        return (
+            cfg.REAR_COORDINATE_FRAME_VERIFIED is True
+            and cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE is True
+            and isinstance(offset_x, (int, float))
+            and not isinstance(offset_x, bool)
+            and math.isfinite(offset_x)
+            and offset_x < 0
+        )
+
+    @staticmethod
     def _people(front, rear):
-        """이번에 실제로 보인 사람 (차선 근처만)을 팀원 코드의 입력 모양으로."""
+        """Return measured workers in chassis axes from the active camera."""
         people, t = [], max((d["t"] for d in (front, rear) if d), default=None)
         for data, sign in ((front, 1), (rear, -1)):          # 후방은 앞뒤와 좌우가 모두 반대
             for w in data["workers"] if data else ():
                 if w["src"] != "meas" or not w["in_lane"]:
                     continue
-                y, d = sign * w["y"], cfg.LEFT_TAPE_OUTER_Y - sign * w["y"]
+                y = sign * w["y"]
+                x = (w["x"] + cfg.ROBOT_HALF_LENGTH if sign > 0
+                     else cfg.REAR_CAMERA_OFFSET_X - w["x"])
+                d = cfg.LEFT_TAPE_OUTER_Y - y
                 people.append(dict(t=t, id=w["id"] if sign > 0 else 100000 + w["id"], valid=True, src="meas",
-                                   x=sign * (w["x"] + cfg.ROBOT_HALF_LENGTH), y=y, distance=d,      # 카메라는 앞뒤 끝에 있다고 봄
+                                   x=x, y=y, distance=d,
                                    will_enter_20cm=d - sign * w["vy"] * FORECAST <= CUTIN_DISTANCE))
         return people
 

@@ -276,6 +276,7 @@ class CutinSide:
         self.active = self.fault = False
         self.guard_y = None
         self._longitudinal_standoff = False
+        self.goal_y = None         # 전진하면서 맞출 자리 (guard_y는 지금 가는 줄)
         self._line_side = False    # 작업자가 차선에 가까워 옆에 틈이 없음 → 차선 안쪽에 붙어서 감 (작업자가 비켜서야 함)
         self._lateral_aligned = False
         self._expected_y = None
@@ -323,23 +324,39 @@ class CutinSide:
         if self._longitudinal_standoff:
             return True
         if self._line_side:
-            return self.side*(self.line - y) <= cfg.GUARD_LINE_GAP + 2*cfg.GUARD_Y_TOLERANCE
-        return self._worker is not None and calculate_target(
-            self._worker, self.line, self.side, self.width, self.radius, self.margin, self.allowance,
-            fixed_y=y, worker_clearance=cfg.GUARD_Y_TOLERANCE) is not None
+            return self._depth(y) <= cfg.GUARD_LINE_GAP + 2*cfg.GUARD_Y_TOLERANCE
+        return self._worker is not None and self._depth(y) <= self._max_depth(self._worker)
+
+    def _depth(self, y):
+        """차선에서 안쪽으로 떨어진 거리."""
+        return self.side*(self.line - y)
+
+    def _max_depth(self, worker):
+        """작업자와 안 닿으려면 로봇 중심이 차선에서 이 거리 이내에 있어야 함."""
+        return self._depth(worker[1]) - self.radius - self.width/2 - self.margin - self.allowance - cfg.GUARD_Y_TOLERANCE
+
+    def _keep_near_line(self, y):
+        """로봇이 정한 자리보다 이미 차선에 가까우면 그 줄을 유지함 (몸이 차선을 넘지 않는 데까지)."""
+        if self._depth(y) < self._depth(self.goal_y):
+            self.guard_y = self.goal_y = self.line - self.side*max(self.width/2, self._depth(y))
 
     def _no_room(self, worker, y=None):
         """작업자가 차선 안에 있는데 (0cm 초과) 로봇이 차선과 작업자 사이로 못 들어감. y = 정해 둔 자리 (None = 처음)."""
-        return (self.pass_beside and self.side*(self.line - worker[1]) > 0 and calculate_target(
+        if not self.pass_beside or self._depth(worker[1]) <= 0:
+            return False
+        if y is not None:
+            return self._depth(y) > self._max_depth(worker)
+        return calculate_target(
             worker, self.line, self.side, self.width, self.radius, self.margin, self.allowance,
-            fixed_y=y, worker_clearance=(2 if y is None else 1)*cfg.GUARD_Y_TOLERANCE) is None)
+            worker_clearance=2*cfg.GUARD_Y_TOLERANCE) is None
 
     def _go_line_side(self, y):
         """차선 안쪽에 붙는 자리로 바꿈."""
         worker = self._worker
         self._clear_slide()
         self._worker, self._line_side = worker, True
-        self.guard_y = self.line - self.side*cfg.GUARD_LINE_GAP
+        self.guard_y = self.goal_y = self.line - self.side*cfg.GUARD_LINE_GAP
+        self._keep_near_line(y)
         self._lateral_aligned = self._fits(y)
         if self._lateral_aligned:
             self.guard_y = y
@@ -356,7 +373,9 @@ class CutinSide:
         if self._still < 3 and self._waited < 20:
             return True
         self._slide_y = None
-        if self._slides >= 4 or self._fits(y):                                # 선 자리에 여유가 있거나 네 번 해도 못 맞추면 그 줄로 전진
+        if not self._fits(y) and abs(y - self.goal_y) <= cfg.GUARD_RESTEP:      # 조금 모자람 → 전진하면서 맞춤
+            self.guard_y, self._lateral_aligned, self._slides = self.goal_y, True, 0
+        elif self._slides >= 4 or self._fits(y):                                # 선 자리에 여유가 있거나 네 번 해도 못 맞추면 그 줄로 전진
             self.guard_y, self._lateral_aligned, self._slides = y, True, 0
         return False
 
@@ -379,8 +398,10 @@ class CutinSide:
         if (direction not in (-1, 1)
                 or not all(v is None or math.isfinite(v) for v in values)):
             raise ValueError("invalid worker or robot position")
+        if self.pass_beside and fixed_y is not None and not self._longitudinal_standoff:
+            return (x, fixed_y), (x, y)                  # 자리는 update()에서 이미 확인함
         if self._line_side:
-            return (x, self.line - self.side*cfg.GUARD_LINE_GAP if fixed_y is None else fixed_y), (x, y)
+            return (x, self.line - self.side*cfg.GUARD_LINE_GAP), (x, y)
         if self._longitudinal_standoff:
             target, projected = None, (x, y)
         else:
@@ -403,9 +424,8 @@ class CutinSide:
                 # 처음 자리를 정할 때는 옆 이동 오차만큼 더 넓어야 함. 그보다 좁으면 차선 안쪽에 붙어서 감 (_line_side)
                 target = calculate_target(
                     (x, y), self.line, self.side, self.width, self.radius,
-                    self.margin, self.allowance, fixed_y=fixed_y,
-                    worker_clearance=(2 if fixed_y is None else 1)*cfg.GUARD_Y_TOLERANCE)
-                if target is not None and fixed_y is None:
+                    self.margin, self.allowance, worker_clearance=2*cfg.GUARD_Y_TOLERANCE)
+                if target is not None:
                     target = (target[0], target[1] - self.side*cfg.GUARD_Y_TOLERANCE)      # 늘린 폭의 가운데 → 실제 틈의 가운데
         if target is None:
             if self.active:
@@ -451,7 +471,7 @@ class CutinSide:
 
     def _segment_clear(self, a, b, workers):
         depth = self.width / 2 + self.margin + self.allowance
-        if min(self.side * (self.line - a[1]),
+        if not self.pass_beside and min(self.side * (self.line - a[1]),
                self.side * (self.line - b[1])) < depth - 1e-9:
             return False
         pad = self.radius + self.margin + self.allowance
@@ -637,10 +657,13 @@ class CutinSide:
                 prediction.worker_position, robot_x=r[0], fallback_y=r[1],
                 direction=direction
             )
-            self.guard_y = r[1] if entry_target is None else entry_target[1]
+            self.guard_y = self.goal_y = r[1] if entry_target is None else entry_target[1]
+            if self.pass_beside:
+                self._keep_near_line(r[1])               # 테이프 가까이 놓고 시작하면 옆걸음 없이 그대로 전진
             self._lateral_aligned = not _exceeds_lateral_tolerance(
                 r[1], self.guard_y
-            )
+            ) or (self.pass_beside and abs(r[1] - self.goal_y) <= cfg.GUARD_RESTEP      # 조금 벗어난 것은 전진하면서 맞춤
+                  and self._depth(r[1]) <= self._max_depth(tuple(map(float, prediction.worker_position))))
             self._expected_y = None
             self._clear_slide()
             if self._line_side:
@@ -658,7 +681,7 @@ class CutinSide:
         if not self.active:
             return result("NORMAL", "normal_handoff")
 
-        if self.side * (self.line - r[1]) < self.width / 2 + self.margin + self.allowance:
+        if self._depth(r[1]) < (0 if self.pass_beside else self.width / 2 + self.margin + self.allowance):
             return stop("road_boundary_clearance")
         if prediction.worker_position is not None:
             self._worker = tuple(map(float, prediction.worker_position))
@@ -682,6 +705,8 @@ class CutinSide:
             return stop("current_clearance_violation", target)
         if target is None:
             return stop("insufficient_guard_space")
+        if self.pass_beside and self._lateral_aligned:
+            r = (r[0], self.guard_y)                     # 옆으로 조금 벗어난 것은 guard.py가 전진하면서 맞춤
 
         if (abs(r[0]-target[0]) <= self.tolerance
                 and self._lateral_aligned):
@@ -731,10 +756,11 @@ class CutinSide:
         if self.pass_beside:                             # 옆으로 밀려도 멈추지 않음 (SideGuard)
             self._expected_y = None
             if self._lateral_aligned and _exceeds_lateral_tolerance(y, self.guard_y):
-                if self._fits(y):
+                ok = self._fits(y) and self._depth(y) >= self.width/2      # 작업자와 안 닿고 몸이 차선 안
+                if ok:
                     self.guard_y = y                     # 밀린 줄로 계속
-                else:
-                    self._lateral_aligned = False        # 작업자 옆을 지나갈 틈이 없는 줄 → 옆걸음으로 되돌아감
+                elif abs(y - self.goal_y) > cfg.GUARD_RESTEP:
+                    self.guard_y, self._lateral_aligned = self.goal_y, False      # 옆걸음으로 되돌아감
             return True
         if self._expected_y is not None:
             if _exceeds_lateral_tolerance(y, self._expected_y):

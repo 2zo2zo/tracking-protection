@@ -47,7 +47,7 @@ WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나�
     "no_lane": "테이프를 못 찾음: 다시 보이면 이어서 막음",
     "right_5cm": "오른쪽 5cm 안에 물체가 있음",
     "waiting_for_right_clear": "오른쪽이 비었는지 초음파로 확인하는 중",
-    "lane_boundary_clearance": "로봇이 테이프에 너무 가까움 (가운데로 옮기고 r)",
+    "lane_boundary_clearance": "로봇 중심이 테이프를 넘어감 (차선 안쪽으로 옮기고 r)",
     "invalid_or_blocked_input": "작업자가 차선까지 감 (0cm): 작업자 뒤에서 정지 (r = 풀기)",
     "person_in_path": "가는 길에 사람이 있음",
     "no_calibrated_clear_path": "막는 자리로 갈 길을 못 찾음 (r = 풀기)",

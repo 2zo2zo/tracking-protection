@@ -217,7 +217,7 @@ class SideGuard:
         if self._out is None and self.mode == "NORMAL" and lane_step is not None:
             output = lane_step(direction)
         else:
-            output = self._straighten(self._out, front if direction == 1 else None)
+            output = self._straighten(self._out, front if direction == 1 else None, self.cut.goal_y)
         self._last_guard_speed = (
             output[1][0] if isinstance(output, tuple) and len(output) == 2
             and isinstance(output[1], tuple) else 0.0
@@ -230,11 +230,13 @@ class SideGuard:
         return output
 
     @staticmethod
-    def _straighten(out, front):
-        """막으러 전진하는 중에 로봇이 틀어져 있으면 한쪽 바퀴를 늦춰 차선과 나란하게 바로잡음 (각도: 왼쪽 +)."""
+    def _straighten(out, front, goal_y=None):
+        """막으러 전진하는 중에 한쪽 바퀴를 늦춰 차선과 나란하게 바로잡음 (각도: 왼쪽 +). 자리(goal_y)에서 벗어났으면 그쪽으로 조금 틂."""
         if out is None or out[1][0] <= 0 or not front or front["robot"]["ok"] is not True:
             return out
         psi = float(front["robot"].get("psi_deg") or 0.0)
+        if goal_y is not None:
+            psi -= max(-cfg.GUARD_STEER_MAX, min(cfg.GUARD_STEER_MAX, cfg.GUARD_STEER * (goal_y - front["robot"]["y"])))
         slow = min(cfg.GUARD_TURN_MAX, round(cfg.GUARD_TURN * abs(psi))) if math.isfinite(psi) else 0
         left, right = (0, slow) if psi > 0 else (slow, 0)      # 왼쪽으로 틀어짐 → 오른쪽 바퀴를 늦춤
         fl, rl, fr, rr = out[0]
@@ -288,9 +290,7 @@ class SideGuard:
         half_y = (abs(math.cos(yaw))*self.cut.width + abs(math.sin(yaw))*self.cut.length)/2
         if not math.isfinite(robot_y) or not math.isfinite(yaw):
             return self._stop("outside_work_lane")
-        outside = (abs(robot_y) + half_y + self.cut.margin + self.cut.allowance
-                   > cfg.BOARD_WIDTH/2)
-        if outside:
+        if abs(robot_y) > cfg.BOARD_WIDTH/2:             # 로봇 중심이 테이프를 넘음 (테이프에 가까운 것은 괜찮음: 차선에 붙어서 막음)
             return self._stop("lane_boundary_clearance")
         # Only a confirmed right clearance can finish a side encounter
         # when the worker is now in the camera blind spot. No prior fault
@@ -356,7 +356,7 @@ class SideGuard:
                 self._clear_worker_loss()
             else:
                 best = locked
-                if lane_back:
+                if lane_back or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE):
                     self.pred.reset()                    # 끊긴 동안의 기록을 이어 쓰면 오류로 멈춤
         elif not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
             self.pred.reset()
@@ -421,7 +421,7 @@ class SideGuard:
         작업자 옆을 지나갈 자리로 비켜선 다음에만 전진함. 작업자가 차선까지 가면 (0cm) 여기 오기 전에 그 자리에서 정지함 (invalid_or_blocked_input).
         작업자가 차선에서 약 25cm 이내면 옆에 틈이 없어 차선 안쪽에 붙어서 감: 작업자가 비켜서지 않으면 부딪힘."""
         cut, last = self.cut, self._last_target_prediction
-        if self._worker_loss_direction != 1 or last is None or not cut.active or cut._longitudinal_standoff or not cut._lateral_aligned:
+        if self._worker_loss_direction != 1 or last is None or not cut.active or not cut._lateral_aligned:
             return None
         x, y = last.worker_position
         if not cut._line_side and abs(robot_y - y) < cut.width/2 + cut.radius:

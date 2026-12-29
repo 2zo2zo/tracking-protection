@@ -1,6 +1,6 @@
 # PPC가 고른 위험한 작업자를 ZeroMQ로 보내기 (tracking.target) → cutin이 recv로 받아 끼어듦
 
-# 쓰는 법 : best = selector.update(workers, line, now=time.time())  →  send_target(mq, best)
+# 쓰는 법 : best = selector.update(workers, line, now=time.monotonic())  →  send_target(mq, best)
 #     selector = risk_selector.py의 RiskSelector. 위험한 동안에는 끼어드는 중에도 계속 부를 것 (0.3초 넘게 끊기면 cutin은 없는 것으로 봄)
 from communication.interface import send
 from communication.topics import TARGET

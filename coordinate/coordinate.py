@@ -20,7 +20,7 @@
 # 다른 모듈에서 쓰기
 #     from coordinate.coordinate import CoordinateProcessor      # 또는 sys.path에 coordinate 폴더를 넣고 import coordinate
 #     proc = CoordinateProcessor()                                # 같은 폴더의 calib_front.npz 사용
-#     res = proc.process(frame, detections, t=time.time())
+#     res = proc.process(frame, detections, t=time.monotonic())
 #     res.primary      # Worker(id, x, y, vx, vy, src, in_lane, ...) 또는 None
 #     res.robot        # {"ok", "y"(차선 중앙 기준 로봇 횡위치, 왼쪽 +), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
 #     res.to_dict()    # auto/avoidance_rear / auto/avoidance_side 로 넘길 dict (JSON 가능)
@@ -739,7 +739,7 @@ class CoordinateProcessor:
         return self.lane_det.H
 
     def process(self, frame, detections=None, t=None):
-        t = time.time() if t is None else float(t)
+        t = time.monotonic() if t is None else float(t)
         dt = 1 / 15 if self.last_t is None else float(np.clip(t - self.last_t, 1e-3, 0.5))
         self.last_t = t
 

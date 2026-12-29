@@ -738,7 +738,7 @@ def draw_rear_diagnostic(frame, calibration, model=None, args=None):
     image = cv2.rotate(frame, cv2.ROTATE_180)
     if model is not None:
         result = model.predict(image, classes=[args.person_class], conf=args.confidence,
-                               imgsz=320, verbose=False)[0]
+                               imgsz=args.imgsz, verbose=False)[0]
         boxes = result.boxes
         if boxes is not None:
             for x1,y1,x2,y2 in boxes.xyxy.cpu().numpy():
@@ -773,6 +773,11 @@ def rear_camera_test(args):
         if not Path(args.weights).is_file():
             raise ValueError("provide local YOLO weights")
         model = YOLO(args.weights)
+        print(
+            f"YOLO model={args.weights} classes={model.names} "
+            f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
+            flush=True,
+        )
     camera = None
     try:
         camera = open_camera("rear",args)
@@ -866,6 +871,11 @@ def sideguard_camera_drive(args):
     from cutin_side import RightUltrasonicSensor
 
     model = YOLO(args.weights)
+    print(
+        f"YOLO model={args.weights} classes={model.names} "
+        f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
+        flush=True,
+    )
     processor = provider.CoordinateProcessor(H=H, img_size=size)
     motor = sensor = camera = guard = None
     try:
@@ -892,7 +902,7 @@ def sideguard_camera_drive(args):
                 raise ValueError("front image size does not match calibration")
             result = model.predict(
                 frame, classes=[args.person_class], conf=args.confidence,
-                imgsz=320, verbose=False
+                imgsz=args.imgsz, verbose=False
             )[0]
             detections = provider.from_ultralytics(result)
             coordinate = processor.process(frame, detections, t=frame_t)
@@ -950,7 +960,8 @@ def sideguard_camera_drive(args):
                 default=None,
             )
             print(
-                f"{guard.mode} | id={guard._target_worker_id} "
+                f"{guard.mode} | boxes={len(detections)} "
+                f"measured_workers={len(seen)} | id={guard._target_worker_id} "
                 f"| worker_line_cm="
                 f"{None if nearest is None else round((cfg.LEFT_TAPE_OUTER_Y-nearest['y'])*100, 1)} "
                 f"| right_cm={side_cm:.1f} | pwm={list(wheels)} | {guard.why}",
@@ -1014,6 +1025,11 @@ def camera_run(args, drive=False):
         from ultralytics import YOLO
         if not args.weights or not Path(args.weights).exists(): raise ValueError('provide local YOLO weights with --weights')
         model=YOLO(args.weights)
+        print(
+            f"YOLO model={args.weights} classes={model.names} "
+            f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
+            flush=True,
+        )
     else: model=None
     proc=provider.CoordinateProcessor(H=H,img_size=size)
     # Do not use upstream primary: our own selector evaluates all workers.
@@ -1081,7 +1097,7 @@ def camera_run(args, drive=False):
             if (frame.shape[1],frame.shape[0])!=size:raise ValueError('front image size not identical to calibration')
             boxes=[]
             if model is not None:
-                result=model.predict(frame,classes=[args.person_class],conf=args.confidence,imgsz=320,verbose=False)[0]
+                result=model.predict(frame,classes=[args.person_class],conf=args.confidence,imgsz=args.imgsz,verbose=False)[0]
                 boxes=provider.from_ultralytics(result)
             output=proc.process(frame,boxes if model is not None else None,t=t)
             visual=provider.draw_on_image(frame.copy(),output.lane,proc.H,lane_debug=True)
@@ -2003,7 +2019,8 @@ def main():
     p.add_argument('--manual-world-x',action='store_true',help='Supervised camera-drive: independently measure chassis X before each pulse')
     p.add_argument('--weights',help='Local installed YOLO detection model path')
     p.add_argument('--person-class',type=int,default=0)
-    p.add_argument('--confidence',type=float,default=.5)
+    p.add_argument('--confidence',type=float,default=.25)
+    p.add_argument('--imgsz',type=int,default=640,help='YOLO inference size; increase for small/far workers')
     p.add_argument('--side',choices=('left','right'),default='left',help='Preview traffic side only; drive uses real config')
     p.add_argument('--motor-ids',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed motor IDs in wheel order')
     p.add_argument('--wheel-signs',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed forward polarity per wheel')

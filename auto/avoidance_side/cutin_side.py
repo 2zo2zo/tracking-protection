@@ -276,6 +276,7 @@ class CutinSide:
         self.active = self.fault = False
         self.guard_y = None
         self._longitudinal_standoff = False
+        self._line_side = False    # 작업자가 차선에 가까워 옆에 틈이 없음 → 차선 안쪽에 붙어서 감 (작업자가 비켜서야 함)
         self._lateral_aligned = False
         self._expected_y = None
         self._clear_slide()
@@ -307,6 +308,7 @@ class CutinSide:
         self.active = self.fault = False
         self.guard_y = None
         self._longitudinal_standoff = False
+        self._line_side = False
         self._lateral_aligned = False
         self._expected_y = None
 
@@ -317,12 +319,30 @@ class CutinSide:
         self._still = self._waited = self._slides = 0      # 가만히 있던 화면 수, 기다린 화면 수, 옆걸음 횟수
 
     def _fits(self, y):
-        """이 y로 가도 되는지: 작업자 옆을 지나갈 틈이 있음 (작업자 뒤에 설 때는 어디든 됨)."""
+        """이 y로 가도 되는지: 작업자 옆을 지나갈 틈이 있음 (작업자 뒤에 설 때는 어디든 됨, 차선에 붙을 때는 차선 근처)."""
         if self._longitudinal_standoff:
             return True
+        if self._line_side:
+            return self.side*(self.line - y) <= cfg.GUARD_LINE_GAP + 2*cfg.GUARD_Y_TOLERANCE
         return self._worker is not None and calculate_target(
             self._worker, self.line, self.side, self.width, self.radius, self.margin, self.allowance,
             fixed_y=y, worker_clearance=cfg.GUARD_Y_TOLERANCE) is not None
+
+    def _no_room(self, worker, y=None):
+        """작업자가 차선 안에 있는데 (0cm 초과) 로봇이 차선과 작업자 사이로 못 들어감. y = 정해 둔 자리 (None = 처음)."""
+        return (self.pass_beside and self.side*(self.line - worker[1]) > 0 and calculate_target(
+            worker, self.line, self.side, self.width, self.radius, self.margin, self.allowance,
+            fixed_y=y, worker_clearance=(2 if y is None else 1)*cfg.GUARD_Y_TOLERANCE) is None)
+
+    def _go_line_side(self, y):
+        """차선 안쪽에 붙는 자리로 바꿈."""
+        worker = self._worker
+        self._clear_slide()
+        self._worker, self._line_side = worker, True
+        self.guard_y = self.line - self.side*cfg.GUARD_LINE_GAP
+        self._lateral_aligned = self._fits(y)
+        if self._lateral_aligned:
+            self.guard_y = y
 
     def _settle(self, y):
         """옆걸음을 목표 조금 앞에서 멈추고, 완전히 설 때까지 기다림. 기다리는 중이면 True."""
@@ -336,9 +356,7 @@ class CutinSide:
         if self._still < 3 and self._waited < 20:
             return True
         self._slide_y = None
-        if self._slides >= 4 and not self._fits(y):      # 자리를 못 맞춤 → 작업자 뒤에 섬
-            self._longitudinal_standoff = True
-        if self._fits(y):                                # 선 자리에 여유가 있으면 그 줄로 전진
+        if self._slides >= 4 or self._fits(y):                                # 선 자리에 여유가 있거나 네 번 해도 못 맞추면 그 줄로 전진
             self.guard_y, self._lateral_aligned, self._slides = y, True, 0
         return False
 
@@ -361,6 +379,8 @@ class CutinSide:
         if (direction not in (-1, 1)
                 or not all(v is None or math.isfinite(v) for v in values)):
             raise ValueError("invalid worker or robot position")
+        if self._line_side:
+            return (x, self.line - self.side*cfg.GUARD_LINE_GAP if fixed_y is None else fixed_y), (x, y)
         if self._longitudinal_standoff:
             target, projected = None, (x, y)
         else:
@@ -379,8 +399,8 @@ class CutinSide:
                     worker_clearance=cfg.GUARD_LONGITUDINAL_CLEARANCE)
                 projected = (x, y)
             if target is None and self.pass_beside:
-                # 옆 간격 10cm는 안 나와도 MARGIN만 지키면 지나갈 수 있음 → 작업자 옆으로 (작업자가 차선에서 약 25cm 이상).
-                # 처음 자리를 정할 때는 옆 이동 오차만큼 더 넓어야 함. 그보다 좁으면 아래에서 작업자 뒤에 섬.
+                # 옆 간격 10cm는 안 나와도 MARGIN만 지키면 지나갈 수 있음 → 작업자 옆으로 (작업자가 차선에서 약 25cm 이상)
+                # 처음 자리를 정할 때는 옆 이동 오차만큼 더 넓어야 함. 그보다 좁으면 차선 안쪽에 붙어서 감 (_line_side)
                 target = calculate_target(
                     (x, y), self.line, self.side, self.width, self.radius,
                     self.margin, self.allowance, fixed_y=fixed_y,
@@ -501,7 +521,7 @@ class CutinSide:
     def _path(self, robot, target, worker, projected, other_workers=(),
               direction=1):
         """Plan a safe lateral alignment, then a longitudinal approach."""
-        workers = (worker, projected, *other_workers)
+        workers = (*(() if self._line_side else (worker, projected)), *other_workers)
         lateral = self._axis_route(robot, target, 1, workers, direction)
         if lateral is None:
             return None
@@ -610,6 +630,7 @@ class CutinSide:
             return stop("other_worker_clearance_violation")
 
         if prediction.cutin_request and not self.active:
+            self._line_side = self._no_room(tuple(map(float, prediction.worker_position)))
             entry_target, _ = self._guard_geometry(
                 prediction.worker_position, robot_x=r[0], fallback_y=r[1],
                 direction=direction
@@ -620,12 +641,14 @@ class CutinSide:
             )
             self._expected_y = None
             self._clear_slide()
+            if self._line_side:
+                self._go_line_side(r[1])
             self.active = True
 
         if self.active and prediction.clear_confirmed and not prediction.cutin_request:
             self.active = False
             self.guard_y = None
-            self._longitudinal_standoff = False
+            self._longitudinal_standoff = self._line_side = False
             self._lateral_aligned = False
             self._expected_y = None
             return result("RELEASE", "risk_cleared_stop_no_return")
@@ -637,6 +660,9 @@ class CutinSide:
             return stop("road_boundary_clearance")
         if prediction.worker_position is not None:
             self._worker = tuple(map(float, prediction.worker_position))
+            if (self.guard_y is not None and not self._line_side and not self._longitudinal_standoff
+                    and self._no_room(self._worker, self.guard_y)):
+                self._go_line_side(r[1])                 # 작업자가 다가와 옆에 틈이 없어짐
         if self.guard_y is None or not self.lateral_pose_valid(r[1]):
             return stop("lateral_drift_stop")
         if self.pass_beside and self._settle(r[1]):
@@ -650,14 +676,14 @@ class CutinSide:
         except (TypeError, ValueError, OverflowError):
             return stop("invalid_target")
         pad = self.radius + self.margin + self.allowance
-        if swept_intersects(r, r, p, self.length / 2 + pad, self.width / 2 + pad):
+        if not self._line_side and swept_intersects(r, r, p, self.length / 2 + pad, self.width / 2 + pad):
             return stop("current_clearance_violation", target)
         if target is None:
             return stop("insufficient_guard_space")
 
         if (abs(r[0]-target[0]) <= self.tolerance
                 and self._lateral_aligned):
-            if not self._segment_clear(r, r, (p, projected, *other_workers)):
+            if not self._segment_clear(r, r, (*(() if self._line_side else (p, projected)), *other_workers)):
                 return stop("predicted_clearance_violation", target)
             return result("HOLD", "target_reached", target, eta=0.0)
 
@@ -676,15 +702,6 @@ class CutinSide:
 
         planned = self._path(
             r, target, p, projected, other_workers, direction)
-        if planned is None and self.pass_beside and not self._longitudinal_standoff:
-            # 작업자가 다가와 옆으로 지나갈 틈이 없어짐 → 작업자 뒤에 서는 것으로 바꿈
-            self._longitudinal_standoff = True
-            target, projected = self._guard_geometry(
-                p, self.guard_y, r[0], direction=direction)
-            if target is None:
-                return stop("insufficient_guard_space")
-            planned = self._path(
-                r, target, p, projected, other_workers, direction)
         if planned is None:
             if self._can_wait_for_forward_step(
                     r, target, p, projected, other_workers, direction):
@@ -693,7 +710,7 @@ class CutinSide:
 
         cmd, speed, eta = planned
         if cmd is None:
-            if not self._segment_clear(r, r, (p, projected, *other_workers)):
+            if not self._segment_clear(r, r, (*(() if self._line_side else (p, projected)), *other_workers)):
                 return stop("predicted_clearance_violation", target)
             return result("HOLD", "target_reached", target, eta=0.0)
         if cmd[1]:

@@ -66,8 +66,17 @@ class TestBeside(unittest.TestCase):
         self.assertIn(("HOLD", "worker_beside"), states)
         self.assertEqual(states[-1], ("NORMAL", ""))
 
-    def test_stays_behind_worker_close_to_lane(self):
-        for d in (.10, .15, .20, .22):
+    def test_goes_along_line_when_no_room_beside_worker(self):
+        for slide in (0., .03):
+            for d in (.01, .05, .10, .15, .20, .23, .25):
+                with self.subTest(slide=slide, d=d):
+                    states, _, (x, y) = drive(d, slide=slide)
+                    self.assertEqual(states[-1], ("HOLD", "worker_beside"))
+                    self.assertLess(abs(x - 1.2), .06)
+                    self.assertLess(y + cfg.ROBOT_HALF_WIDTH, cfg.LEFT_TAPE_OUTER_Y)      # 몸이 차선 안
+
+    def test_stays_behind_worker_on_line(self):
+        for d in (0., -.02):
             with self.subTest(d=d):
                 states, _, (x, _) = drive(d)
                 self.assertNotIn("advance_until_right_sensor", [why for _, why in states])
@@ -80,13 +89,13 @@ class TestBeside(unittest.TestCase):
         self.assertLess(x, 1.2 + cfg.GUARD_BLIND_PASS + .05)
 
     def test_sideways_push_does_not_stop(self):
-        for d in (.20, .28):                             # 뒤에 서는 경우, 옆에 서는 경우
+        for d in (.20, .28):                             # 차선에 붙는 경우, 작업자 옆에 틈이 있는 경우
             for at in (.5, 2.5, 5.):                     # 옆걸음 중, 전진 중
                 for dy in (-.05, -.02, .02):
                     with self.subTest(d=d, at=at, dy=dy):
                         states, _, _ = drive(d, push=(at, dy))
                         self.assertNotIn("lateral_drift_stop", [why for _, why in states])
-                        self.assertEqual(states[-1], ("HOLD", "worker_beside") if d > .25 else ("STOP", "worker_lost"))
+                        self.assertEqual(states[-1], ("HOLD", "worker_beside"))
 
     def test_sideways_wheel_order(self):
         _, motors, _ = drive(.27)

@@ -116,6 +116,17 @@ WORKER_TRACKER:             # worker_tracker 프로그램
   CONE_MAX_HEIGHT: 0.18     # m, 박스로 잰 높이가 이보다 크면 라바콘이 아니다 (작업자의 주황색 조끼는 0.26 이상)
   CONE_DRIFT: 0.02          # m, 1초 동안 위치가 틀어질 수 있는 정도 (주행 거리 오차)
 
+WHEEL_ODOM:                 # 바퀴 모터값으로 로봇 위치를 추정하는 속도표 (worker_tracker/wheel_odom.py)
+  # [모터값, 속도]. 실측 전 임시값: SIM: PARTS: MOTOR_TABLE에서 옮겨 적었다. 실차에서 재면 여기만 바꾼다
+  # 사이는 직선으로 잇고, 끝보다 크면 마지막 기울기로 늘린다. 뒤, 오른쪽, 시계 방향은 부호만 바꾼다
+  AHEAD: [[0, 0.0], [10, 0.19], [20, 0.21], [30, 0.26], [50, 0.37]]       # m/s
+  SIDE: [[0, 0.0], [12, 0.15], [50, 0.26]]                                # m/s
+  TURN: [[0, 0.0], [7, 1.34], [10, 1.47], [14, 1.80], [20, 2.12], [50, 2.67]]     # rad/s
+  SIDE_DELAY: 0.049         # 초, 멈춰 있다가 옆으로 출발할 때 헛도는 시간. MOTOR_SIDE_DELAY에서 옮겨 적었다
+
+TEAM_INPUT:                 # team_input 프로그램 (로봇에서 main의 값을 받아 바꿔 보낸다)
+  ODOM_HZ: 30               # odom을 보내는 주기
+
 VEHICLE_RISK:               # vehicle_risk 프로그램
   HZ: 15                    # vehicle_risk를 보내는 주기
   AVG_FRAMES: 10            # 접근 속도를 구하는 프레임 수 (설계서는 5, 사용자가 10으로 결정)

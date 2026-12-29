@@ -1,6 +1,7 @@
 """messages.py와 config.yaml이 설계서와 같은지 확인한다."""
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,7 @@ def test_design_has_every_example():
 @pytest.mark.parametrize("name", MADE)
 def test_keys_match_design(name):
     assert shape(MADE[name]) in [shape(e) for e in EXAMPLES]
-    assert MADE[name]["t"] > 1.7e9
+    assert 0 < MADE[name]["t"] <= time.monotonic()      # 유닉스 시각이면 훨씬 크다
 
 
 def test_ports_and_senders_match_design():

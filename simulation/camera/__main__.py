@@ -68,7 +68,7 @@ class Grabber(threading.Thread):
                 shoot, close = self.opener(self.c)
                 due = time.monotonic()
                 while not self.stopped.is_set():
-                    frame, t = shoot(), time.time()
+                    frame, t = shoot(), time.monotonic()
                     now = time.monotonic()
                     if now < due - 0.25 / self.c["HZ"]:     # 카메라가 더 빠르면 건너뛴다
                         continue

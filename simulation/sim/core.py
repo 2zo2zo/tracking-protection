@@ -190,7 +190,7 @@ class Sim:
         self.world.move_camera(dt)
         self.crowd.step(dt)
         self.traffic.step(dt)
-        t, w = time.time(), self.world
+        t, w = time.monotonic(), self.world
         self.poses.append((t, w.x, w.y, w.yaw))
         if self.board:
             us = w.ultrasonic(t)

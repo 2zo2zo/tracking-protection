@@ -20,7 +20,7 @@ GOAL_REASONS = ("nearest", "approach")
 
 
 def _t(t):
-    return time.time() if t is None else float(t)
+    return time.monotonic() if t is None else float(t)
 
 
 def _num(v):

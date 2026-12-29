@@ -82,8 +82,8 @@ def test_logger_keeps_original_and_frames(cfg, tmp_path):
     bm.send("cmd", {"t": 1, "vx": None})
     bm.sock.send_string("cmd {깨진")
     cam.sock.send_multipart([b"frame_rear", json.dumps({"t": 5.0}).encode(), b"\xff\xd8jpeg"])
-    end = time.time() + 3
-    while time.time() < end and sum(rec.count.values()) + sum(rec.broken.values()) < 4:
+    end = time.monotonic() + 3
+    while time.monotonic() < end and sum(rec.count.values()) + sum(rec.broken.values()) < 4:
         for r in sub.poll_raw(0.1):
             rec.add(r)
     for x in (rec, sub, cam, bm):
@@ -111,7 +111,7 @@ def test_replay_timing_and_t(cfg, tmp_path, speed):
     sub = Subscriber(cfg, ["odom"])
     pubs = open_ports(cfg, ["motor"])
     time.sleep(2.5)
-    sent, began = Counter(), time.time()
+    sent, began = Counter(), time.monotonic()
     play(items, pubs, cfg["CHANNELS"], speed, sent)
     time.sleep(0.2)
     got = sub.poll_raw()

@@ -43,7 +43,6 @@ class CutIn:
         self._warning = SideWarning(set_led)
         self.side_d = None        # 이번 프레임 초음파 거리 [m]
         self.gap = None           # 로봇 y - 작업자 y [m]. 양수 = 작업자가 로봇 오른쪽(차선 안쪽), 음수 = 왼쪽, None = 이번에 못 잼
-        self.near = False         # 오른쪽 5cm 이내 경고 중 (LED 깜빡임 + 정지)
         self.state = "IDLE"
         self.lane_stop = False    # 차선 유실 정지 (모든 상태보다 우선)
         self.robot_y = None       # 이번 프레임에 쓴 로봇 y (차선을 잠깐 놓치면 추정값, 모르면 None)
@@ -203,7 +202,7 @@ class CutIn:
         None·NaN·무한대·숫자 아닌 값·True/False, 음수 side_d는 못 잰 값으로 본다 (음수 worker_x는 use_rear일 때만 씀).
         반환: Command 또는 None (해제 상태 → PPC 작업자 추종)."""
         self.side_d = side_d
-        self.near = self._warning.update(self.side_d if valid(self.side_d) and self.side_d >= 0 else None)
+        self._warning.update(self.side_d if valid(self.side_d) and self.side_d >= 0 else None)
         self._trk.tick(t)
         c = self._cmd
         if valid(t):
@@ -252,8 +251,6 @@ class CutIn:
             self.rear_why = self._rear.blocked(cmd, self.robot_y, self._ox, self._clock, target)
             if self.rear_why:
                 cmd = Command(None, None, 0.0)
-        if self.near:                                # 옆에 너무 가까움 → 바퀴 정지
-            cmd = Command(None, None, 0.0)
         self._t = t if valid(t) else None
         self._cmd = cmd
         return cmd

@@ -15,7 +15,7 @@
 # 로봇 실행 전 준비
 #   - 카메라는 시작할 때 팬 90, 틸트 10으로 맞춰짐 (이 각도의 보정 파일을 씀). 손으로 돌리면 거리가 틀림
 #   - 키트 설치가 끝난 로봇의 터미널에서 실행 (~/venv가 Raspbot_Lib, hailo_yolo를 찾아 줌)
-#   - 오른쪽 초음파는 라즈베리파이 핀 23/24에 연결. 5cm 이하면 빨간 LED가 깜빡이고 바퀴가 멈춤
+#   - 오른쪽 초음파는 라즈베리파이 핀 23/24에 연결. 5cm 이하면 빨간 LED가 깜빡임 (바퀴는 안 멈춤)
 # 카메라 화면 (로봇): 분홍 선 = 계산으로 찾은 테이프 (양쪽 하나씩), 빨간 선 = 가운데, 노란 박스 = 지금 보는 작업자, 초록 = 다른 사람
 #   하늘색 선과 큰 숫자 = 작업자와 왼쪽 테이프 사이 거리 (20cm 이하면 빨간색)
 #   맨 윗줄 = 하는 일, 둘째 줄 = 움직이거나 안 움직이는 이유 (터미널에는 한글로 나옴)
@@ -32,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
 from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
-                                 SIDE_BEHIND, SIDE_BODY, WARN_DIST)
+                                 SIDE_BEHIND, SIDE_BODY)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import wheel_pwm, wheel_speeds
@@ -64,6 +64,10 @@ def load_calib():
 
 def aim(bot):
     """카메라를 보정한 각도(팬 90, 틸트 10)로 맞춤. 실패하면 끝남."""
+    if "sim.board" in sys.modules:                        # 시뮬레이터에는 smbus가 없음 → 시뮬레이터 카메라를 같은 각도로
+        bot.Ctrl_Servo(1, 90)
+        bot.Ctrl_Servo(2, 10)
+        return
     from camera_pose import initialize_camera_pose
     initialize_camera_pose()
 
@@ -347,16 +351,13 @@ def run(dev):
                     home_y = None
                 blocked = home_y is not None and y is not None and home_y < y and \
                     cut.side_d is not None and cut.side_d <= RETURN_GAP      # 오른쪽 바로 옆에 사람
-                go = home_y is not None and y is not None and not blocked and not cut.near
+                go = home_y is not None and y is not None and not blocked
                 tx, ty, speed, doing = 0.0, home_y, NORMAL_SPEED if go else 0.0, "GO BACK" if go else "WAIT"
             stop = speed == 0 or ty is None or y is None
             dev.wheels([0.0] * 4 if stop else wheel_speeds(tx, ty - y, speed, psi))
 
             tape = "NO TAPE" if not seen else f"tape {robot_d * 100:.0f}cm"
-            if cut.near:
-                why = f"TOO CLOSE: {WARN_DIST * 100:.0f}cm or less on the right, LED on"
-                why_ko = f"오른쪽 {WARN_DIST * 100:.0f}cm 이내에 무언가 있음: 빨간 LED 깜빡임, 바퀴 정지"
-            elif cut.rear_why:
+            if cut.rear_why:
                 why, why_ko = "BACKING STOPPED", f"{cut.rear_why}: 후진 멈춤"
             elif not seen and y is not None:
                 why, why_ko = "TAPE LOST: short, keep going", "테이프를 잠깐 놓침: 추정 위치로 이어 감"
@@ -380,7 +381,7 @@ def run(dev):
                 break
             if key == "r" and cut.active:                 # 기다리지 않고 바로 풀기
                 cut.release()
-            if key == "m" and not cut.active and stop and not cut.near:    # 모터 확인
+            if key == "m" and not cut.active and stop:    # 모터 확인
                 print(f"모터 확인: 모터값 {LOW_PWM}으로 0.5초 전진 (바퀴가 안 돌면 LOW_PWM을 올리거나 모터 전원 확인)", flush=True)
                 dev.wheels([NORMAL_SPEED] * 4)
                 time.sleep(0.5)

@@ -10,7 +10,7 @@ STOP = Command(None, None, 0.0)
 
 
 def _tight(cone_y, y, pad=0.0):
-    """y 줄로 지나가면 라바콘에 너무 가까운지 (오른쪽에 두고 지나갈 때는 초음파 때문에 더 넓게)."""
+    """y 줄로 지나가면 라바콘에 너무 가까운지 (오른쪽에 두고 지나갈 때는 더 넓게)."""
     return -CONE_HIT - pad < y - cone_y < CONE_HIT_SIDE + pad
 
 

@@ -121,6 +121,7 @@ class SideGuard:
         self._held = False         # 방호가 바퀴를 가지고 있는지
         self._at_target = False
         self._blind = False        # 막던 작업자가 카메라에서 사라져, 초음파에 잡힐 때까지 전진하는 중
+        self._lane_lost = False    # 테이프를 놓쳐서 멈춰 있는 중
         self._beside = False       # 초음파로 작업자 옆에 선 것을 확인하고 막는 중
         self._gone_since = None    # 막는 중 초음파에서 작업자가 사라진 시각
         self._target_worker_id = None
@@ -198,7 +199,7 @@ class SideGuard:
                 self._key, self._out = key, self._judge(front, rear, direction, now)
         except (TypeError, ValueError, KeyError, OverflowError, AttributeError) as exc:
             self._out, self._key = self._stop("invalid_input: " + str(exc)), None
-        if (self._worker_loss_since is not None and not self._blind and not self._beside
+        if (self._worker_loss_since is not None and not self._blind and not self._beside and self.why != "no_lane"
                 and (now - self._last_target_seen_t > cfg.GUARD_WORKER_LOSS_GRACE
                      or self._worker_loss_path_length
                      > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL)):
@@ -216,7 +217,7 @@ class SideGuard:
         if self._out is None and self.mode == "NORMAL" and lane_step is not None:
             output = lane_step(direction)
         else:
-            output = self._out
+            output = self._straighten(self._out, front if direction == 1 else None)
         self._last_guard_speed = (
             output[1][0] if isinstance(output, tuple) and len(output) == 2
             and isinstance(output[1], tuple) else 0.0
@@ -227,6 +228,17 @@ class SideGuard:
         )
         self._last_step_t = now
         return output
+
+    @staticmethod
+    def _straighten(out, front):
+        """막으러 전진하는 중에 로봇이 틀어져 있으면 한쪽 바퀴를 늦춰 차선과 나란하게 바로잡음 (각도: 왼쪽 +)."""
+        if out is None or out[1][0] <= 0 or not front or front["robot"]["ok"] is not True:
+            return out
+        psi = float(front["robot"].get("psi_deg") or 0.0)
+        slow = min(cfg.GUARD_TURN_MAX, round(cfg.GUARD_TURN * abs(psi))) if math.isfinite(psi) else 0
+        left, right = (0, slow) if psi > 0 else (slow, 0)      # 왼쪽으로 틀어짐 → 오른쪽 바퀴를 늦춤
+        fl, rl, fr, rr = out[0]
+        return [max(0, fl - left), max(0, rl - left), max(0, fr - right), max(0, rr - right)], out[1]
 
     @staticmethod
     def make_tracking_adapter(mq, cache):
@@ -267,7 +279,9 @@ class SideGuard:
             rear if direction == -1 and -1 in poses else None
         )
         if robot_y is None:
-            return self._stop("no_lane", latch=self._held and not self._right.pending)
+            self._lane_lost = True
+            return self._stop("no_lane", latch=False)        # 안 보이는 동안만 정지. 다시 보이면 이어서 막음
+        lane_back, self._lane_lost = self._lane_lost, False
         robot_y = float(robot_y)
         pose = (front if direction > 0 else rear)["robot"]
         yaw = math.radians(float(pose.get("psi_deg", 0.)))
@@ -310,7 +324,11 @@ class SideGuard:
         if self._target_worker_id is not None:
             locked = next((worker for worker in all_
                            if worker.id == self._target_worker_id), None)
-            if locked is None:
+            if (locked is None and lane_back and not self._blind and not self._right.pending
+                    and 0 < best.distance <= cfg.GUARD_TRIGGER_DISTANCE):
+                # 테이프를 놓친 사이 작업자 번호가 바뀜 → 지금 보이는 작업자로 처음부터 다시 판단
+                self._release()
+            elif locked is None:
                 if not self._start_worker_loss(now, direction):
                     return self._advance_blind(robot_y, [(w.x, w.y) for w in all_]) or self._stop("worker_lost")
                 previous = self._last_target_prediction
@@ -338,6 +356,8 @@ class SideGuard:
                 self._clear_worker_loss()
             else:
                 best = locked
+                if lane_back:
+                    self.pred.reset()                    # 끊긴 동안의 기록을 이어 쓰면 오류로 멈춤
         elif not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
             self.pred.reset()
         if self._target_worker_id is None or best.id == self._target_worker_id:

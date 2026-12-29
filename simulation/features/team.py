@@ -4,8 +4,8 @@
 """
 import importlib
 import sys
-import threading
 import time
+from pathlib import Path
 
 import cv2
 from Raspbot_Lib import Raspbot
@@ -14,11 +14,13 @@ from config import DEFAULT_PATH, load_config
 
 CFG = load_config()
 ROOT = DEFAULT_PATH.parent.parent       # 팀 저장소의 맨 위 폴더
-WHEELS = ("FL", "RL", "FR", "RR")       # Ctrl_Muto의 모터 번호 순서
 
 
 def load(folder, *names):
-    """팀 저장소의 folder에 있는 모듈들. 같은 이름의 simulation 파일(config.py)과 섞이지 않게 부른다."""
+    """팀 저장소의 folder에 있는 모듈들. 같은 이름의 simulation 파일(config.py)과 섞이지 않게 부른다.
+
+    main/control.py처럼 "auto.driving.auto_drive"로 부르는 것은 folder를 "."로 한다.
+    """
     path, ours = str(ROOT / folder), sys.modules.pop("config", None)
     sys.path.insert(0, path)
     try:
@@ -30,9 +32,14 @@ def load(folder, *names):
             sys.modules["config"] = ours
 
 
+def on_virtual_robot():
+    """지금 부르는 Raspbot_Lib가 시뮬레이터의 가상 부품인가. 실물이면 False."""
+    return Path(sys.modules[Raspbot.__module__].__file__).resolve().parent == DEFAULT_PATH.parent / "sim" / "parts"
+
+
 def processor(coordinate, name):
     """팀의 좌표 계산기. 보정값은 sim/calib.py가 가상 카메라의 것으로 바꿔 준다."""
-    return coordinate.CoordinateProcessor(str(ROOT / "coordinate" / CFG["FEATURES"]["CALIB"][name]))
+    return coordinate.CoordinateProcessor(str(ROOT / "coordinate" / CFG["FEATURES"]["CALIB"][name]), rear=name == "rear")
 
 
 class FrontCamera:
@@ -70,26 +77,15 @@ class Robot:
     """바퀴 4개, LED, 부저."""
 
     def __init__(self):
-        self.bot, self.timer = Raspbot(), None
+        self.bot = Raspbot()
 
-    def wheels(self, pwm, seconds=None):
-        """pwm = {"FL", "RL", "FR", "RR"}. seconds가 있으면 그 시간 뒤에 멈춘다."""
-        if self.timer:
-            self.timer.cancel()
-            self.timer.join()
-            self.timer = None
-        for i, name in enumerate(WHEELS):
-            self.bot.Ctrl_Muto(i, int(pwm[name]))
-        if seconds is not None:
-            self.timer = threading.Timer(seconds, self._zero)
-            self.timer.start()
-
-    def _zero(self):
-        for i in range(len(WHEELS)):
-            self.bot.Ctrl_Muto(i, 0)
+    def wheels(self, values):
+        """모터값 4개: 좌전, 좌후, 우전, 우후 (Ctrl_Muto의 번호 순서)."""
+        for i, v in enumerate(values):
+            self.bot.Ctrl_Muto(i, int(v))
 
     def stop(self):
-        self.wheels(dict.fromkeys(WHEELS, 0))
+        self.wheels([0] * 4)
 
     def led(self, on):
         self.bot.Ctrl_WQ2812_ALL(int(on), 0)

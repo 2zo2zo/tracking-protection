@@ -1,6 +1,7 @@
-"""모드2 라인추종만 실행: 팀의 auto/driving/driving.py를 가상 카메라와 가상 모터에 잇는다.
+"""모드2 라인추종만 실행: 팀의 auto/driving/auto_drive.py를 가상 카메라와 가상 모터에 잇는다.
 
-"기능별 실행/모드2 라인추종.bat"이 켠다. 판단은 모두 driving.py(LineTracker)와 cone.py가 한다.
+"기능별 실행/모드2 라인추종.bat"이 켠다. main/control.py의 AUTO에서 방호를 뺀 것과 같다.
+판단은 모두 auto/driving(auto_drive, driving, cone)이 한다.
 화면을 누르고 q = 끝내기
 """
 import threading
@@ -45,56 +46,50 @@ class ConeFinder(threading.Thread):
         self.join(3.0)
 
 
-def lane_robot(res, rear, cone):
-    """좌표 계산 결과 -> driving.py의 입력. x_far = 따라가는 왼쪽 라인이 보이는 가장 먼 거리."""
-    points = res.lane.pts_right if rear else res.lane.pts_left      # 뒤를 보면 왼쪽 라인이 오른쪽에 보인다
-    return {**res.robot, "cone": cone, "x_far": float(points[:, 1].max()) if points is not None and len(points) else None}
-
-
 def main():
-    driving, cone = load("auto/driving", "driving", "cone")
+    auto_drive, cone = load(".", "auto.driving.auto_drive", "auto.driving.cone")
     coordinate = load("coordinate", "coordinate")[0]
-    for name, value in SET["DRIVING"].items():      # 파일은 그대로 두고 실행하는 동안만 바꾼다
-        print(f"driving.py의 {name}: {getattr(driving, name)} 대신 {value}을(를) 씁니다 (config.yaml의 FEATURES: LINE).")
-        setattr(driving, name, value)
-    tracker, robot, window = driving.LineTracker(), Robot(), Window("mode2 line")
+    drive, robot, window = auto_drive.AutoDrive(), Robot(), Window("mode2 line")
     cameras = {1: FrontCamera(), -1: RearCamera()}
     procs = {1: processor(coordinate, "front"), -1: processor(coordinate, "rear")}
-    finder, seen, last = ConeFinder(), 0, time.monotonic()
+    finder, seen = ConeFinder(), 0
     finder.start()
     try:
         while True:
-            side = tracker.direction                    # 진행 방향의 카메라만 본다
-            frame = cameras[side].read()
-            if frame is None:
+            side = drive.tracker.direction              # 1 = 앞으로, -1 = 뒤로
+            frames = {s: c.read() for s, c in cameras.items()}
+            if any(f is None for f in frames.values()):
                 robot.stop()
                 continue
-            finder.ask(side, frame)
+            frame = frames[side]
+            finder.ask(side, frame)                     # 라바콘은 진행 방향만 찾는다
             where, n, boxes = finder.result
             boxes = boxes if where == side else []
-            res = procs[side].process(cone.hide_cones(frame, boxes), None, time.monotonic())
+            results = {s: procs[s].process(cone.hide_cones(f, boxes) if s == side else f, None, time.monotonic())
+                       for s, f in frames.items()}
+            res = results[side]
             # 예전 거리를 다시 넣지 않도록 새로 찾았을 때만 넘긴다 (cone.py의 쓰는 법)
             near = cone.find_cone(boxes, procs[side].H, res.lane, frame.shape, procs[side].img_size) if n != seen else None
             seen = n
-            data = lane_robot(res, side < 0, near)
-            now = time.monotonic()
-            cmd, status = tracker.update(*((data, None) if side > 0 else (None, data)), dt=now - last)
-            last = now
-            robot.wheels(driving.to_pwm(cmd))
+            front, rear = (auto_drive.lane_robot(results[s], s < 0, near if s == side else None) for s in (1, -1))
+            values = drive.step(front, rear)
+            robot.wheels(values)
+            state, alarm = drive.tracker.state, drive.tracker.alarm
 
             y, psi = res.robot["y"], res.robot["psi_deg"]
-            where = f"y {y * 100:+.1f}cm psi {psi:+.1f}" if status.lane_ok else "NO LANE"
+            where = f"y {y * 100:+.1f}cm psi {psi:+.1f}" if res.lane.ok else "NO LANE"
             view = coordinate.draw_on_image(frame.copy(), res.lane, procs[side].H)
             for _, _, (x1, y1, x2, y2) in boxes:
                 cv2.rectangle(view, (x1, y1), (x2, y2), (0, 140, 255), 2)
-            if window.show(view, f"{status.state} {'FRONT' if side > 0 else 'REAR'} {where}") == "q":
+            if window.show(view, f"{state} {'FRONT' if side > 0 else 'REAR'} {where}") == "q":
                 break
-            what = STATES.get(status.state, status.state)
-            if status.state == "HOLD":
-                what += " (라바콘을 비킬 자리가 없음)" if status.alarm and status.lane_ok else " (라인이 안 보임)"
-            window.log((status.state, side), f"{'앞으로' if side > 0 else '뒤로'} | {what} | "
-                       + (f"차로 가운데에서 {y * 100:+.1f}cm, 각도 {psi:+.1f}도" if status.lane_ok else "라인 없음")
-                       + f" | 속도 앞 {cmd.vx:+.2f} 옆 {cmd.vy:+.2f} m/s")
+            what = STATES.get(state, state)
+            if state == "HOLD":
+                what += " (라바콘을 비킬 자리가 없음)" if alarm and res.lane.ok else " (라인이 안 보임)"
+            window.log((state, side), f"{'앞으로' if side > 0 else '뒤로'} | {what} | "
+                       + (f"차로 가운데에서 {y * 100:+.1f}cm, 각도 {psi:+.1f}도" if res.lane.ok
+                          else "라인이 안 보임" if state == "HOLD" else "라인 끝 근처라 반대쪽 카메라로 확인")
+                       + f" | 모터 {values}")
     except KeyboardInterrupt:
         pass
     finally:

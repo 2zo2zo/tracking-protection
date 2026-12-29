@@ -55,42 +55,71 @@ def test_run_code_as_module(tmp_path):
     assert r.stdout.split(" ", 3)[:3] == ["__main__", "7", "['--go']"] and str(tmp_path) in r.stdout, r.stderr
 
 
-GUARD = """
+TEAM = """
 import sys, time
 sys.path.insert(0, {root!r})
-from features.mode2_guard import make_bridge, move_time
-from features.team import load
 import config
-mods = load("avoidance_side", "config", "coordinate_transform", "prediction_side", "cutin_side")
-assert sys.modules["config"] is config and mods[0].__file__ != config.__file__     # 이름이 같은 두 파일이 섞이지 않는다
-bridge, t = make_bridge(*mods), time.monotonic()
-robot = dict(t=t, ok=True, y=0.17, psi_deg=0.0, lane_width=0.59, lane_mode="both")
-def see(distance, enter):
+from features.team import CFG, load
+"""
+
+GUARD = TEAM + """
+import features.mode2_guard as g
+if {real}:
+    g.on_virtual_robot = lambda: False
+module = load(".", "auto.avoidance_side.guard")[0]
+assert sys.modules["config"] is config and module.cfg.__file__ != config.__file__     # 이름이 같은 두 파일이 섞이지 않는다
+guard, t = g.make_guard(module), time.monotonic() - 0.4
+def see(y, vy):
     global t
-    t = robot["t"] = t + 0.1
-    w = dict(t=t, id=1, x=0.6, y=0.30 - distance, distance=distance, will_enter_20cm=enter, valid=True, src="meas")
-    return bridge.update([w], robot, now_ts=t, area_clear=True)
-print(see(0.45, False).control.mode)
-out = see(0.35, True)
-print(out.control.mode, out.control.cmd[1] > 0, 0.1 <= move_time(out, 0.1) <= 0.4)
+    t += 0.1
+    worker = dict(id=1, x=0.45, y=y, vy=vy, src="meas", in_lane=True)
+    return guard.step(dict(t=t, robot=dict(ok=True, y=0.202), workers=[worker]), None, 1, None)
+print(see(-0.15, 0.0), guard.mode)
+out = see(0.02, 0.15)
+print(out[0], guard.mode, guard.why)
 """
 
 
 def test_guard_connects_to_team_code(tmp_path):
+    """로봇과 같은 SideGuard를 부른다: 위험하지 않으면 가만히, 라인 쪽으로 오면 앞으로만 간다."""
     code = tmp_path / "guard.py"
-    code.write_text(GUARD.format(root=str(ROOT)), encoding="utf-8")
-    r = run_code(code)
-    assert r.stdout.split() == ["NORMAL", "CUT_IN", "True", "True"], r.stdout + r.stderr
+    code.write_text(GUARD.format(root=str(ROOT), real=False), encoding="utf-8")
+    out = run_code(code)
+    assert "None NORMAL\n[7, 7, 7, 7] CUT_IN guard_move" in out.stdout, out.stdout + out.stderr
 
 
-def test_line_reads_the_right_side():
-    """후방 카메라에서는 따라가는 왼쪽 라인이 오른쪽에 보인다."""
-    code = ("import sys; sys.path[:0] = [r'%s', 'sim/parts']; from types import SimpleNamespace as N; import numpy as np\n"
-            "from features.mode2_line import lane_robot\n"
-            "lane = N(pts_left=np.array([[0, 1.5]]), pts_right=np.array([[0, 0.7]]))\n"
-            "print(*(lane_robot(N(robot={'y': 0.1}, lane=lane), rear, None)['x_far'] for rear in (False, True)))" % ROOT)
-    r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-    assert r.stdout.split() == ["1.5", "0.7"], r.stderr
+def test_guard_keeps_team_lock_on_real_robot(tmp_path):
+    """실물 로봇에서는 팀 설정의 확인 칸을 채우지 않아, 팀의 잠금이 그대로 걸린다."""
+    code = tmp_path / "guard.py"
+    code.write_text(GUARD.format(root=str(ROOT), real=True), encoding="utf-8")
+    out = run_code(code)
+    assert "[0, 0, 0, 0] STOP physical_guard_not_verified" in out.stdout, out.stdout + out.stderr
+
+
+def test_line_connects_to_team_code(tmp_path):
+    code = tmp_path / "line.py"
+    code.write_text(TEAM.format(root=str(ROOT)) + """
+import features.mode2_line, features.team
+assert features.team.on_virtual_robot()
+auto, cone = load(".", "auto.driving.auto_drive", "auto.driving.cone")
+drive, values = auto.AutoDrive(), None
+for _ in range(15):
+    time.sleep(0.03)
+    front = dict(ok=True, y=0.145, psi_deg=0.0, lane_width=0.59, x_far=1.7, cone=None, t=time.monotonic())
+    values = drive.step(front, {**front, "y": -0.145})
+print(drive.tracker.state, min(values) > 10, callable(cone.find_cone), callable(cone.hide_cones))
+""", encoding="utf-8")
+    out = run_code(code)
+    assert "DRIVE True True True" in out.stdout, out.stdout + out.stderr
+
+
+def test_calibration_files_exist_and_are_virtual():
+    """팀이 보정 파일의 이름을 바꾸면 여기서 알 수 있다. 시뮬레이터에서는 이 이름이 가상 카메라의 값으로 바뀐다."""
+    cfg, team = load_config(), ROOT.parent
+    names = cfg["FEATURES"]["CALIB"]
+    assert all((team / "coordinate" / n).is_file() and cfg["SIM"]["PARTS"]["CALIB_FILES"][n] == camera for camera, n in names.items())
+    options = RUN["follow"]["OPTIONS"]
+    assert options[options.index("--floor") + 1] == "coordinate/" + names["front"]
 
 
 def test_start_key_is_pressed_once():

@@ -121,11 +121,12 @@ def check_lane_motion(robot, cut, cmd=ZERO, target=None, *, world_x=None):
         require_in_lane(None if world_x is None else world_x+tx, ty,
                         envelope, "target_outside_detected_lane")
     if tuple(cmd) != ZERO:
-        if cmd[1] or cmd[2]:
-            raise ValueError("non_longitudinal_guard_command")
+        if cmd[2]:
+            raise ValueError("yaw_guard_command_unsupported")
         sx, sy = cmd_speed(cmd)
         a = math.radians(finite(robot["psi_deg"]))
-        # Convert chassis-axis PWM nominal displacement to the lane frame.
+        # Convert a calibrated axis pulse to the lane frame before checking
+        # the next footprint; lateral motion remains bounded by both tape edges.
         dx = (sx*math.cos(a)-sy*math.sin(a))*cfg.DT
         dy = (sx*math.sin(a)+sy*math.cos(a))*cfg.DT
         require_in_lane(None if world_x is None else world_x+dx, ry+dy,
@@ -1546,12 +1547,20 @@ def resolve_local_person_weights(value):
 
 
 def default_person_weights():
-    # Search only the conventional COCO person model name in known locations.
-    for directory in (REPO_ROOT, REPO_ROOT / "dataset", REPO_ROOT / "models",
-                      HERE, Path.cwd(), Path.home()):
-        p = directory / "yolov8n.pt"
-        if p.is_file():
-            return p.resolve()
+    directories = (
+        REPO_ROOT,
+        REPO_ROOT / "simulation" / "models",
+        REPO_ROOT / "dataset",
+        REPO_ROOT / "models",
+        HERE,
+        Path.cwd(),
+        Path.home(),
+    )
+    for filename in ("yolov8n.pt", "yolov8n.onnx"):
+        for directory in directories:
+            p = directory / filename
+            if p.is_file():
+                return p.resolve()
     return None
 
 
@@ -1608,8 +1617,18 @@ def vnc_guard_launch(args):
                 print(f"로컬 사람 인식 모델: {local}", flush=True)
                 weights = local
             else:
-                value = input("사람 인식 모델 경로(.pt/.onnx), Enter=차선만 확인: ").strip()
-                weights = resolve_local_person_weights(value.strip('"')) if value else None
+                value = input(
+                    "사람 인식 모델 경로(.pt/.onnx), LANE=차선만 확인, Enter=종료: "
+                ).strip()
+                if value.upper() == "LANE":
+                    weights = None
+                elif value:
+                    weights = resolve_local_person_weights(value.strip('"'))
+                else:
+                    raise ValueError(
+                        "사람 인식 모델이 없어 종료합니다. --weights로 모델을 지정하거나 "
+                        "차선 전용 확인은 --lane-only를 사용하세요."
+                    )
         if weights is not None and not has_module("ultralytics"):
             raise ValueError("ultralytics가 없어 사람 인식 시험을 할 수 없습니다.")
         preview.weights = None if weights is None else str(weights)

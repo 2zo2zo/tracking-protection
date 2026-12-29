@@ -622,13 +622,13 @@ def open_camera(which, args):
 
 
 def read_camera(c):
-    # Timestamp here bounds local processing, not the sensor exposure age.
-    t=time.monotonic()
     if hasattr(c,'capture_array'):
         frame=c.capture_array('main')
     else:
         ok,frame=c.read()
         if not ok: raise RuntimeError('camera read failed')
+    # This is the local frame-receipt time, not the sensor exposure timestamp.
+    t=time.monotonic()
     if frame is None or frame.ndim!=3 or frame.shape[2]!=3:
         raise RuntimeError('invalid camera image')
     return frame,t
@@ -2039,7 +2039,12 @@ def main():
     p.add_argument('--weights',help='Local installed YOLO detection model path')
     p.add_argument('--person-class',type=int,default=0)
     p.add_argument('--confidence',type=float,default=.25)
-    p.add_argument('--imgsz',type=int,default=640,help='YOLO inference size; increase for small/far workers')
+    p.add_argument(
+        '--imgsz',
+        type=int,
+        default=320,
+        help='YOLO inference size; smaller values reduce latency, verify worker detection',
+    )
     p.add_argument('--side',choices=('left','right'),default='left',help='Preview traffic side only; drive uses real config')
     p.add_argument('--motor-ids',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed motor IDs in wheel order')
     p.add_argument('--wheel-signs',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed forward polarity per wheel')

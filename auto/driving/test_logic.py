@@ -148,7 +148,7 @@ class FixedPwm:
                 return
 
 
-class Shuttle(driving.LineTracker):
+class Shuttle(driving.LineCore):
     """선 끝 END 앞까지 전진하고, 후진으로 출발한 곳까지 돌아오기를 반복. 후진할 때도 전방 카메라로 옆 위치와 헤딩을 잰다.
     뒤쪽은 못 본다. 끝에서 약 50 cm 안쪽은 선이 안 보이므로, 배워 둔 쏠림 보정만으로 똑바로 지나간다."""
     END, BLIND = 0.30, 0.65                  # 돌아설 거리, 선을 놓쳐도 계속 갈 거리 [m]
@@ -198,7 +198,7 @@ class Shuttle(driving.LineTracker):
         return cmd, st
 
 
-class ConeTracker(driving.LineTracker):
+class ConeTracker(driving.LineCore):
     """라바콘을 피하는 동안 라인이 안 보여도 멈추지 않는다. 비킨 양을 세어 두었다가 그만큼 되돌아가며 라인을 찾는다.
     안 보이는 채로 가는 거리에는 상한이 있고, 넘으면 평소대로 HOLD(정지)."""
     LEAN, LEAN_MAX, LEARN = 0.0, 5.0, 30                # 12-29 실차: 헤딩 0도로 가면 전진은 오른쪽, 후진은 왼쪽으로 초당 약 1.5 cm (3~4도) 비스듬히 감.
@@ -249,7 +249,7 @@ class ConeTracker(driving.LineTracker):
                 hidden = self.near_cone[0]
                 seen = {"ok": True, "y": y, "psi_deg": 0.0, "lane_mode": "both",
                         "cone": {"dist": max(0.0, min(hidden, driving.AVOID_DIST)), "dy": self.near_cone[1] - y}}
-        driving.A_D = 0.03 if self._avoiding else self.FAR
+        self.a_d = 0.03 if self._avoiding else self.FAR
         if seen is robot and ok and not robot.get("blind"):       # 지어낸 값(헤딩 0)에는 적용하지 않음
             y = robot["y"]
             if self._y is not None and robot.get("lane_mode") != "both":
@@ -499,19 +499,6 @@ def near_detector():
     return Near
 
 
-def hide_shape(frame, dets):
-    """cone.hide_cones 대신, 네모칸 전체가 아니라 라바콘 모양(위가 좁음)만 가려 옆의 라인을 덜 지운다."""
-    import cv2
-    import numpy as np
-    out = frame.copy()
-    for _, _, (x1, y1, x2, y2) in dets:
-        w, h, m, c = x2 - x1, y2 - y1, 0.06 * max(x2 - x1, y2 - y1), (x1 + x2) / 2
-        top, foot = 0.2 * w + m, y2 - 0.15 * h
-        cv2.fillPoly(out, [np.int32([(x1 - m, y2 + m), (x2 + m, y2 + m), (x2 + m, foot), (c + top, y1 - m),
-                                     (c - top, y1 - m), (x1 - m, foot)])], (114, 114, 114))
-    return out
-
-
 def use_x_far():
     """CoordinateProcessor 가 선 끝까지의 거리 x_far 도 주고, 더 가까운 바닥(10 cm 부터)까지 보게 한다."""
     import coordinate
@@ -581,7 +568,7 @@ def use_cone():
             self.missed = 0 if dets else self.missed + 1
             if dets or self.missed > 3:
                 self.boxes = dets
-            hidden = hide_shape(frame, self.boxes)
+            hidden = cone.hide_cones(frame, self.boxes)
             res = super().process(hidden, None)
             self.lost = 0 if res.robot["ok"] else self.lost + 1
             if self.lost == 5:                           # 계속 놓치기 시작한 순간 한 번
@@ -784,7 +771,7 @@ def check():
             for seed in range(20):
                 r = MeasuredRobot(-e, psi, seed=seed, **kw)      # e < 0 : 목표보다 라인에서 멂
                 test_gain.to_pwm = FixedPwm(r.drive, lambda: r.drive(0, 0, 0), lambda: r.t, r.sleep)
-                rows, reason = test_gain.run(r.read, r.send, driving.LineTracker(speed=V_X), 20, 1.0, lambda: r.t)
+                rows, reason = test_gain.run(r.read, r.send, driving.LineCore(speed=V_X), 20, 1.0, lambda: r.t)
                 err = abs(0.14 - r.y) * 100, abs(math.degrees(r.psi))
                 tries.append((reason == "거리 끝" and err[0] < 3 and err[1] < 5, *err, rows[-1]["t"]))
             good = sum(t[0] for t in tries)
@@ -886,7 +873,9 @@ def main():
         ap.error("--gap 은 0.01 ~ 0.05, --near 는 0.30 ~ 0.60 [m] 사이로")
     # 라바콘만 살짝 피해 가게 여유를 줄임 (driving.py 는 틈 0.05, 지나간 뒤 0.20 더 감). 끝의 -0.02: 콘 대각선 반폭으로 셈한 자리보다 2 cm 일찍 돌아와도 바닥판(반폭 4 cm)은 지남
     driving.CONE_GAP, driving.PATH_MARGIN, driving.AVOID_DIST, driving.PASS_EXTRA = a.gap, a.gap / 2, a.near, -0.02
+    driving.SPEED, driving.A_D, driving.PASS_BACK, driving.LOOK_MORE = 0.15, 0.03, -0.02, -0.04      # 이 시험은 예전 값으로 확인했음
     driving.BLIND_X = driving.ROBOT_HALF_L + driving.CONE_HALF + a.near
+    driving.A_PSI, driving.B_PSI = math.radians(5), math.radians(2)
     if a.cone or a.check == "cone":
         # 제자리 회전은 한 번에 6도쯤 돌아서, 작은 오차까지 맞추려 하면 좌우로 계속 왔다 갔다 함 (12-29 실차)
         driving.A_PSI, driving.B_PSI = math.radians(7), math.radians(3.5)
@@ -894,7 +883,7 @@ def main():
         return check() if a.check == "line" else check_cone()
     if a.pulse:
         return pulse_test(a.pulse)
-    test_gain.LineTracker = ConeTracker if a.cone else lambda: driving.LineTracker(speed=V_X)
+    test_gain.LineTracker = ConeTracker if a.cone else lambda: driving.LineCore(speed=V_X)
     if a.cone or a.shuttle is not None:
         # 8도까지 틀어져도 제자리 회전으로 고쳐지는 것을 실차에서 확인 (12-28). 라바콘 모드는 라인을 못 본 동안 더 돌 수 있어 늘림
         test_gain.GROW_PSI = 12.0 if a.cone else 9.0
@@ -909,7 +898,6 @@ def main():
     if "--drive" in rest:
         from mecanum import drive, stop
         test_gain.to_pwm = FixedPwm(drive, stop)
-        driving.PWM_MIN = PWM_X              # test_gain 의 "미측정" 검사 통과용. 이 시험의 PWM 계산에는 안 쓰임
     sys.argv = [sys.argv[0], *rest]
     load_coordinate()
     if a.shuttle is not None:

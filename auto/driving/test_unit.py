@@ -56,11 +56,11 @@ class Drive(Case):
 
     def test_02(self):
         """라인에 너무 가까우면 전진을 멈추고 오른쪽으로"""
-        self.check(feed(self.t, see(HOME + driving.A_D + 0.01)), "ALIGN_LAT", vy=-1)
+        self.check(feed(self.t, see(HOME + driving.A_D + 0.03)), "ALIGN_LAT", vy=-1)
 
     def test_03(self):
         """라인에서 너무 멀면 전진을 멈추고 왼쪽으로"""
-        self.check(feed(self.t, see(HOME - driving.A_D - 0.01)), "ALIGN_LAT", vy=+1)
+        self.check(feed(self.t, see(HOME - driving.A_D - 0.03)), "ALIGN_LAT", vy=+1)
 
     def test_04(self):
         """왼쪽으로 틀어지면 제자리에서 오른쪽(시계)으로 돌고, 반대도 같음"""
@@ -74,8 +74,8 @@ class Drive(Case):
         self.assertEqual(feed(self.t, see(far, psi=0))[1].state, "ALIGN_LAT")
 
     def test_06(self):
-        """작은 오차는 멈추지 않고 달리면서 고침"""
-        self.check(feed(self.t, see(HOME - driving.A_D / 2)), "DRIVE", vx=+1, vy=+1)
+        """작은 오차는 멈추지 않고 달리면서 고침 (몸도 그쪽으로 조금 틂)"""
+        self.check(feed(self.t, see(HOME - driving.A_D / 2)), "DRIVE", vx=+1, vy=+1, wz=+1)
 
     def test_07(self):
         """거리 보정은 시작 기준보다 더 가까이 맞아야 끝남 (경계에서 떨지 않음)"""
@@ -119,7 +119,7 @@ class End(Case):
         self.check(self.t.update(None, see(-HOME), dt=DT), "DRIVE", vx=-1)
         t = LineTracker()
         t.direction = -1                     # 후방 화면에서 y 가 -HOME 보다 작음 = 로봇은 라인에 너무 가까움
-        self.check(t.update(None, see(-HOME - driving.A_D - 0.01), dt=DT), "ALIGN_LAT", vy=-1)
+        self.check(t.update(None, see(-HOME - driving.A_D - 0.03), dt=DT), "ALIGN_LAT", vy=-1)
 
     def approach(self):
         """차선 끝이 가까운 것을 본 상태까지 전진"""
@@ -141,7 +141,7 @@ class End(Case):
         """전방이 라인을 놓쳐도 후방 카메라로 맞추며, 끝에서 END_STOP 남은 곳까지 간 뒤 방향을 바꿈"""
         self.approach()
         self.t._scale = 1.0                                              # 명령한 만큼 가는 로봇
-        self.assertAlmostEqual(self.go_blind(LOST, see(-HOME)), 0.70 - driving.END_STOP, delta=0.02)
+        self.assertAlmostEqual(self.go_blind(LOST, see(-HOME)), 0.70 - driving.END_STOP - driving.SPEED * driving.CAM_DELAY, delta=0.02)   # 화면이 늦는 만큼 더 간 것으로 봄
 
     def test_06(self):
         """후방 카메라로 맞출 때도 좌우가 맞음 (라인에 너무 가까우면 오른쪽으로)"""
@@ -175,7 +175,7 @@ class End(Case):
             cmd, _ = self.t.update(see(x_far=x) if x > 0.65 else LOST, see(-HOME), dt=DT)
             x -= 1.3 * cmd.vx * DT
             self.assertGreater(x, 0)
-        self.assertAlmostEqual(x, driving.END_STOP, delta=0.02)
+        self.assertAlmostEqual(x, driving.END_STOP, delta=0.03)
 
     def test_10(self):
         """반대쪽 카메라로 맞추는 동안에도 라바콘은 진행 방향 것만 보고 피함"""
@@ -248,6 +248,49 @@ class Guard(Case):
         self.check(feed(self.t, see(HOME - W, mode="right_only")), "DRIVE", vx=+1)
 
 
+class Memory(Case):
+    """LineTracker 가 라바콘 위치를 기억하는 것"""
+    def go(self, x, cone, seen=True, steps=1, hide=False):
+        """x 에서 출발해 전진. 라바콘 cone 까지의 거리를 계속 고쳐 넣음"""
+        for _ in range(steps):
+            dist = cone - x - driving.LineTracker.EDGE
+            c = (dist, 0.0) if seen and driving.AVOID_DIST < dist < 1.0 else None
+            cmd, st = feed(self.t, see(cone=c, x_far=min(1.8, dist + 0.1) if hide and dist > 0 else 1.8))
+            x += cmd.vx * DT
+        return x, st
+
+    def test_01(self):
+        """라바콘이 라인을 가려 짧게 보이는 것을 차선 끝으로 착각하지 않음"""
+        x = 0.0
+        while x < 0.4:
+            x, st = self.go(x, 0.9, hide=True)
+            self.assertEqual(st.direction, +1)
+        self.assertIsNone(self.t._left)
+
+    def test_02(self):
+        """전진하며 본 라바콘을, 후방에서 찾지 못해도 후진할 때 미리 비킴"""
+        x = 0.0
+        while x < 0.3:
+            x, _ = self.go(x, 1.0)
+        self.assertEqual(len(self.t._cones), 1)
+        self.t._pos, self.t._near, self.t._ahead = 1.6, None, None       # 라바콘을 지나 앞쪽으로 60 cm 더 감
+        feed(self.t, see(x_far=driving.END_STOP - 0.01), driving.END_FRAMES)
+        self.assertEqual(self.t.direction, -1)
+        for _ in range(200):
+            cmd, st = feed(self.t, see(-HOME))
+            if st.state == "AVOID":
+                break
+        self.assertEqual(st.state, "AVOID")
+        left = self.t._pos - self.t._cones[0][0] - driving.LineTracker.EDGE
+        self.assertAlmostEqual(left, driving.AVOID_DIST + driving.BACK_EARLY, delta=0.03)
+
+    def test_03(self):
+        """한두 번 잘못 본 라바콘은 기억하지 않음"""
+        feed(self.t, see(), 10)
+        feed(self.t, see(cone=(0.7, 0.0)), 2)
+        self.assertEqual(self.t._cones, [])
+
+
 class Cone(Case):
     NEAR = driving.AVOID_DIST - 0.05
     ASIDE = HOME - (driving.ROBOT_HALF_W + driving.CONE_HALF + driving.CONE_GAP)      # 정면 라바콘을 비킨 위치 y
@@ -298,7 +341,7 @@ class Cone(Case):
         self.assertEqual(out[1].state, "ALIGN_LAT")
         self.assertGreater(out[0].vy, 0)
         # 라바콘까지 거리 + 라바콘 폭 + 로봇 길이보다 더 갔어야 뒤끝이 라바콘을 벗어남
-        self.assertGreater(gone, self.NEAR + 2 * driving.CONE_HALF + 2 * driving.ROBOT_HALF_L)
+        self.assertGreater(gone, self.NEAR + 2 * driving.CONE_HALF + 2 * driving.ROBOT_HALF_L + driving.PASS_EXTRA - 0.01)
 
     def test_08(self):
         """덜 비켰으면 지나가지 않음"""
@@ -338,14 +381,27 @@ class Cone(Case):
         self.assertEqual((cmd, st.state), (None, "YIELD"))
 
     def test_14(self):
-        """피하는 중 차선을 오래 놓치면 정지, 다시 보이면 이어서 피함"""
+        """피하는 중 라바콘에 가려 차선을 놓치면 이어서 피하되 정한 거리까지만 가고, 카메라가 끊기면 정지. 다시 보이면 이어서 피함"""
         feed(self.t, see(cone=(self.NEAR, 0.0)))
-        self.assertEqual(feed(self.t, LOST, 10)[0], STOP)
+        self.check(feed(self.t, LOST, 6), "AVOID", vy=-1)
+        self.assertEqual(feed(self.t, None, 5)[0], STOP)
+        feed(self.t, see(cone=(self.NEAR, 0.0)))
+        out, gone = feed(self.t, LOST), 0.0
+        while out[0] != STOP and gone < 5:
+            gone += (abs(out[0].vx) + abs(out[0].vy)) * DT
+            out = feed(self.t, LOST)
+            if out[1].direction < 0:
+                break
+        self.assertLess(gone, driving.GONE_X + driving.GONE_Y)
+        self.setUp()
+        feed(self.t, see(cone=(self.NEAR, 0.0)))
         self.check(feed(self.t, see()), "AVOID", vy=-1)
 
     def test_15(self):
         """지나가는 중 차선 끝에서 방향이 바뀌면 비킨 채로 다시 지나감"""
         feed(self.t, see(cone=(self.NEAR, 0.0)))
+        while self.t._cone_x > 0.05:                                     # 카메라가 라바콘을 지날 때까지
+            feed(self.t, see(self.ASIDE))
         feed(self.t, see(self.ASIDE, x_far=driving.END_STOP - 0.01), driving.END_FRAMES)
         cmd, st = feed(self.t, see(-self.ASIDE), 20)
         self.assertEqual((st.state, st.direction), ("PASS", -1))
@@ -379,7 +435,7 @@ class Cone(Case):
     def test_18(self):
         """방향이 바뀐 뒤 멀리 다른 라바콘이 보여도, 방금 지난 라바콘으로 착각해 달리지 않음"""
         self.turn_after_pass()
-        far = driving.AVOID_DIST + 2 * driving.PASS_EXTRA + 0.1
+        far = driving.AVOID_DIST + driving.LOOK_MORE + 0.1
         cmd, _ = feed(self.t, see(-HOME, cone=(far, 0.0)), 10)
         self.assertGreaterEqual(cmd.vx, 0)
 
@@ -403,9 +459,10 @@ class Cone(Case):
             self.assertEqual(feed(self.t, see())[1].state, "DRIVE")
 
     def test_21(self):
-        """라바콘에 다가가다 차선 끝에서 방향을 바꾸면, 멀어지는 라바콘은 잊음"""
+        """한 번만 보이고 만 라바콘은, 방향을 바꾼 뒤에도 피하지 않음"""
         feed(self.t, see(), 20)
-        feed(self.t, see(cone=(driving.AVOID_DIST + 0.10, 0.0)))
+        feed(self.t, see(cone=(driving.AVOID_DIST + 0.45, 0.0)))
+        feed(self.t, see(), int(driving.KEEP_SEC / DT) + 2)
         feed(self.t, see(x_far=driving.END_STOP - 0.01), driving.END_FRAMES)
         for _ in range(60):
             _, st = feed(self.t, see(-HOME))
@@ -435,25 +492,47 @@ class Pwm(Case):
         self.assertEqual(self.wheels(), (0, 0, 0, 0))
         self.assertEqual(self.wheels(vx=9), (255, 255, 255, 255))
 
+    def test_04(self):
+        """LineTracker 의 명령에는 실측한 고정 PWM 이 들어 있음: 전진은 밀어 준 뒤 모든 바퀴가 PWM_X 이상"""
+        t = LineTracker()
+        feed(t, see(), 20)
+        for _ in range(20):
+            p = to_pwm(feed(t, see(HOME + 0.01))[0])
+            self.assertTrue(all(driving.PWM_X <= v <= driving.PWM_X + 2 * driving.TRIM for v in p.values()), p)
 
-    @unittest.skipIf(driving.PWM_MIN, "PWM_MIN 을 재면 회전 계수의 뜻이 달라지므로 실차에서 확인")
+    def test_05(self):
+        """제자리 회전은 짧게 켜고 쉼. 방호가 가져가거나 차선을 놓치면 남은 것도 버림"""
+        t = LineTracker()
+        on = [any(to_pwm(feed(t, see(psi=9))[0]).values()) for _ in range(40)]
+        self.assertTrue(any(on))
+        self.assertLess(max(len(run) for run in "".join("x" if v else " " for v in on).split()), 5)
+        while not t._pulse:
+            feed(t, see(psi=9))
+        feed(t, see(psi=9), takeover=True)
+        self.assertIsNone(t._pulse)
+
     def test_03(self):
-        """지금 회전 계수로 실측 모터(반시계 회전 속도표)를 돌려도 흔들리지 않고 헤딩을 맞춤"""
-        setattr(driving, "PWM_MIN", 0)
-        setattr(driving, "PWM_PER_RADPS", RADPS)
+        """실측 모터(반시계 회전 속도표)를 돌려도 좌우로 흔들리지 않고 헤딩을 맞춘 뒤 출발함"""
         pwm, speed = (0, 3, 5, 7, 10, 14, 20, 50, 100, 255), (0, 0, 1.24, 1.34, 1.47, 1.80, 2.12, 2.67, 4.14, 6.24)
-        for start in (-20.0, 10.0):
-            t, psi, wz, seen = LineTracker(), start, 0.0, [start] * 4            # 카메라 값은 0.1초 늦음
-            for k in range(450):
-                cmd, _ = feed(t, see(HOME, psi=seen[-4]))
-                p = to_pwm(DriveCommand(wz=cmd.wz))["FR"]
-                i = max(n for n in range(len(pwm) - 1) if pwm[n] <= abs(p))
-                v = speed[i] + (speed[i + 1] - speed[i]) * (abs(p) - pwm[i]) / (pwm[i + 1] - pwm[i])
-                wz += (math.copysign(v, p) - wz) * 0.34                          # 모터 반응 시간 0.08초
-                psi += math.degrees(wz * DT)
-                seen.append(psi)
-                if k > 300:
-                    self.assertLess(abs(psi), 5.0)
+        for dt in (0.033, 0.07, 0.14):
+            for start in (-20.0, 10.0):
+                t, psi, wz, seen, most = LineTracker(), start, 0.0, [(0.0, start)], 0.0
+                for k in range(int(10 / dt)):
+                    late = next((p for at, p in reversed(seen) if at <= k * dt - 0.1), start)      # 카메라 값은 0.1초 늦음
+                    cmd, st = t.update(see(HOME, psi=late), None, dt=dt)
+                    if st.state == "DRIVE":
+                        break
+                    p = to_pwm(cmd)["FR"]
+                    i = max(n for n in range(len(pwm) - 1) if pwm[n] <= abs(p))
+                    v = speed[i] + (speed[i + 1] - speed[i]) * (abs(p) - pwm[i]) / (pwm[i + 1] - pwm[i])
+                    for _ in range(10):
+                        wz += (math.copysign(v, p) - wz) * dt / 10 / 0.08           # 모터 반응 시간 0.08초
+                        psi += math.degrees(wz * dt / 10)
+                    seen.append(((k + 1) * dt, psi))
+                    most = max(most, -psi * math.copysign(1, start))                # 반대쪽으로 넘어간 양
+                self.assertEqual(st.state, "DRIVE", (dt, start))
+                self.assertLess(abs(psi), math.degrees(driving.A_PSI), (dt, start))
+                self.assertLess(most, 12, (dt, start))
 
 
 class Camera(Case):

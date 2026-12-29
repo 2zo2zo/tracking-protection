@@ -5,7 +5,7 @@
 ## 1. 준비
 
 - [ ] 카메라 보정 파일: 전방 `coordinate/calib_front.npz`, 후방 `coordinate/calib_rear.npz`
-- [ ] `driving.py`에 `PWM_MIN`과 속도 계수 입력 ([test_pwm.md](test_pwm.md), [test_speed.md](test_speed.md))
+- [ ] 바퀴 PWM은 `driving.py`의 실측값(`PWM_X` 등)을 쓰므로 따로 넣을 것 없음
 - [ ] 로봇에 `raspbot_setup`, `numpy`, `opencv-python` 설치
 - [ ] 모터나 카메라를 쓰는 다른 프로그램 종료
 - [ ] 앞을 1.7 m 이상 비우기. **옆에 사람이 서서 바로 들어 올리거나 Ctrl+C를 누를 수 있게** 준비
@@ -58,9 +58,9 @@ python3 auto/driving/test_gain.py --drive --gain 0.75
 |---|---|
 | 좋습니다 | 같은 게인으로 **3번 더** 확인. 오른쪽으로 비켜 놓은 출발과 헤딩을 5° 튼 출발도 시험 |
 | 출렁입니다 | 0.75배로 낮춰 다시 |
-| 느립니다 | `PWM_MIN`이 맞는지 보고, 맞으면 1.25배로 다시. 그보다 더 올리지 않기 |
+| 느립니다 | `PWM_Y`, `PWM_W`가 맞는지 보고, 맞으면 1.25배로 다시. 그보다 더 올리지 않기 |
 | 반대로 움직였을 수 있음 | 2번 부호 확인, 모터 배선과 바퀴 번호 확인 |
-| 거의 안 움직임 | `PWM_MIN` 다시 재기 |
+| 거의 안 움직임 | `PWM_Y`, `PWM_W`를 올려 보기 |
 | 차선을 놓침 | 카메라 각도, 조명, 테이프 색 (`coordinate.py tune`) |
 
 배율이 1이 아닌 게인으로 "좋습니다"가 나오면 `driving.py`에 넣을 값 4개도 출력됩니다. 직접 적습니다.

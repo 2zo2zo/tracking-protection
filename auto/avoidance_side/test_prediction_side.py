@@ -523,6 +523,58 @@ class TestSideGuardTargetLock(unittest.TestCase):
         self.assertEqual(guard._target_worker_id, 11)
         self.assertEqual(guard.why, "worker_temporarily_unseen")
 
+    def test_new_id_is_reacquired_only_with_unique_nearby_measurement(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        observed = self.frame(100.0, [
+            dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        # The robot's measured command moves it 7.5 mm during this interval.
+        reassociated = self.frame(100.05, [
+            dict(id=12, x=.4885, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", side_effect=(100.0, 100.05)):
+            guard.step(observed, None, 1, None)
+            continued = guard.step(reassociated, None, 1, None)
+
+        self.assertGreater(continued[0][0], 0)
+        self.assertEqual(guard._target_worker_id, 12)
+
+    def test_new_id_reassociation_stops_when_ambiguous_or_far(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        cases = (
+            [
+                dict(id=12, x=.4885, y=.05, vy=0., src="meas", in_lane=True),
+                dict(id=13, x=.4985, y=.05, vy=0., src="meas", in_lane=True),
+            ],
+            [
+                dict(id=12, x=.3885, y=.05, vy=0., src="meas", in_lane=True)
+            ],
+        )
+        for workers in cases:
+            with self.subTest(workers=workers):
+                guard = SideGuard()
+                observed = self.frame(100.0, [
+                    dict(id=11, x=.496, y=.05, vy=0., src="meas",
+                         in_lane=True)
+                ])
+                changed_id = self.frame(100.05, workers)
+                with patch.multiple(cfg, **self.verification), \
+                        patch("guard.time.monotonic",
+                              side_effect=(100.0, 100.05)):
+                    guard.step(observed, None, 1, None)
+                    stopped = guard.step(changed_id, None, 1, None)
+
+                self.assertEqual(stopped[0], [0, 0, 0, 0])
+                self.assertEqual(guard.why, "worker_reacquire_ambiguous")
+                self.assertFalse(guard.cut.fault)
+                self.assertEqual(guard._target_worker_id, 11)
+
     def test_worker_dropout_grace_and_travel_limits_stop(self):
         from unittest.mock import patch
         from guard import SideGuard

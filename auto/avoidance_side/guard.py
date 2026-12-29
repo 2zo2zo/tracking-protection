@@ -282,11 +282,27 @@ class SideGuard:
             locked = next((worker for worker in all_
                            if worker.id == self._target_worker_id), None)
             if locked is None:
-                return self._continue_lost_target(
-                    now, direction, robot_y,
-                    other_workers=[(worker.x, worker.y) for worker in all_]
-                )
-            best = locked
+                if not self._start_worker_loss(now, direction):
+                    return self._stop("worker_lost")
+                if not all_:
+                    return self._continue_lost_target(now, direction, robot_y)
+                previous = self._last_target_prediction
+                expected_x = previous.worker_position[0] - self._worker_loss_travel
+                matches = [
+                    worker for worker in all_
+                    if math.hypot(
+                        worker.x - expected_x,
+                        worker.y - previous.worker_position[1]
+                    ) <= cfg.GUARD_WORKER_REACQUIRE_RADIUS
+                ]
+                if len(matches) != 1:
+                    return self._stop("worker_reacquire_ambiguous", latch=False)
+                best = matches[0]
+                self._target_worker_id = best.id
+                self.pred.worker_id = best.id
+                self._clear_worker_loss()
+            else:
+                best = locked
         elif not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
             self.pred.reset()
         if self._target_worker_id is None or best.id == self._target_worker_id:
@@ -336,6 +352,25 @@ class SideGuard:
         self._worker_loss_direction = None
         self._worker_loss_travel = 0.0
 
+    def _start_worker_loss(self, now, direction):
+        if (self._last_target_prediction is None
+                or self._last_target_seen_t is None):
+            return False
+        if self._worker_loss_since is None:
+            self._worker_loss_since = now
+            self._worker_loss_direction = direction
+            elapsed = max(0.0, now - self._last_target_seen_t)
+            self._worker_loss_travel = self._last_guard_speed * min(
+                elapsed, cfg.GUARD_WORKER_LOSS_GRACE
+            )
+        age = now - self._last_target_seen_t
+        return (
+            direction == self._worker_loss_direction
+            and 0 <= age <= cfg.GUARD_WORKER_LOSS_GRACE
+            and abs(self._worker_loss_travel)
+            <= cfg.GUARD_WORKER_LOSS_MAX_TRAVEL
+        )
+
     def _clear_target_memory(self):
         self._last_target_prediction = None
         self._last_target_seen_t = None
@@ -348,16 +383,7 @@ class SideGuard:
             return self._stop("worker_lost")
         if self._at_target:
             return self._stop("waiting_for_right_sensor", latch=False)
-        if self._worker_loss_since is None:
-            self._worker_loss_since = now
-            self._worker_loss_direction = direction
-            elapsed = max(0.0, now - self._last_target_seen_t)
-            self._worker_loss_travel = (
-                self._last_guard_speed * min(
-                    elapsed, cfg.GUARD_WORKER_LOSS_GRACE
-                )
-            )
-        if direction != self._worker_loss_direction:
+        if not self._start_worker_loss(now, direction):
             return self._stop("worker_lost")
         age = now - self._last_target_seen_t
         if (age < 0 or age > cfg.GUARD_WORKER_LOSS_GRACE

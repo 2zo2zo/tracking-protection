@@ -179,6 +179,7 @@ GUARD_CLEAR_DISTANCE = 0.35  # m, 방호 해제 전 최소 후퇴 거리
 GUARD_LONGITUDINAL_CLEARANCE = 0.10  # m, 작업자와 로봇 외곽 사이 목표 간격
 GUARD_WORKER_LOSS_GRACE = 0.15  # s, 선택된 작업자 감지의 짧은 끊김만 허용
 GUARD_WORKER_LOSS_MAX_TRAVEL = 0.02  # m, 감지 없이 허용할 최대 누적 종방향 이동
+GUARD_WORKER_REACQUIRE_RADIUS = 0.05  # m, 새 ID를 기존 대상으로 볼 최대 위치 오차
 APPROACH_DISTANCE = 0.45
 APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera
 CLEAR_DISTANCE = 0.25

@@ -866,14 +866,15 @@ def sideguard_camera_drive(args):
     if (not math.isclose(provider.BOARD_WIDTH, cfg.BOARD_WIDTH, abs_tol=1e-9)
             or not math.isclose(provider.LANE_WIDTH, cfg.LANE_WIDTH, abs_tol=1e-9)):
         raise ValueError("coordinate.py and guard lane geometry mismatch")
-    if not args.weights or not Path(args.weights).is_file():
+    if not args.weights:
         raise ValueError("a local person-detection model is required")
+    weights_path = resolve_local_person_weights(args.weights)
     from ultralytics import YOLO
     from cutin_side import RightUltrasonicSensor
 
-    model = YOLO(args.weights)
+    model = YOLO(str(weights_path))
     print(
-        f"YOLO model={args.weights} classes={model.names} "
+        f"YOLO model={weights_path} classes={model.names} "
         f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
         flush=True,
     )
@@ -1024,10 +1025,11 @@ def camera_run(args, drive=False):
         raise ValueError('coordinate.py does not provide absolute X; use --camera for automatic coordinates or --camera-drive --manual-world-x for supervised pulses')
     if not args.lane_only:
         from ultralytics import YOLO
-        if not args.weights or not Path(args.weights).exists(): raise ValueError('provide local YOLO weights with --weights')
-        model=YOLO(args.weights)
+        if not args.weights: raise ValueError('provide local YOLO weights with --weights')
+        weights_path=resolve_local_person_weights(args.weights)
+        model=YOLO(str(weights_path))
         print(
-            f"YOLO model={args.weights} classes={model.names} "
+            f"YOLO model={weights_path} classes={model.names} "
             f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
             flush=True,
         )
@@ -1105,8 +1107,6 @@ def camera_run(args, drive=False):
             for d in boxes:
                 cv2.rectangle(visual,(int(d.x1),int(d.y1)),(int(d.x2),int(d.y2)),(0,255,0),2)
             cv2.imshow('Front coordinate.py',visual)
-            bev=provider.draw_bev(output.lane)
-            if bev is not None:cv2.imshow('Front BEV',bev)
             if cv2.waitKey(1)&255 in (ord('q'),27):break
             if model is None:
                 print('LANE ONLY',output.robot,flush=True);continue

@@ -38,6 +38,7 @@ from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import wheel_pwm, wheel_speeds
 
 PERSON_FAR = 2.5     # 이보다 먼 사람은 무시 [m]
+PITCH_WAIT = 5.0     # 시작할 때 카메라 각도 보정을 기다리는 시간 [s]. 넘으면 매 화면 보정하며 바로 거리를 잼 (그만큼 거리가 덜 정확할 수 있음)
 # 차선 색: 빨간 테이프 (coordinate.py의 노란색 조건 대신 씀). OpenCV HSV, 빨간색은 색상 0 근처와 179 근처 두 곳
 RED_H = 8            # 색상 0~8, 171~179를 빨간색으로 봄. 피부가 차선으로 잡히면 줄임
 RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 안 봄. 테이프를 못 찾으면 낮춤
@@ -103,6 +104,7 @@ class Robot:
             print("연결된 모니터(데스크톱)가 없음 → 카메라 화면 없이 실행")
         self.t0 = time.monotonic()
         self.proc = CoordinateProcessor(H=load_calib(), img_size=(640, 480))
+        self.t_first = None                               # 첫 화면의 시간 (각도 보정을 얼마나 기다렸는지 셈)
         self.probe, self.t_probe = None, None             # 시작할 때 전방 카메라의 위아래 각도(Pitch) 보정. 가상 카메라에는 안 씀
         if "sim.board" not in sys.modules:
             self.probe = self.proc.lane_det = StartupProbe(self.proc.lane_det.H0, self.proc.img_size)
@@ -138,6 +140,12 @@ class Robot:
             frame = cv2.resize(frame, self.proc.img_size)
         t = time.monotonic() - self.t0
         self.frame, self.boxes = frame, self.detect(frame)
+        if self.t_first is None:
+            self.t_first = t
+        if self.probe is not None and not self.probe.locked and t - self.t_first > PITCH_WAIT:
+            print(f"전방 각도 보정이 {PITCH_WAIT:.0f}초 안에 안 끝남 ({self.probe.progress}) → 매 화면 보정하며 거리를 잼", flush=True)
+            from pitch_calibration import TapeProbe
+            self.probe, self.proc.lane_det = None, TapeProbe(self.probe.H0, self.proc.img_size)
         if self.probe is not None and not self.probe.locked:      # 각도 보정 중: 차선을 모르는 것으로 넘겨 정지
             self.t_probe, self.res = t, self.proc.process(frame, None, t)
             if self.probe.locked:

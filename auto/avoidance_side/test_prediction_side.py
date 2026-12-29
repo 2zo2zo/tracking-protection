@@ -56,10 +56,11 @@ def new_cutin(**kwargs):
     return CutinSide(**params)
 
 
-def target_for(position, side=ROAD_SIDE):
+def target_for(position, side=ROAD_SIDE, worker_clearance=0.0):
     return calculate_target(
         position, LINE_Y, side, cfg.ROBOT_WIDTH,
-        WORKER_RADIUS, MIN_MARGIN, PATH_ALLOWANCE
+        WORKER_RADIUS, MIN_MARGIN, PATH_ALLOWANCE,
+        worker_clearance=worker_clearance
     )
 
 
@@ -166,14 +167,16 @@ class TestPrediction(unittest.TestCase):
 
 class TestTargetAndCutin(unittest.TestCase):
     def setUp(self):
-        self.p = new_prediction()
+        self.p = new_prediction(activation_distance=cfg.GUARD_TRIGGER_DISTANCE)
         self.c = new_cutin()
-        self.position = worker(.20)
-        self.target = target_for(self.position)
+        self.position = worker(.30)
+        self.target = target_for(
+            self.position, worker_clearance=cfg.GUARD_LONGITUDINAL_CLEARANCE
+        )
         self.robot = (.45, self.target[1])
 
     def decide(self, robot=None, area_clear=True, robot_valid=True,
-               position=None, t=0., detected=True):
+               position=None, t=0., detected=True, other_workers=()):
         # Synthetic fixture produces the upstream distance, not production code.
         p = self.position if position is None else position
         q = self.p.update(
@@ -182,7 +185,8 @@ class TestTargetAndCutin(unittest.TestCase):
         )
         return self.c.update(
             q, self.robot if robot is None else robot,
-            robot_valid=robot_valid, area_clear=area_clear
+            robot_valid=robot_valid, area_clear=area_clear,
+            other_workers=other_workers
         )
 
     def test_shared_target(self):
@@ -195,7 +199,8 @@ class TestTargetAndCutin(unittest.TestCase):
         margin = MIN_MARGIN + PATH_ALLOWANCE
         self.assertGreaterEqual(depth - half + 1e-9, margin)
         self.assertGreaterEqual(
-            .20 - depth - half - WORKER_RADIUS + 1e-9, margin
+            .30 - depth - half - WORKER_RADIUS + 1e-9,
+            margin + cfg.GUARD_LONGITUDINAL_CLEARANCE
         )
 
     def test_target_no_lateral_space_uses_longitudinal_standoff(self):
@@ -230,6 +235,22 @@ class TestTargetAndCutin(unittest.TestCase):
         self.assertAlmostEqual(r.nominal_eta, expected_eta)
         self.assertTrue(r.takeover)
         self.assertTrue(r.alarm)
+
+    def test_guard_laterally_moves_into_safe_worker_line_gap(self):
+        r = self.decide(robot=(.45, .15))
+        self.assertEqual(r.mode, "CUT_IN")
+        self.assertEqual(r.cmd[0], 0)
+        self.assertGreater(r.cmd[1], 0)
+        self.assertEqual(r.cmd[2], 0)
+        self.assertGreaterEqual(
+            LINE_Y-r.target[1]-cfg.ROBOT_WIDTH/2,
+            MIN_MARGIN + PATH_ALLOWANCE - 1e-9
+        )
+        self.assertGreaterEqual(
+            self.position[1]-r.target[1]-cfg.ROBOT_WIDTH/2-WORKER_RADIUS,
+            MIN_MARGIN + PATH_ALLOWANCE
+            + cfg.GUARD_LONGITUDINAL_CLEARANCE - 1e-9
+        )
 
     def test_longitudinal_fallback_is_checked_by_swept_clearance(self):
         c = new_cutin(worker_radius=.04, margin=.01, allowance=.002)
@@ -269,7 +290,10 @@ class TestTargetAndCutin(unittest.TestCase):
         pred = new_prediction(approach_distance=cfg.APPROACH_DISTANCE)
         cut = new_cutin()
         position = worker(.35, x=.90)
-        robot = (.45, self.robot[1])
+        target = target_for(
+            position, worker_clearance=cfg.GUARD_LONGITUDINAL_CLEARANCE
+        )
+        robot = (.45, target[1])
 
         q = pred.update(position, 0., 1, 0., distance=.35,
                         will_enter_20cm=True)
@@ -289,10 +313,11 @@ class TestTargetAndCutin(unittest.TestCase):
         self.assertEqual(reached.cmd, ZERO)
 
     def test_lateral_alignment_required_stop(self):
-        # A robot in the wrong strip cannot move sideways into position.
+        # A safe measured lateral step moves into the available gap.
         r = self.decide(robot=(.45, .15))
-        self.assertEqual(r.mode, "STOP")
-        self.assertEqual(r.cmd, ZERO)
+        self.assertEqual(r.mode, "CUT_IN")
+        self.assertEqual(r.cmd[0], 0)
+        self.assertNotEqual(r.cmd[1], 0)
         self.assertTrue(r.alarm)
 
     def test_fixed_y_drift_stop(self):
@@ -303,12 +328,16 @@ class TestTargetAndCutin(unittest.TestCase):
 
     def test_drift_within_limit_does_not_override_collision_check(self):
         self.assertEqual(self.decide().mode, "CUT_IN")
-        r = self.decide(robot=(.46, self.robot[1]-.008), t=.1)
+        robot = (.46, self.robot[1]-.008)
+        r = self.decide(
+            robot=robot, t=.1,
+            other_workers=[(.70, robot[1])]
+        )
         self.assertEqual(r.mode, "STOP")
         self.assertEqual(r.reason, "no_calibrated_clear_path")
         self.assertEqual(r.cmd, ZERO)
 
-    def test_fixed_y_target(self):
+    def test_target_y_is_preserved_when_already_aligned(self):
         r = self.decide()
         self.assertEqual(r.target[1], self.robot[1])
         self.assertEqual(r.cmd[1:], (0, 0))
@@ -451,22 +480,31 @@ class TestMostDangerousSelection(unittest.TestCase):
 
 
 class TestSideGuardTargetLock(unittest.TestCase):
+    verification = dict(
+        HARDWARE_CONTROL_ENABLED=True,
+        COORDINATE_FRAME_VERIFIED=True,
+        COORDINATE_ORIGIN_VERIFIED=True,
+        ROAD_SIDE=1,
+        ROAD_LINE=cfg.LEFT_TAPE_OUTER_Y,
+        WORKER_RADIUS=.04,
+        MIN_MARGIN=.01,
+        PATH_ALLOWANCE=.002,
+        STOP_DELAY=.1,
+        STOP_DISTANCE=.001,
+    )
+
+    @staticmethod
+    def frame(t, workers):
+        return dict(
+            t=t,
+            robot=dict(ok=True, y=cfg.LEFT_TAPE_OUTER_Y-.095, psi_deg=0.),
+            workers=workers,
+        )
+
     def test_selected_id_is_kept_when_another_worker_becomes_riskier(self):
         from unittest.mock import patch
         from guard import SideGuard
 
-        verification = dict(
-            HARDWARE_CONTROL_ENABLED=True,
-            COORDINATE_FRAME_VERIFIED=True,
-            COORDINATE_ORIGIN_VERIFIED=True,
-            ROAD_SIDE=1,
-            ROAD_LINE=cfg.LEFT_TAPE_OUTER_Y,
-            WORKER_RADIUS=.04,
-            MIN_MARGIN=.01,
-            PATH_ALLOWANCE=.002,
-            STOP_DELAY=.1,
-            STOP_DISTANCE=.001,
-        )
         guard = SideGuard()
 
         def frame(t, workers):
@@ -481,7 +519,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
             dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True),
             dict(id=22, x=1.50, y=-.20, vy=0., src="meas", in_lane=True),
         ])
-        with patch.multiple(cfg, **verification):
+        with patch.multiple(cfg, **self.verification):
             first_cmd = guard.step(first, None, 1, .10)
             self.assertEqual(guard._target_worker_id, 11)
             self.assertGreater(first_cmd[0][0], 0)
@@ -494,6 +532,159 @@ class TestSideGuardTargetLock(unittest.TestCase):
             next_cmd = guard.step(stopped, None, 1, .10)
             self.assertEqual(guard._target_worker_id, 11)
             self.assertGreater(next_cmd[0][0], 0)
+
+    def test_brief_worker_dropout_keeps_guard_on_locked_id(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        observed = self.frame(100.0, [
+            dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        missing = self.frame(100.05, [])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", side_effect=(100.0, 100.05)):
+            first = guard.step(observed, None, 1, None)
+            continued = guard.step(missing, None, 1, None)
+
+        self.assertGreater(first[0][0], 0)
+        self.assertGreater(continued[0][0], 0)
+        self.assertEqual(guard._target_worker_id, 11)
+        self.assertEqual(guard.why, "worker_temporarily_unseen")
+
+    def test_new_id_is_reacquired_only_with_unique_nearby_measurement(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        observed = self.frame(100.0, [
+            dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        # The robot's measured command moves it 7.5 mm during this interval.
+        reassociated = self.frame(100.05, [
+            dict(id=12, x=.4885, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", side_effect=(100.0, 100.05)):
+            guard.step(observed, None, 1, None)
+            continued = guard.step(reassociated, None, 1, None)
+
+        self.assertGreater(continued[0][0], 0)
+        self.assertEqual(guard._target_worker_id, 12)
+
+    def test_new_id_reassociation_stops_when_ambiguous_or_far(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        cases = (
+            [
+                dict(id=12, x=.4885, y=.05, vy=0., src="meas", in_lane=True),
+                dict(id=13, x=.4985, y=.05, vy=0., src="meas", in_lane=True),
+            ],
+            [
+                dict(id=12, x=.3885, y=.05, vy=0., src="meas", in_lane=True)
+            ],
+        )
+        for workers in cases:
+            with self.subTest(workers=workers):
+                guard = SideGuard()
+                observed = self.frame(100.0, [
+                    dict(id=11, x=.496, y=.05, vy=0., src="meas",
+                         in_lane=True)
+                ])
+                changed_id = self.frame(100.05, workers)
+                with patch.multiple(cfg, **self.verification), \
+                        patch("guard.time.monotonic",
+                              side_effect=(100.0, 100.05)):
+                    guard.step(observed, None, 1, None)
+                    stopped = guard.step(changed_id, None, 1, None)
+
+                self.assertEqual(stopped[0], [0, 0, 0, 0])
+                self.assertEqual(guard.why, "worker_reacquire_ambiguous")
+                self.assertFalse(guard.cut.fault)
+                self.assertEqual(guard._target_worker_id, 11)
+
+    def test_worker_dropout_grace_and_travel_limits_stop(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        for missing_t in (100.16, 100.15):
+            with self.subTest(missing_t=missing_t):
+                guard = SideGuard()
+                observed = self.frame(100.0, [
+                    dict(id=11, x=.496, y=.05, vy=0., src="meas",
+                         in_lane=True)
+                ])
+                missing = self.frame(missing_t, [])
+                with patch.multiple(cfg, **self.verification), \
+                        patch("guard.time.monotonic",
+                              side_effect=(100.0, missing_t)):
+                    guard.step(observed, None, 1, None)
+                    stopped = guard.step(missing, None, 1, None)
+
+                self.assertEqual(stopped[0], [0, 0, 0, 0])
+                self.assertEqual(guard.why, "worker_lost")
+
+    def test_no_observed_worker_never_uses_a_blind_target(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        frame = self.frame(100.0, [])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", return_value=100.0):
+            result = guard.step(frame, None, 1, None)
+
+        self.assertIsNone(result)
+        self.assertIsNone(guard._target_worker_id)
+        self.assertFalse(guard._held)
+
+
+class TestSideGuardBoundaryStop(unittest.TestCase):
+    verification = dict(
+        HARDWARE_CONTROL_ENABLED=True,
+        COORDINATE_FRAME_VERIFIED=True,
+        COORDINATE_ORIGIN_VERIFIED=True,
+        ROAD_SIDE=1,
+        ROAD_LINE=cfg.LEFT_TAPE_OUTER_Y,
+        WORKER_RADIUS=.04,
+        MIN_MARGIN=.01,
+        PATH_ALLOWANCE=.002,
+        STOP_DELAY=.1,
+        STOP_DISTANCE=.001,
+    )
+
+    def frame(self, y, workers=()):
+        return dict(
+            t=time.monotonic(),
+            robot=dict(ok=True, y=y, psi_deg=0., lane_width=.58,
+                       lane_mode="both"),
+            workers=list(workers),
+        )
+
+    def test_outside_lane_stops_without_recovery_motion(self):
+        from guard import SideGuard
+        from unittest.mock import patch
+
+        guard = SideGuard()
+        with patch.multiple(cfg, **self.verification):
+            result = guard.step(self.frame(.22), None, 1, None)
+
+        self.assertEqual(guard.mode, "STOP")
+        self.assertEqual(guard.why, "lane_boundary_clearance")
+        self.assertEqual(result[0], [0, 0, 0, 0])
+        self.assertEqual(result[1], (0., 0.))
+
+    def test_inside_lane_keeps_normal_line_tracking_handoff(self):
+        from guard import SideGuard
+        from unittest.mock import patch
+
+        guard = SideGuard()
+        with patch.multiple(cfg, **self.verification):
+            result = guard.step(self.frame(.20), None, 1, None)
+
+        self.assertIsNone(result)
+        self.assertEqual(guard.mode, "NORMAL")
 
 
 class TestCoordinateBridge(unittest.TestCase):
@@ -1133,13 +1324,14 @@ class TestVirtualGuardAdapter(unittest.TestCase):
             ROBOT_WIDTH=.16583, SIM={"WORKER_RADIUS":.04}, CMD_TIMEOUT=.2)
         self.guard = TeamSimulationGuard(self.settings)
 
-    def packets(self, distance=.40, t=1., *, move="to_line", line=True):
+    def packets(self, distance=.40, t=1., *, move="to_line", line=True,
+                robot_y=-.123):
         return dict(
-            odom=dict(t=t,x=.30,y=-.123,yaw=0.),
+            odom=dict(t=t,x=.30,y=robot_y,yaw=0.),
             line_state=dict(t=t,valid=line),
             ultrasonic=dict(t=t,front=.9,right=None),
             workers=dict(t=t,workers=[dict(id=5,visible=True,x=.80,
-                y=-distance+.123,dist_to_line=distance,zone="approach",
+                y=-distance-robot_y,dist_to_line=distance,zone="approach",
                 move=move,time_to_line=2. if move=="to_line" else None)]))
 
     def test_stationary_worker_inside_30cm_uses_longitudinal_standoff(self):
@@ -1158,13 +1350,15 @@ class TestVirtualGuardAdapter(unittest.TestCase):
             + self.guard.cut.tolerance)
 
     def test_active_target_id_survives_another_worker_becoming_riskier(self):
-        first = self.packets(distance=.35)
+        first = self.packets(distance=.35, robot_y=-.105)
         first["workers"]["workers"][0].update(id=11)
         result = self.guard.step(first, 1.)
         self.assertEqual(result["mode"], "CUT_IN")
         self.assertEqual(result["selected_id"], 11)
 
-        next_frame = self.packets(distance=.35, t=1.1, move="stationary")
+        next_frame = self.packets(
+            distance=.35, t=1.1, move="stationary", robot_y=-.105
+        )
         target = next_frame["workers"]["workers"][0]
         target.update(id=11, time_to_line=None)
         other = dict(target, id=22, x=2.0, dist_to_line=.19,
@@ -1191,11 +1385,17 @@ class TestVirtualGuardAdapter(unittest.TestCase):
         for mm in (-10.1, -10, -8, 8, 10, 10.1):
             with self.subTest(mm=mm):
                 guard = TeamSimulationGuard(self.settings)
-                self.assertEqual(guard.step(self.packets(), 1.)["mode"], "CUT_IN")
-                p = self.packets(t=1.1)
-                # Keep the worker fixed in the lane while moving the robot.
-                p["odom"]["y"] += mm / 1000
-                p["workers"]["workers"][0]["y"] -= mm / 1000
+                target = calculate_target(
+                    (.80, -.40), 0., 1, guard.cut.width, guard.cut.radius,
+                    guard.cut.margin, guard.cut.allowance,
+                    worker_clearance=cfg.GUARD_LONGITUDINAL_CLEARANCE
+                )
+                base_y = target[1]
+                self.assertEqual(
+                    guard.step(self.packets(robot_y=base_y), 1.)["mode"],
+                    "CUT_IN"
+                )
+                p = self.packets(t=1.1, robot_y=base_y + mm / 1000)
                 result = guard.step(p, 1.1)
                 if abs(mm) <= 10:
                     self.assertEqual(result["reason"], "guard_move")

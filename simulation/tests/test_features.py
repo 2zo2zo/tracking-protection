@@ -88,6 +88,32 @@ def test_guard_connects_to_team_code(tmp_path):
     assert "None NORMAL\n[7, 7, 7, 7] CUT_IN guard_move" in out.stdout, out.stdout + out.stderr
 
 
+def test_guard_uses_only_the_chosen_team_files(tmp_path):
+    """방호 담당이 정한 5개만 연결한다. 나머지 둘은 그 파일들이 스스로 부르는 것이다."""
+    code = tmp_path / "files.py"
+    code.write_text(TEAM.format(root=str(ROOT)) + """
+from pathlib import Path
+import features.mode2_guard as g
+from features.team import FrontCamera, ROOT
+class Stop(Exception): pass
+def stop(*_): raise Stop
+FrontCamera.__init__, FrontCamera.close = lambda self: None, lambda self: None
+FrontCamera.read = stop
+g.HailoYolo = g.Robot = lambda *a, **k: type("Fake", (), dict(led=print, buzzer=print, close=lambda self: None))()
+try:
+    g.main()
+except Stop:
+    pass
+files = {Path(m.__file__).resolve() for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
+files.add(Path(sys.modules["cutin_side"].cfg.__file__).resolve())
+print("파일", *sorted(f.relative_to(ROOT).as_posix() for f in files if ROOT in f.parents and ROOT / "simulation" not in f.parents))
+""", encoding="utf-8")
+    out = run_code(code)
+    side = ["config", "coordinate_transform", "cutin_side", "guard", "prediction_side", "target_position"]
+    want = " ".join(["파일", *(f"auto/avoidance_side/{n}.py" for n in side), "coordinate/coordinate.py"])
+    assert want in out.stdout.splitlines(), out.stdout + out.stderr
+
+
 def test_guard_keeps_team_lock_on_real_robot(tmp_path):
     """실물 로봇에서는 팀 설정의 확인 칸을 채우지 않아, 팀의 잠금이 그대로 걸린다."""
     code = tmp_path / "guard.py"

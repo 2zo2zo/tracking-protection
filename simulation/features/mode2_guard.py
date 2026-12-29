@@ -1,6 +1,8 @@
 """모드2 작업자 방호만 실행: 팀의 auto/avoidance_side/guard.py를 가상 카메라와 가상 모터에 잇는다.
 
-"기능별 실행/모드2 작업자 방호.bat"이 켠다. main/control.py의 AUTO에서 라인추종과 후방 카메라를 뺀 것과 같다.
+"기능별 실행/모드2 작업자 방호.bat"이 켠다. 연결하는 팀 파일은 auto/avoidance_side의 5개다.
+  guard(판단 묶음), prediction_side(위험한 작업자), cutin_side(막는 길, 우측 초음파), coordinate_transform(좌표 연결), config(설정)
+cutin_side는 같은 폴더의 target_position을, coordinate_transform은 coordinate/coordinate.py를 스스로 부른다.
 위험한 작업자 고르기, 막는 자리로 가기, 정지는 모두 SideGuard가 한다. 방호하지 않을 때는 제자리에 서 있다.
 SideGuard는 한 번 정지하면 사람이 풀 때까지 멈춰 있다. 여기서는 RESET_AFTER초 뒤에 풀어 다시 시험한다.
 화면을 누르고 q = 끝내기, r = 정지 바로 풀기
@@ -11,7 +13,7 @@ import cv2
 from hailo_yolo import HailoYolo
 from Raspbot_Lib import Raspbot  # noqa: F401  launch.py가 부품을 직접 다루는 코드로 알아보게
 
-from features.team import CFG, FrontCamera, Robot, Window, load, on_virtual_robot, processor
+from features.team import CFG, FrontCamera, Robot, Window, load, on_virtual_robot
 
 SET = CFG["FEATURES"]["GUARD"]
 MODES = {"NORMAL": "위험한 작업자 없음", "CUT_IN": "작업자 옆을 막으러 가는 중", "HOLD": "막는 자리에 도착해 방호 중",
@@ -52,11 +54,13 @@ def make_guard(module, **outputs):
 
 def main():
     module = load(".", "auto.avoidance_side.guard")[0]
-    coordinate = load("coordinate", "coordinate")[0]
+    cutin, transform = load("auto/avoidance_side", "cutin_side", "coordinate_transform")
+    coordinate = transform.load_coordinate_provider()
+    H, size = transform.load_front_calibration()
     robot, window, camera = Robot(), Window("mode2 guard"), FrontCamera()
     guard = make_guard(module, set_led=robot.led, set_buzzer=robot.buzzer)
-    sonar = load(".", "manual.cutin.ultrasonic")[0].Ultrasonic()        # main/control.py가 쓰는 것. m로 읽는다
-    yolo, proc = HailoYolo(score_th=SET["PERSON_CONF"]), processor(coordinate, "front")
+    sonar, yolo = cutin.RightUltrasonicSensor(), HailoYolo(score_th=SET["PERSON_CONF"])
+    proc = coordinate.CoordinateProcessor(H=H, img_size=size)
     stopped_at, stop_reason = None, ""
     try:
         while True:
@@ -66,8 +70,8 @@ def main():
                 continue
             boxes = [(*box, score) for label, score, box in yolo.detect(frame) if label == "person"]
             res = proc.process(frame, boxes, time.monotonic())
-            right = sonar.read()
-            out = guard.step({**res.to_dict(), "t": res.t}, None, 1, right)
+            right = sonar.read_cm()
+            out = guard.step({**res.to_dict(), "t": res.t}, None, 1, None if right is None else right / 100)
             values = out[0] if out else [0] * 4         # None = 방호할 일이 없음
             robot.wheels(values)
 
@@ -78,7 +82,7 @@ def main():
             view = coordinate.draw_on_image(frame.copy(), res.lane, proc.H)
             for x1, y1, x2, y2, _ in boxes:
                 cv2.rectangle(view, (x1, y1), (x2, y2), (0, 220, 0), 2)
-            key = window.show(view, f"right {'--' if right is None else f'{right * 100:.1f}cm'} | {mode} {reason}")
+            key = window.show(view, f"right {'--' if right is None else f'{right:.1f}cm'} | {mode} {reason}")
             if key == "q":
                 break
             stopped_at = (stopped_at or now) if guard.cut.fault else None
@@ -90,7 +94,7 @@ def main():
             window.log((mode, reason), MODES.get(mode, mode)
                        + (f": {REASONS.get(reason, reason)}" if mode == "STOP" else "")
                        + ("" if near is None else f" | 작업자 {near.id}번 라인까지 {(module.cfg.LEFT_TAPE_OUTER_Y - near.y) * 100:.0f}cm, 앞으로 {near.x * 100:.0f}cm")
-                       + f" | 우측 초음파 {'없음' if right is None else f'{right * 100:.1f}cm'}"
+                       + f" | 우측 초음파 {'없음' if right is None else f'{right:.1f}cm'}"
                        + (f" | 모터 {values}" if any(values) else ""))
     except KeyboardInterrupt:
         pass

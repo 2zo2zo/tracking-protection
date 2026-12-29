@@ -2,7 +2,7 @@
 #
 # 차선 = 위험한 쪽인 왼쪽 빨간 테이프 (로봇·작업자는 그 오른쪽)
 # 동작: ① 가만히 서서 coordinate.py가 주는 작업자 좌표를 지켜봄
-#       ② 여러 명 중 차선 20cm 이내인 작업자가 있으면 그 사람에게 끼어듦 (여기부터 cutin.py가 주행 명령을 냄)
+#       ② 여러 명 중 차선 20cm 이내인 작업자가 있으면 (둘 이상이면 차선에 가장 붙은) 그 사람에게 끼어듦 (여기부터 cutin.py가 주행 명령을 냄)
 #       ③ 작업자가 차선에서 멀어지면 끼어들기 전에 서 있던 줄로 돌아가 다시 가만히 있음
 #
 # 실행: 이 파일을 열고 F5 (또는 python3 test_code/cutin_test.py)
@@ -15,8 +15,8 @@
 # 로봇 실행 전 준비
 #   - 카메라는 시작할 때 팬 90, 틸트 10으로 맞춰짐 (이 각도의 보정 파일을 씀). 손으로 돌리면 거리가 틀림
 #   - 키트 설치가 끝난 로봇의 터미널에서 실행 (~/venv가 Raspbot_Lib, hailo_yolo를 찾아 줌)
-#   - 오른쪽 초음파는 라즈베리파이 핀 23/24에 연결. 5cm 이하면 빨간 LED가 깜빡이고 바퀴가 멈춤
-# 카메라 화면 (로봇): 진한 분홍 칠 = 빨간색으로 본 곳, 선 = 찾은 테이프와 가운데 선, 노란 박스 = 지금 보는 작업자, 초록 = 다른 사람
+#   - 오른쪽 초음파는 라즈베리파이 핀 23/24에 연결. 5cm 이하면 빨간 LED가 깜빡임 (바퀴는 안 멈춤)
+# 카메라 화면 (로봇): 분홍 선 = 계산으로 찾은 테이프 (양쪽 하나씩), 빨간 선 = 가운데, 노란 박스 = 지금 보는 작업자, 초록 = 다른 사람
 #   하늘색 선과 큰 숫자 = 작업자와 왼쪽 테이프 사이 거리 (20cm 이하면 빨간색)
 #   맨 윗줄 = 하는 일, 둘째 줄 = 움직이거나 안 움직이는 이유 (터미널에는 한글로 나옴)
 #   화면을 누르고 q = 종료, r = 끼어들기 바로 풀기, m = 모터 확인 (가만히 서 있을 때만, 저속으로 0.5초 전진)
@@ -32,18 +32,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
 from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
-                                 SIDE_BODY, WARN_DIST)
+                                 SIDE_BEHIND, SIDE_BODY)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import wheel_pwm, wheel_speeds
 
 PERSON_FAR = 2.5     # 이보다 먼 사람은 무시 [m]
+PITCH_WAIT = 5.0     # 시작할 때 카메라 각도 보정을 기다리는 시간 [s]. 넘으면 매 화면 보정하며 바로 거리를 잼 (그만큼 거리가 덜 정확할 수 있음)
 # 차선 색: 빨간 테이프 (coordinate.py의 노란색 조건 대신 씀). OpenCV HSV, 빨간색은 색상 0 근처와 179 근처 두 곳
 RED_H = 8            # 색상 0~8, 171~179를 빨간색으로 봄. 피부가 차선으로 잡히면 줄임
 RED_S, RED_V = 110, 55   # 이보다 흐리거나 어두우면 빨간색으로 안 봄. 테이프를 못 찾으면 낮춤
 WHITE_FLOOR = True   # True = 흰 판 바로 옆의 빨간색만 차선으로 봄. 바닥이 흰색이 아니면 False
 WHITE_S, WHITE_V = 100, 80   # 흰 바닥으로 보는 범위: 색 진하기 100 이하, 밝기 80 이상 (0~255). 그래도 못 찾으면 WHITE_S를 올리고 WHITE_V를 낮춤
-PAN, TILT = 90, 10   # 카메라 받침 각도 (고정). 아래 보정 파일은 이 각도에서만 맞음
+# 카메라 받침 각도는 팬 90, 틸트 10 (coordinate/camera_pose.py). 아래 보정 파일은 이 각도에서만 맞음
 CALIB = Path(__file__).resolve().parent.parent / "coordinate" / "calib_front.npz"      # 화면 위치 → 바닥 위치
 
 
@@ -62,9 +63,13 @@ def load_calib():
 
 
 def aim(bot):
-    """카메라를 보정한 각도로 맞춤."""
-    bot.Ctrl_Servo(1, PAN)
-    bot.Ctrl_Servo(2, TILT)
+    """카메라를 보정한 각도(팬 90, 틸트 10)로 맞춤. 실패하면 끝남."""
+    if "sim.board" in sys.modules:                        # 시뮬레이터에는 smbus가 없음 → 시뮬레이터 카메라를 같은 각도로
+        bot.Ctrl_Servo(1, 90)
+        bot.Ctrl_Servo(2, 10)
+        return
+    from camera_pose import initialize_camera_pose
+    initialize_camera_pose()
 
 
 class Robot:
@@ -79,6 +84,7 @@ class Robot:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "coordinate"))
         import coordinate as coord
         from coordinate import Camera, CoordinateProcessor
+        from pitch_calibration import StartupProbe        # 아래에서 차선 색을 바꾸기 전에 불러와야 함
         from Raspbot_Lib import Raspbot
         self.yolo = None
         if tracing:
@@ -90,6 +96,7 @@ class Robot:
             self.detect = lambda f: [(*box, score) for label, score, box in yolo.detect(f) if label == "person"]
         self.coord = coord
         self.lane_y = coord.LANE_WIDTH / 2                # 왼쪽 테이프 y (가운데가 0)
+        self.y = 0.0                                      # 마지막으로 잰 로봇 y (처음에는 두 테이프 사이에 있다고 봄)
         print(f"coordinate.py: {coord.__file__} (테이프 폭 {coord.TAPE_WIDTH * 100:.1f}cm, 차선 폭 {coord.LANE_WIDTH * 100:.0f}cm)")
         if coord.TAPE_WIDTH > 0.015:
             print("★ 예전 coordinate.py임: 1cm 테이프를 못 찾음 → 테이프 폭 1.0cm인 새 파일로 바꿔야 함")
@@ -101,16 +108,31 @@ class Robot:
             print("연결된 모니터(데스크톱)가 없음 → 카메라 화면 없이 실행")
         self.t0 = time.monotonic()
         self.proc = CoordinateProcessor(H=load_calib(), img_size=(640, 480))
+        self.t_first = None                               # 첫 화면의 시간 (각도 보정을 얼마나 기다렸는지 셈)
+        self.probe, self.t_probe = None, None             # 시작할 때 전방 카메라의 위아래 각도(Pitch) 보정. 가상 카메라에는 안 씀
+        if "sim.board" not in sys.modules:
+            self.probe = self.proc.lane_det = StartupProbe(self.proc.lane_det.H0, self.proc.img_size)
+        self.bot = Raspbot()
+        aim(self.bot)                                     # 카메라를 열기 전에
         self.cam = Camera(source, *self.proc.img_size)
         if self.cam.cap is not None:
             self.cam.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # 밀린 옛날 프레임을 쓰지 않게
-        self.bot = Raspbot()
         self.sonar = Ultrasonic()
-        aim(self.bot)
 
     def side(self):
         """오른쪽 초음파 거리 [m]."""
         return self.sonar.read()
+
+    def find_lane(self, frame):
+        """차선을 새로 찾을 때 옆 차로로 잡혔으면 원래 차로로 옮김 (가운데 테이프를 오른쪽 테이프로 착각하는 것)."""
+        det, width = self.proc.lane_det, self.coord.LANE_WIDTH
+        if det.prev is not None:                          # 이어서 찾는 중이면 차로가 안 바뀜
+            return
+        lane = det.detect(frame)
+        if lane.ok:
+            move = width * round((self.y + lane.e) / width)      # 로봇 y = -e. 마지막 위치와 가장 가까운 차로로
+            for line in (lane.left, lane.right, lane.center):
+                line[-1] += move                          # det.prev와 같은 값 → 다음 탐색이 여기서 시작함
 
     def read(self):
         """(시간, 로봇 y, 로봇 각도, 작업자들 {번호: (x, y)}). 영상이 끊기면 None."""
@@ -122,14 +144,30 @@ class Robot:
             frame = cv2.resize(frame, self.proc.img_size)
         t = time.monotonic() - self.t0
         self.frame, self.boxes = frame, self.detect(frame)
+        if self.t_first is None:
+            self.t_first = t
+        if self.probe is not None and not self.probe.locked and t - self.t_first > PITCH_WAIT:
+            print(f"전방 각도 보정이 {PITCH_WAIT:.0f}초 안에 안 끝남 ({self.probe.progress}) → 매 화면 보정하며 거리를 잼", flush=True)
+            from pitch_calibration import TapeProbe
+            self.probe, self.proc.lane_det = None, TapeProbe(self.probe.H0, self.proc.img_size)
+        if self.probe is not None and not self.probe.locked:      # 각도 보정 중: 차선을 모르는 것으로 넘겨 정지
+            self.t_probe, self.res = t, self.proc.process(frame, None, t)
+            if self.probe.locked:
+                self.probe.prev = None                    # 차선을 새로 찾게 (find_lane이 차로를 확인함)
+            return t, None, 0.0, {}
+        self.find_lane(frame)
         self.res = res = self.proc.process(frame, self.boxes, t)
         ok = res.robot["ok"]
+        if ok:
+            self.y = res.robot["y"]
         return (t, res.robot["y"] if ok else None, math.radians(res.robot["psi_deg"]) if ok else 0.0,
-                {w.id: (w.x, w.y) for w in res.workers if w.in_lane and w.x <= PERSON_FAR} if ok else {})
+                {w.id: (w.x, w.y) for w in res.workers if w.src == "meas" and w.in_lane and w.x <= PERSON_FAR} if ok else {})      # 이번에 본 사람만 (main과 같음)
 
     def why_none(self):
         """차선-작업자 거리를 못 재는 이유 (화면용 영어, 터미널용 한글)."""
         import cv2
+        if self.probe is not None and self.res.t == self.t_probe:
+            return f"PITCH {self.probe.progress}", f"전방 각도 보정 중 ({self.probe.progress}): 정지 상태로 양쪽 빨간 테이프가 보여야 함"
         lane = self.res.lane
         if not lane.ok:
             if cv2.countNonZero(red_mask(lane.bev)) < 100:
@@ -152,7 +190,6 @@ class Robot:
             return ""
         import cv2
         font, img = cv2.FONT_HERSHEY_SIMPLEX, self.frame.copy()
-        img[red_mask(img) > 0] = (255, 0, 255)
         lane, H = self.res.lane, self.proc.H
         self.coord.draw_on_image(img, lane, H)
         feet = {((b[0] + b[2]) / 2, b[3]): b for b in self.boxes}      # 발 위치로 박스와 작업자를 짝지음
@@ -209,7 +246,7 @@ class Sim:
 
     def __init__(self, walk, seconds=26, rear=False):
         self.rear = rear
-        self.t, self.end, self.walk, self.seen = 0.0, seconds, walk, 0.0
+        self.t, self.end, self.walk = 0.0, seconds, walk
         self.x, self.y, self.psi = 0.0, self.lane_y - 0.35, math.radians(3)
         self.wx, self.wy = -1.0 if rear else 1.2, self.lane_y - 0.40
         self.other = 0.9, self.lane_y - 0.55              # 2번 작업자
@@ -218,10 +255,8 @@ class Sim:
         if self.t >= self.end:
             return None
         dx = self.wx - self.x
-        if dx > 0.35:                                     # 카메라는 앞 0.35 m부터 보임
-            self.seen = self.t
         people = {}
-        if dx >= 0 and self.t - self.seen <= 1.5:         # 안 보여도 1.5초는 coordinate.py가 예상함
+        if dx > 0.35:                                     # 카메라는 앞 0.35 m부터 보임
             people[1] = dx, self.wy
         self.behind = {1 + REAR_ID: (dx, self.wy)} if self.rear and dx < -0.35 else {}      # 후면 카메라는 뒤 0.35 m부터 보임
         people.update(self.behind)
@@ -234,7 +269,7 @@ class Sim:
 
     def side(self):
         """가짜 오른쪽 초음파: 로봇 오른쪽 면 ↔ 작업자."""
-        near = [self.y - y - SIDE_BODY for x, y in ((self.wx, self.wy), self.other) if abs(x - self.x) < 0.15]
+        near = [self.y - y - SIDE_BODY for x, y in ((self.wx, self.wy), self.other) if abs(x - self.x + SIDE_BEHIND) < 0.15]
         return min((d for d in near if d >= 0), default=None)
 
     def wheels(self, speeds):
@@ -271,31 +306,38 @@ def same_person(people, lane_y, target_id):
 
 
 def pick(people, lane_y, robot_y, target_id, rear=False):
-    """TARGET을 보내는 쪽 대신, 막을 사람의 번호를 고름: 끼어드는 중인 사람 → 위험한 사람 → 가장 가까운 사람."""
-    if target_id is not None:
-        return target_id
+    """TARGET을 보내는 쪽 대신, 막을 사람의 번호를 고름: 위험한 사람 중 차선에 가장 붙은 사람 (끼어드는 중에도. main과 같음) → 끼어드는 중인 사람 → 가장 가까운 사람."""
     ahead = {i: math.hypot(x, y - robot_y) for i, (x, y) in people.items() if x >= 0 or rear}
     danger = [i for i in ahead if lane_y - people[i][1] <= LANE_MARGIN]
-    return min(danger or ahead, key=ahead.get, default=None)
+    if danger:
+        return max(danger, key=lambda i: (people[i][1], -i))      # 차선을 넘었으면 더 많이 넘은 사람
+    if target_id is not None:
+        return target_id
+    return min(ahead, key=ahead.get, default=None)
 
 
 def run(dev):
     """매 프레임: 측정 → cutin 판단 → 주행. 지나간 상태 목록을 돌려줌."""
     home_y, states, shown, next_log, cut = None, [], None, 0.0, None      # home_y: 끼어든 뒤 돌아갈 줄 (None = 가만히)
     last_psi = 0.0
+    frames, log_t = 0, None                               # 지난 로그 뒤로 판단한 횟수, 지난 로그 시간
     limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
     try:
         cut = CutIn(set_led=dev.led, use_rear=dev.rear)
         while (m := dev.read()) is not None:
             t, y, psi, workers = m
+            frames += 1
             wid = None if y is None else pick(workers, dev.lane_y, y, cut.target_id, dev.rear)      # TARGET 대신: 막을 사람 고르기
+            if dev.rear and wid != cut.target_id and wid == same_person(workers, dev.lane_y, cut.target_id):
+                wid = cut.target_id                       # 막던 사람이 반대쪽 카메라로 넘어간 것 → 같은 번호로
             wx, wy = workers.get(same_person(workers, dev.lane_y, wid) if dev.rear else wid, (None, None))
             robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
             worker_d = None if wy is None else dev.lane_y - wy
             was_active = cut.active
             danger = worker_d is not None and worker_d <= LANE_MARGIN      # PPC 대신: 위험한 사람만 cutin에 넘김
             cmd = cut.update(wx if danger else None, wy if danger else None, dev.lane_y, y, t, wid if danger else None, dev.side(),
-                             rear=dev.rear_people() if dev.rear else None)
+                             rear=dev.rear_people() if dev.rear else None,
+                             safe=y is not None and bool(workers) and all(dev.lane_y - p[1] > LANE_MARGIN for p in workers.values()))
 
             seen, last_psi = y is not None, last_psi if y is None else psi
             if cut.active:                                # 끼어들기: cutin 명령대로
@@ -309,16 +351,13 @@ def run(dev):
                     home_y = None
                 blocked = home_y is not None and y is not None and home_y < y and \
                     cut.side_d is not None and cut.side_d <= RETURN_GAP      # 오른쪽 바로 옆에 사람
-                go = home_y is not None and y is not None and not blocked and not cut.near
+                go = home_y is not None and y is not None and not blocked
                 tx, ty, speed, doing = 0.0, home_y, NORMAL_SPEED if go else 0.0, "GO BACK" if go else "WAIT"
             stop = speed == 0 or ty is None or y is None
             dev.wheels([0.0] * 4 if stop else wheel_speeds(tx, ty - y, speed, psi))
 
             tape = "NO TAPE" if not seen else f"tape {robot_d * 100:.0f}cm"
-            if cut.near:
-                why = f"TOO CLOSE: {WARN_DIST * 100:.0f}cm or less on the right, LED on"
-                why_ko = f"오른쪽 {WARN_DIST * 100:.0f}cm 이내에 무언가 있음: 빨간 LED 깜빡임, 바퀴 정지"
-            elif cut.rear_why:
+            if cut.rear_why:
                 why, why_ko = "BACKING STOPPED", f"{cut.rear_why}: 후진 멈춤"
             elif not seen and y is not None:
                 why, why_ko = "TAPE LOST: short, keep going", "테이프를 잠깐 놓침: 추정 위치로 이어 감"
@@ -327,9 +366,9 @@ def run(dev):
             elif cut.lane_stop:
                 why, why_ko = "TAPE JUST FOUND: checking", "테이프를 막 찾음: 3프레임 확인 중"
             elif cut.state == "SEARCH":
-                why, why_ko = "SEARCH: waiting for worker (r = release)", "작업자가 전면 카메라에 보이길 기다림 (통틀어 5초, 화면에서 r = 바로 풀기)"
+                why, why_ko = "SEARCH: worker lost, staying (r = release)", "작업자를 놓침: 되돌아가지 않고 멈춰서 기다림 (안전한 작업자가 1초 보이면 복귀, 화면에서 r = 바로 풀기)"
             elif cut.state == "BACK":
-                why, why_ko = "BACK: looking for worker", "작업자가 멀어짐: 오른쪽 뒤로 물러나 다시 찾는 중"
+                why, why_ko = "BACK: making room to return", "복귀할 자리에 사람이 있음: 오른쪽 뒤로 비켜나는 중"
             elif cut.active:
                 why, why_ko = ("BLOCKING" if stop else "MOVING: motor power on"), ("멈춰서 막거나 기다리는 중" if stop else "주행 명령 보냄 (안 움직이면 모터 문제)")
             elif worker_d > LANE_MARGIN:
@@ -342,7 +381,7 @@ def run(dev):
                 break
             if key == "r" and cut.active:                 # 기다리지 않고 바로 풀기
                 cut.release()
-            if key == "m" and not cut.active and stop and not cut.near:    # 모터 확인
+            if key == "m" and not cut.active and stop:    # 모터 확인
                 print(f"모터 확인: 모터값 {LOW_PWM}으로 0.5초 전진 (바퀴가 안 돌면 LOW_PWM을 올리거나 모터 전원 확인)", flush=True)
                 dev.wheels([NORMAL_SPEED] * 4)
                 time.sleep(0.5)
@@ -352,8 +391,11 @@ def run(dev):
             if shown != doing or t >= next_log:           # 하는 일이 바뀔 때 + 0.5초마다
                 cm = lambda v: "  -- " if v is None else f"{v * 100:5.1f}"
                 who = "-" if wx is None else wid
-                print(f"{t:8.2f}s {doing:7} 작업자 {who:>4} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
-                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} cm | {'정지' if stop else f'모터 {dev.pwm}'} | {why_ko}", flush=True)
+                side = "" if cut.gap is None else "(오른쪽)" if cut.gap >= 0 else "(왼쪽)"
+                period = "  -- " if log_t is None else f"{(t - log_t) / frames:5.3f}"      # 판단 한 번에 걸린 시간 (평균)
+                frames, log_t = 0, t
+                print(f"{t:8.2f}s 주기 {period}s {doing:7} 작업자 {who:>4} 로봇-차선 {cm(robot_d)} 작업자-차선 {cm(worker_d)} "
+                      f"작업자 앞 {cm(wx)} 초음파 {cm(cut.side_d)} 간격 {cm(None if cut.gap is None else abs(cut.gap))}{side} cm | {'정지' if stop else f'모터 {dev.pwm}'} | {why_ko}", flush=True)
                 shown, next_log = doing, t + 0.5
     finally:
         dev.close()                                       # 오류·Ctrl+C에도 반드시 정지

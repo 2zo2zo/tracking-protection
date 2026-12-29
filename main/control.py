@@ -29,17 +29,18 @@ from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import motor_values
 from manual.driving import receive
 from manual.driving.follow import Follow
+from pitch_calibration import StartupProbe
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
 CALIB = {"front": ROOT / "coordinate" / "calib_front.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
 coord.BOARD_COLOR.update(s_max=100, v_min=80)      # 어두운 흰 바닥에서도 테이프를 찾게 (cutin_test.py와 같은 값)
-PERSON_SCORE = 0.5   # 이보다 확신이 낮은 사람은 무시
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 MODES = ("STOP", "MANUAL", "AUTO")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
 REAR_SENSOR = (2304, 1296)      # 후방 센서를 읽는 방식. 화각 전체를 씀 (안 정하면 가운데만 읽어 확대될 수 있고, 그러면 calib_rear.npz와 안 맞아 거리가 틀림)
+REAR_FOCUS = {"AfMode": 0, "LensPosition": 1.0}      # 후방 초점 고정 (AfMode 0 = 수동). 보정할 때와 같아야 거리가 맞음
 
 
 def open_front():
@@ -56,6 +57,7 @@ def open_rear():
     # picamera2의 "RGB888"이 OpenCV가 쓰는 B, G, R 순서
     cam.configure(cam.create_video_configuration(main={"size": SIZE["rear"], "format": "RGB888"},
                                                  raw={"size": REAR_SENSOR}))
+    cam.set_controls(REAR_FOCUS)
     cam.start()
     return lambda: cv2.rotate(cam.capture_array(), cv2.ROTATE_180), cam.close      # 카메라가 거꾸로 달려 있어 180도 돌림
 
@@ -138,7 +140,7 @@ class Finder(Worker):
 
 def load_person():
     from hailo_yolo import HailoYolo                 # 키트의 YOLOv8 (AI 칩)
-    yolo = HailoYolo(score_th=PERSON_SCORE)
+    yolo = HailoYolo()
     return lambda f: [d for d in yolo.detect(f) if d[0] == "person"], yolo.close
 
 
@@ -152,10 +154,28 @@ class View:
         self.data = None                             # 사람을 새로 찾은 화면의 좌표 결과 (PPC에 넘김)
         self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
         self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq, rear=name == "rear")
+        self.probe, self.shown = None, ("", 0.0)      # 전방만: 시작할 때 위아래 각도(Pitch) 보정, 마지막으로 출력한 상태와 시간
+        if name == "front":
+            self.probe = self.proc.lane_det = StartupProbe(self.proc.lane_det.H0, self.proc.img_size)
+
+    @property
+    def ready(self):
+        """Pitch 보정이 끝났는지. 끝나기 전에는 거리를 믿을 수 없어 바퀴를 움직이지 않음."""
+        return self.probe is None or self.probe.locked
+
+    def show_progress(self):
+        """보정 상태를 바뀔 때만, 0.5초에 한 번까지 출력."""
+        now, text = time.monotonic(), self.probe.progress
+        if text != self.shown[0] and (self.ready or now - self.shown[1] >= 0.5):
+            self.shown = text, now
+            print(f"[control] 전방 각도 보정: {text}" + ("" if self.ready else " (정지 상태로 양쪽 빨간 테이프가 보여야 함)"), flush=True)
 
     def update(self, frame, n, persons, cones, cone_t=0):
         """새 화면으로 다시 계산. n = 사람을 찾은 화면 번호 (새 결과일 때만 거리를 다시 계산)."""
+        waiting = not self.ready
         res = self.proc.process(hide_cones(frame, cones), [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
+        if waiting:
+            self.show_progress()
         cone = find_cone(cones, self.proc.H, res.lane, frame.shape, self.proc.img_size) if cone_t != self.cone_t else None
         self.robot, self.cone_t = lane_robot(res, self.name == "rear", cone), cone_t
         self.lane = res.lane
@@ -210,13 +230,13 @@ class Control:
         if self.mode != "AUTO":
             self.auto.reset()
             self.guard.reset()
-        if self.mode == "STOP":
+        if self.mode == "STOP" or not front.ready:      # 전방 각도 보정 중에도 정지
             return
         if self.mode == "AUTO":
             rear = self.views["rear"]
             guard = self.guard.step(front.data, rear.data, self.auto.tracker.direction, self.side_d)
             self.wheels(self.auto.step(front.robot, rear.robot, guard))
-        elif cmd is None:                              # cutin이 할 일이 없음 → 추종
+        elif not self.cut.active:      # 끼어드는 중이 아님 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))
         else:
             self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi))
@@ -251,6 +271,8 @@ class Control:
                 self.scenes[name] = None
                 continue
             (pn, persons), (cn, cones) = self.person.boxes(name), self.cone_boxes(name)
+            if not self.views[name].ready and self.scenes[name] is not None and n == self.scenes[name][0][0]:
+                continue                             # 각도 보정 중에는 같은 화면을 두 번 세지 않음
             key = (n, pn, cn, len(persons), len(cones))
             if self.scenes[name] is None or key != self.scenes[name][0]:
                 self.views[name].update(frame, pn, persons, cones, cn)
@@ -268,7 +290,7 @@ class Control:
         if now >= self.next_send:
             self.next_send, self.side_d = now + 1 / SEND_HZ, self.read_side()
             send(self.mq, ULTRASONICS, side_f=None, side_d=self.side_d)
-            send(self.mq, MODE, mode=self.mode)
+            send(self.mq, MODE, mode=self.mode if self.views["front"].ready else "STOP")      # 각도 보정 중에는 모두 정지
         self.drive()
         self.look()
 

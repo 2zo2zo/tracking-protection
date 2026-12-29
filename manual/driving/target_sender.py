@@ -15,3 +15,8 @@ def send_target(mq, best):
     return send(mq, TARGET, target_id=best.id, target_x=best.x,
                 target_y=LEFT_LINE + best.worker_y,   # 왼쪽 테이프 기준 → 차선 가운데 기준
                 target_vx=None, target_vy=None, target_src="meas")
+
+
+def send_none(mq):
+    """지금 막을 작업자가 없다고 보냄 (모든 값 None)."""
+    return send(mq, TARGET, target_id=None, target_x=None, target_y=None, target_vx=None, target_vy=None, target_src=None)

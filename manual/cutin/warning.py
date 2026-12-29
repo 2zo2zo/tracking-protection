@@ -1,4 +1,4 @@
-# 옆 접근 경고 : 오른쪽에 무언가 너무 가까우면 빨간 LED를 깜빡임 (바퀴 정지는 cutin.py가 함)
+# 옆 접근 경고 : 오른쪽에 무언가 너무 가까우면 빨간 LED를 두 번씩 깜빡임 (바퀴는 안 멈춤)
 import time
 
 from .config import WARN_DIST, WARN_BLINK
@@ -16,7 +16,7 @@ class SideWarning:
         self._since = None        # 가까워진 시간 [s]. None = 가깝지 않음
 
     def update(self, side_d):
-        """매 프레임 호출. 너무 가까우면 True. 못 잰 프레임(None)은 직전 상태를 유지 (바로 앞에 붙으면 센서가 못 잴 수 있음)."""
+        """매 프레임 호출. 못 잰 프레임(None)은 직전 상태를 유지 (바로 앞에 붙으면 센서가 못 잴 수 있음)."""
         now = time.monotonic()
         if side_d is not None:
             if side_d > WARN_DIST:
@@ -24,8 +24,7 @@ class SideWarning:
             elif self._since is None:
                 self._since = now
         near = self._since is not None
-        self._light(near and (now - self._since) % (2 * WARN_BLINK) < WARN_BLINK)
-        return near
+        self._light(near and int((now - self._since) / WARN_BLINK) % 6 in (0, 2))      # 켬-끔-켬-끔-쉼-쉼
 
     def _light(self, on):
         if on != self._on:                      # 바뀔 때만 보냄

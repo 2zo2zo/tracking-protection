@@ -176,9 +176,9 @@ ULTRASONIC_TIMEOUT = None
 DT = 0.1
 GUARD_TRIGGER_DISTANCE = 0.30  # m, 방호 시작 거리; 정지 작업자도 이 안이면 방호
 GUARD_CLEAR_DISTANCE = 0.35  # m, 방호 해제 전 최소 후퇴 거리
-GUARD_LONGITUDINAL_CLEARANCE = 0.10  # m, 작업자와 로봇 외곽 사이 목표 간격
+GUARD_LONGITUDINAL_CLEARANCE = 0.10  # m, 작업자와 로봇 외곽 사이 최소 안전 간격
 GUARD_WORKER_LOSS_GRACE = 0.15  # s, 선택된 작업자 감지의 짧은 끊김만 허용
-GUARD_WORKER_LOSS_MAX_TRAVEL = 0.02  # m, 감지 없이 허용할 최대 누적 종방향 이동
+GUARD_WORKER_LOSS_MAX_TRAVEL = 0.02  # m, 감지 없이 허용할 최대 누적 이동거리
 GUARD_WORKER_REACQUIRE_RADIUS = 0.05  # m, 새 ID를 기존 대상으로 볼 최대 위치 오차
 APPROACH_DISTANCE = 0.45
 APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera
@@ -186,9 +186,9 @@ CLEAR_DISTANCE = 0.25
 CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
-# 방호 중 선택된 작업자 ID를 유지하고 종방향 X만 제어.
-# 횡방향 오차가 허용치를 넘으면 정지.
-GUARD_Y_TOLERANCE = 0.010  # m, 방호 시작 위치 기준 좌우 10 mm까지 허용. 실물 적용 전 검증 필요
+# 방호 중 선택된 작업자 ID를 유지하고 작업자-차선 사이 안전 위치로 횡이동 후 접근.
+# 목표 횡위치에서 10 mm를 초과해 벗어나면 정지.
+GUARD_Y_TOLERANCE = 0.010  # m, 목표 횡위치 허용 오차. 실물 적용 전 검증 필요
 # 오프라인 소형 작업자 모형 시험에서만 사용할 초기 차선 깊이.
 SIM_GUARD_DEPTH = 0.095  # m; 실물 위치 자동 설정 아님
 

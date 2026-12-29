@@ -134,7 +134,10 @@ class SideGuard:
         self._worker_loss_since = None
         self._worker_loss_direction = None
         self._worker_loss_travel = 0.0
+        self._worker_loss_lateral_travel = 0.0
+        self._worker_loss_path_length = 0.0
         self._last_guard_speed = 0.0
+        self._last_guard_lateral_speed = 0.0
         self._last_step_t = None
         self._right = _RightPause()
         self.mode = "NORMAL"
@@ -150,6 +153,13 @@ class SideGuard:
         if self._worker_loss_since is not None and self._last_step_t is not None:
             dt = max(0.0, now - self._last_step_t)
             self._worker_loss_travel += self._last_guard_speed * dt
+            self._worker_loss_lateral_travel += (
+                self._last_guard_lateral_speed * dt
+            )
+            self._worker_loss_path_length += (
+                abs(self._last_guard_speed) +
+                abs(self._last_guard_lateral_speed)
+            ) * dt
         warn, pause = self._right.check(self.cut, side_d, now, now if side_t is None else side_t,
                                         direction, cfg.MQ_ULTRASONIC_MAX_AGE)
         try:
@@ -172,7 +182,7 @@ class SideGuard:
             self._out, self._key = self._stop("invalid_input: " + str(exc)), None
         if (self._worker_loss_since is not None
                 and (now - self._last_target_seen_t > cfg.GUARD_WORKER_LOSS_GRACE
-                     or abs(self._worker_loss_travel)
+                     or self._worker_loss_path_length
                      > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL)):
             self._out, self._key = self._stop("worker_lost"), None
         # Guard mode and proximity both drive the red warning callback.
@@ -186,6 +196,10 @@ class SideGuard:
             output = self._out
         self._last_guard_speed = (
             output[1][0] if isinstance(output, tuple) and len(output) == 2
+            and isinstance(output[1], tuple) else 0.0
+        )
+        self._last_guard_lateral_speed = (
+            output[1][1] if isinstance(output, tuple) and len(output) == 2
             and isinstance(output[1], tuple) else 0.0
         )
         self._last_step_t = now
@@ -253,8 +267,7 @@ class SideGuard:
         # may be cleared here. Never replay a command from before the stop.
         resumed = self._right.near_seen
         if self._right.pending:
-            if (self.cut.active and self.cut.guard_y is not None and
-                    abs(robot_y - self.cut.guard_y) > cfg.GUARD_Y_TOLERANCE + 1e-12):
+            if self.cut.active and not self.cut.lateral_pose_valid(robot_y):
                 return self._stop("lateral_drift_stop")
             if resumed:
                 self._held = self._at_target = False
@@ -284,15 +297,17 @@ class SideGuard:
             if locked is None:
                 if not self._start_worker_loss(now, direction):
                     return self._stop("worker_lost")
-                if not all_:
-                    return self._continue_lost_target(now, direction, robot_y)
                 previous = self._last_target_prediction
                 expected_x = previous.worker_position[0] - self._worker_loss_travel
+                expected_y = (
+                    previous.worker_position[1]
+                    - self._worker_loss_lateral_travel
+                )
                 matches = [
                     worker for worker in all_
                     if math.hypot(
                         worker.x - expected_x,
-                        worker.y - previous.worker_position[1]
+                        worker.y - expected_y
                     ) <= cfg.GUARD_WORKER_REACQUIRE_RADIUS
                 ]
                 if len(matches) != 1:
@@ -329,12 +344,17 @@ class SideGuard:
         if c.mode in ("CUT_IN", "HOLD") and self._target_worker_id is None:
             self._target_worker_id = best.id
         x, y, z = c.cmd
-        if y or z:
-            return self._stop("non_longitudinal_command")
+        if z or (x and y):
+            return self._stop("unsupported_combined_command")
         # Do not bypass physical measurements/verification for AUTO.
-        if x and not self._physical_guard_verified():
+        if (x or y) and not self._physical_guard_verified():
             return self._stop("physical_guard_not_verified")
-        return [x]*4, (math.copysign(c.nominal_speed, x) if x else 0.0, 0.0)
+        if x:
+            return [x]*4, (math.copysign(c.nominal_speed, x), 0.0)
+        if y:
+            vy = math.copysign(c.nominal_speed, y)
+            return [-y, -y, y, y], (0.0, vy)
+        return [0]*4, (0.0, 0.0)
 
     @staticmethod
     def _physical_guard_verified():
@@ -351,6 +371,8 @@ class SideGuard:
         self._worker_loss_since = None
         self._worker_loss_direction = None
         self._worker_loss_travel = 0.0
+        self._worker_loss_lateral_travel = 0.0
+        self._worker_loss_path_length = 0.0
 
     def _start_worker_loss(self, now, direction):
         if (self._last_target_prediction is None
@@ -363,11 +385,19 @@ class SideGuard:
             self._worker_loss_travel = self._last_guard_speed * min(
                 elapsed, cfg.GUARD_WORKER_LOSS_GRACE
             )
+            self._worker_loss_lateral_travel = (
+                self._last_guard_lateral_speed
+                * min(elapsed, cfg.GUARD_WORKER_LOSS_GRACE)
+            )
+            self._worker_loss_path_length = (
+                abs(self._last_guard_speed)
+                + abs(self._last_guard_lateral_speed)
+            ) * min(elapsed, cfg.GUARD_WORKER_LOSS_GRACE)
         age = now - self._last_target_seen_t
         return (
             direction == self._worker_loss_direction
             and 0 <= age <= cfg.GUARD_WORKER_LOSS_GRACE
-            and abs(self._worker_loss_travel)
+            and self._worker_loss_path_length
             <= cfg.GUARD_WORKER_LOSS_MAX_TRAVEL
         )
 
@@ -387,7 +417,7 @@ class SideGuard:
             return self._stop("worker_lost")
         age = now - self._last_target_seen_t
         if (age < 0 or age > cfg.GUARD_WORKER_LOSS_GRACE
-                or abs(self._worker_loss_travel)
+                or self._worker_loss_path_length
                 > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL):
             return self._stop("worker_lost")
 
@@ -399,7 +429,10 @@ class SideGuard:
             clear_confirmed=False,
             stop_request=False,
             reason="bounded_worker_dropout",
-            worker_position=(x - self._worker_loss_travel, y),
+            worker_position=(
+                x - self._worker_loss_travel,
+                y - self._worker_loss_lateral_travel
+            ),
             worker_id=self._target_worker_id,
         )
         control = self.cut.update(
@@ -416,12 +449,19 @@ class SideGuard:
         )
         self.why = "worker_temporarily_unseen"
         x_cmd, y_cmd, z_cmd = control.cmd
-        if y_cmd or z_cmd:
-            return self._stop("non_longitudinal_command")
+        if z_cmd or (x_cmd and y_cmd):
+            return self._stop("unsupported_combined_command")
         if x_cmd and not self._physical_guard_verified():
             return self._stop("physical_guard_not_verified")
-        speed = math.copysign(control.nominal_speed, x_cmd) if x_cmd else 0.0
-        return [x_cmd] * 4, (speed, 0.0)
+        if y_cmd and not self._physical_guard_verified():
+            return self._stop("physical_guard_not_verified")
+        if x_cmd:
+            speed = math.copysign(control.nominal_speed, x_cmd)
+            return [x_cmd] * 4, (speed, 0.0)
+        if y_cmd:
+            speed = math.copysign(control.nominal_speed, y_cmd)
+            return [-y_cmd, -y_cmd, y_cmd, y_cmd], (0.0, speed)
+        return [0] * 4, (0.0, 0.0)
 
     def _line_recovery_step(self, front, rear, direction, robot_y, yaw, people):
         """Recover the line-following offset laterally, with no forward motion."""
@@ -561,17 +601,24 @@ def _sim_finite(value):
 
 
 def _virtual_speed(cmd):
-    """Map a measured longitudinal command to virtual m/s, not motor output."""
+    """Map measured axis commands to virtual m/s, not motor output."""
     x, y, z = cmd
-    if y or z or abs(x) > cfg.MOTOR_COMMAND_LIMIT:
-        raise ValueError("non_longitudinal_or_excess_pwm")
-    if x == 0:
+    if z or (x and y) or max(abs(x), abs(y)) > cfg.MOTOR_COMMAND_LIMIT:
+        raise ValueError("non_axis_aligned_or_excess_pwm")
+    if x == 0 and y == 0:
         return 0., 0.
-    table = cfg.FORWARD_SPEED_CALIBRATION if x > 0 else cfg.BACKWARD_SPEED_CALIBRATION
-    speed = dict(table).get(abs(x))
+    if x:
+        table = (cfg.FORWARD_SPEED_CALIBRATION if x > 0
+                 else cfg.BACKWARD_SPEED_CALIBRATION)
+        axis_pwm = x
+    else:
+        table = cfg.LEFT_SPEED_CALIBRATION if y > 0 else cfg.RIGHT_SPEED_CALIBRATION
+        axis_pwm = y
+    speed = dict(table).get(abs(axis_pwm))
     if speed is None or not 0 < speed <= cfg.GUARD_SPEED_REFERENCE + 1e-9:
         raise ValueError("unmeasured_or_excess_pwm")
-    return math.copysign(speed, x), 0.
+    signed_speed = math.copysign(speed, axis_pwm)
+    return (signed_speed, 0.) if x else (0., signed_speed)
 
 
 class TeamSimulationGuard:
@@ -743,8 +790,7 @@ class TeamSimulationGuard:
             # An explicit near -> clear measurement transfers control back to
             # ordinary travel. Clear only an interrupted target, never a fault.
             if self._right.pending:
-                if (self.cut.active and self.cut.guard_y is not None and
-                        abs(ry - self.cut.guard_y) > cfg.GUARD_Y_TOLERANCE + 1e-12):
+                if self.cut.active and not self.cut.lateral_pose_valid(ry):
                     return self.stop("lateral_drift_stop", latch=True)
                 if self._right.near_seen:
                     self._cruise = True

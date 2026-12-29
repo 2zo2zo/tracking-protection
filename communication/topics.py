@@ -8,6 +8,8 @@ REAR_WORKERS = "perception.rear_workers"
 LANE = "perception.lane"
 CAR = "perception.car"
 CONES = "perception.cones"
+DETECTIONS = "perception.detections"
+LANE_POSE = "perception.lane_pose"
 ULTRASONICS = "sensor.ultrasonics"
 
 # 작업자 추적 및 예측
@@ -21,12 +23,17 @@ WORKER_LINE_TIME = "tracking.worker_line_time"
 MODE = "decision.mode"
 VEHICLE_RISK = "decision.vehicle_risk"
 
+# 제어 데이터
+WHEELS = "control.wheels"
+
 # 값의 종류: (최소, 최대) = 그 범위의 숫자, {..} = 그중 하나, [{..}] = 목록, 나머지 = 타입
 POS = (-10, 10)         # 위치 [m]
 SEEN = (-math.inf, math.inf)      # 화면에서 계산한 위치 [m]. 멀리 있는 하나 때문에 목록 전체가 버려지지 않게 범위 없음
 DIST = (0, math.inf)    # 화면에서 계산한 거리 [m]
 SPEED = (-5, 5)         # 속도 [m/s]
 SCORE = (0, 1)          # 확신
+CAMERA = {"front", "rear"}      # 전방 / 후방 카메라
+MOTOR = (-255, 255)     # 바퀴 모터값. + 앞으로
 BBOX = "bbox"           # 화면 속 네모칸 [x1, y1, x2, y2] [px]
 
 # 토픽별 변수
@@ -45,6 +52,18 @@ FIELDS = {
     CONES: {
         "t": (0, math.inf),         # 화면을 찍은 시간 [s]
         "cones": [{"x": SEEN, "y": SEEN, "d": DIST, "bbox": BBOX, "score": SCORE}],    # x, y 모두 로봇 기준
+    },
+    DETECTIONS: {                   # 카메라 화면 하나에서 찾은 물체 전부. 없으면 빈 목록
+        "t": (0, math.inf),         # 화면을 찍은 시각 [s]
+        "camera": CAMERA,
+        "boxes": [{"label": str, "score": SCORE, "bbox": BBOX}],      # label 물체 종류 ("person" 등)
+    },
+    LANE_POSE: {                    # 카메라별 차선 기준 로봇 자세
+        "t": (0, math.inf),         # 화면을 찍은 시각 [s]
+        "camera": CAMERA,
+        "ok": bool,                 # 차선을 찾았는지
+        "y": POS,                   # 로봇 위치. 차선 가운데가 0
+        "psi_deg": (-180, 180),     # 로봇이 차선에서 틀어진 각도 [도]. 왼쪽 +
     },
     ULTRASONICS: {"side_f": (0, 4), "side_d": (0, 4)},          # side_d 로봇 오른쪽 면에서 물체까지. 센서 한계 4m
     TARGET: {
@@ -71,6 +90,13 @@ FIELDS = {
         "ttc": (0, math.inf),       # 닿기까지 남은 시간 [s]
         "distance": DIST,           # 로봇 뒤 끝에서 차까지
         "track_id": int,
+    },
+    WHEELS: {                       # 바퀴 모터값
+        "t": (0, math.inf),         # 모터값을 정한 시각 [s]
+        "fl": MOTOR,                # 좌전
+        "rl": MOTOR,                # 좌후
+        "fr": MOTOR,                # 우전
+        "rr": MOTOR,                # 우후
     },
 }
 

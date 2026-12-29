@@ -356,7 +356,7 @@ def run(dev):
             elif cut.lane_stop:
                 why, why_ko = "TAPE JUST FOUND: checking", "테이프를 막 찾음: 3프레임 확인 중"
             elif cut.state == "SEARCH":
-                why, why_ko = "SEARCH: worker lost, waiting 3s (r = release)", "작업자를 놓침: 멈춰서 3초 기다린 뒤 뒤로 물러나 복귀 (화면에서 r = 바로 풀기)"
+                why, why_ko = "SEARCH: worker lost, waiting (r = release)", "작업자를 놓침: 멈춰서 기다린 뒤 뒤로 물러나 복귀 (화면에서 r = 바로 풀기)"
             elif cut.state == "BACK":
                 why, why_ko = "BACK: backing up before return", "복귀하기 전에 뒤로 물러나는 중"
             elif cut.active:

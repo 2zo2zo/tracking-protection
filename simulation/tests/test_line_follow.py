@@ -198,10 +198,10 @@ def test_photos_to_line_state(cfg, shoot):
     def play(images, seconds):
         """영상을 보내고 받은 line_state. 앞의 0.8초는 이전 영상의 결과가 남아 있어 버린다."""
         jpegs = {c: i if isinstance(i, bytes) else cv2.imencode(".jpg", i)[1].tobytes() for c, i in images.items()}
-        times, got, begin = set(), [], time.time()
-        while time.time() < begin + seconds:
+        times, got, begin = set(), [], time.monotonic()
+        while time.monotonic() < begin + seconds:
             for camera, jpeg in jpegs.items():
-                times.add(t := time.time())
+                times.add(t := time.monotonic())
                 pub.send_frame("frame_" + camera, messages.make_frame_header(t), jpeg)
             got += [m for _, m in sub.poll(0.07)]
         got = [m for m in got if m["t"] > begin + 0.8]
@@ -209,8 +209,8 @@ def test_photos_to_line_state(cfg, shoot):
         return got
     node.start()
     try:
-        end = time.time() + 15
-        while not (got := play(near, 1.5)) and time.time() < end:       # 프로그램이 켜지기를 기다린다
+        end = time.monotonic() + 15
+        while not (got := play(near, 1.5)) and time.monotonic() < end:       # 프로그램이 켜지기를 기다린다
             pass
         for images, camera in ((near, "front"), (far, "rear")):
             got = play(images, 2)

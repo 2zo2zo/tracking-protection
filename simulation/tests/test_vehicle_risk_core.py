@@ -264,6 +264,44 @@ def test_no_output_when_input_stops(cfg):
     assert core.update(0.6) is None             # 후방 탐지가 끊겼다
 
 
+def approach(core, cfg, times, distance, seen=lambda t: True, lined=lambda t: True):
+    """distance(t)만큼 뒤에 있는 차를 위치로만 넣고 update한 [(t, vehicle_risk)]. seen, lined = 탐지와 라인을 보내는지."""
+    out = []
+    for t in times:
+        if lined(t):
+            core.on_line_state(line_seen(cfg, 0.04, t), t)
+        spot = [-distance(t) - core.half_length, side(cfg) * (LANE1 - ROBOT[1])]
+        obj = messages.make_object("car", 0.8, [0, 0, 0, 0], spot)
+        core.on_detections(messages.make_detections("rear" if seen(t) else "front", [obj], t=t), t)
+        out.append((t, core.update(t)))
+    return out
+
+
+def test_no_output_when_rear_stops_during_warning(both):
+    """경고 중에 후방 탐지만 끊기면(전방은 계속 온다) 0단계가 아니라 None이고, 다시 오면 다시 보낸다."""
+    core, end = VehicleRiskCore(both), 2.4
+    out = approach(core, both, [i / 15 for i in range(60)], lambda t: 1.2 - 0.3 * t, seen=lambda t: t <= end)
+    last = max(t for t, _ in out if t <= end)
+    assert dict(out)[last]["level"] == 2
+    assert all(m and m["level"] >= 2 for t, m in out if last <= t <= last + both["MSG_MAX_AGE"])
+    assert all(m is None for t, m in out if t > last + both["MSG_MAX_AGE"] + 0.01)
+    core.on_detections(messages.make_detections("rear", [], t=5.0), 5.0)
+    assert core.update(5.0)["level"] == 0
+
+
+@pytest.mark.parametrize("how", ["invalid", "stopped"])
+def test_warning_continues_with_last_line(both, how):
+    """차가 오는 중에 라인을 잃어도(valid: false, 또는 line_state가 끊김) 마지막 라인으로 3단계까지 오른다."""
+    core, first = VehicleRiskCore(both), {}
+    for i in range(57):
+        t = i / 15
+        if how == "invalid" and t > 0.5:
+            core.on_line_state(messages.make_line_state(False, "front", None, None, t=t), t)
+        (_, m), = approach(core, both, [t], lambda t: 1.2 - 0.3 * t, lined=lambda t: t <= 0.5)
+        first.setdefault(m["level"], (1.2 - 0.3 * t) / 0.3)
+    assert [first[level] for level in (1, 2, 3)] == pytest.approx([3, 2, 1], abs=0.1)
+
+
 # ---------- 화면에 잘린 박스 ----------
 def drive(cfg, speed, distance=1.4, noise=0.0, seed=0, extra=lambda obj: [], stop=None, duration=None,
           core=None, fps=15, miss=0.0, offset=0.04):
@@ -374,6 +412,23 @@ def test_car_stopping_near_robot_is_cleared(cfg):
     stopped = (1.4 - 0.35) / 0.3
     limit = stopped + cfg["VEHICLE_RISK"]["PREDICT_MAX"] + cfg["VEHICLE_RISK"]["HOLD"] + 0.2
     assert all(m["level"] == 0 for i, (_, m) in enumerate(out) if i / 15 > limit)
+
+
+@pytest.mark.parametrize("back", [0.0, 0.3], ids=["stops", "backs_away"])
+@pytest.mark.parametrize("near", [0.8, 0.6, 0.4, 0.3])
+def test_level_goes_down_when_car_stops_or_backs_away(both, near, back):
+    """실물처럼 박스가 있으면, 앞면이 화면을 벗어난 거리에서 멈추거나 물러나도 더 오르지 않고 1초 안에 0단계가 된다."""
+    core, turn, levels = VehicleRiskCore(both), (1.4 - near) / 0.3, []
+    for i in range(round((turn + 4) * 15)):
+        t = i / 15
+        gap = 1.4 - 0.3 * min(t, turn) + back * max(0.0, t - turn)
+        core.on_line_state(line_seen(both, 0.04, t), t)
+        obj = car_detection((-gap - core.half_length, side(both) * (LANE1 - ROBOT[1])), both)
+        core.on_detections(messages.make_detections("rear", [obj] if obj else [], t=t), t)
+        levels.append((t, core.update(t)["level"]))
+    after = [(t, level) for t, level in levels if t >= turn]
+    assert after[0][1] > 0 and max(level for _, level in after) == after[0][1]
+    assert all(level == 0 for t, level in after if t > turn + 1.0)
 
 
 # ---------- 느린 탐지 ----------

@@ -48,7 +48,7 @@ def run(cfg, going=lambda: True):
             for r in sub.poll_raw(0.003):
                 if r.jpeg and isinstance(r.data, dict) and isinstance(r.data.get("t"), (int, float)):
                     frames[r.channel[6:]] = r.data["t"], r.jpeg       # 카메라마다 가장 새 것만
-            while waiting and time.time() >= waiting[0]["t"] + delay:
+            while waiting and time.monotonic() >= waiting[0]["t"] + delay:
                 pub.send("detections", waiting.popleft())
             now = time.monotonic()
             if now < due or not frames:
@@ -59,7 +59,7 @@ def run(cfg, going=lambda: True):
             other = "front" if camera == "rear" else "rear"           # 번갈아 처리한다
             camera = other if other in frames else camera
             t, jpeg = frames.pop(camera)
-            if time.time() - t > cfg["MSG_MAX_AGE"]:
+            if time.monotonic() - t > cfg["MSG_MAX_AGE"]:
                 continue
             due, warned = max(due + period, now - 0.1), now
             image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)

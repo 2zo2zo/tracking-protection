@@ -60,7 +60,7 @@ def open_ports(cfg, programs):
 
 def play(items, pubs, senders, speed, sent):
     """한 번 재생한다. sent에 채널별 개수를 더한다."""
-    first, start, clock = items[0][0], time.time(), time.perf_counter()
+    first, start, clock = items[0][0], time.monotonic(), time.perf_counter()
     for recv_t, channel, data in items:
         wait = (recv_t - first) / speed - (time.perf_counter() - clock)
         if wait > 0:

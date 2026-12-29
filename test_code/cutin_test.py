@@ -31,8 +31,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 레포 최상위
-from manual.cutin.config import (ARRIVE_TOL, LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, RETURN_GAP, RETURN_MARGIN,
-                                 SIDE_BEHIND, SIDE_BODY)
+from manual.cutin.config import (LANE_MARGIN, LOOKAHEAD, LOW_PWM, NORMAL_SPEED, SIDE_BEHIND, SIDE_BODY)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import wheel_pwm, wheel_speeds
@@ -318,10 +317,9 @@ def pick(people, lane_y, robot_y, target_id, rear=False):
 
 def run(dev):
     """매 프레임: 측정 → cutin 판단 → 주행. 지나간 상태 목록을 돌려줌."""
-    home_y, states, shown, next_log, cut = None, [], None, 0.0, None      # home_y: 끼어든 뒤 돌아갈 줄 (None = 가만히)
+    states, shown, next_log, cut = [], None, 0.0, None
     last_psi = 0.0
     frames, log_t = 0, None                               # 지난 로그 뒤로 판단한 횟수, 지난 로그 시간
-    limit = dev.lane_y - LANE_MARGIN - RETURN_MARGIN
     try:
         cut = CutIn(set_led=dev.led, use_rear=dev.rear)
         while (m := dev.read()) is not None:
@@ -333,7 +331,6 @@ def run(dev):
             wx, wy = workers.get(same_person(workers, dev.lane_y, wid) if dev.rear else wid, (None, None))
             robot_d = None if y is None else dev.lane_y - y   # 화면 표시용 (차선을 넘으면 음수)
             worker_d = None if wy is None else dev.lane_y - wy
-            was_active = cut.active
             danger = worker_d is not None and worker_d <= LANE_MARGIN      # PPC 대신: 위험한 사람만 cutin에 넘김
             cmd = cut.update(wx if danger else None, wy if danger else None, dev.lane_y, y, t, wid if danger else None, dev.side(),
                              rear=dev.rear_people() if dev.rear else None,
@@ -342,17 +339,10 @@ def run(dev):
             seen, last_psi = y is not None, last_psi if y is None else psi
             if cut.active:                                # 끼어들기: cutin 명령대로
                 y, psi = cut.robot_y, 0.0 if cut.straight else last_psi      # 테이프를 놓친 동안은 추정 위치 (직진 중에는 각도를 모름)
-                if not was_active and home_y is None:
-                    home_y = min(y, limit)                # 끼어들기 직전에 서 있던 줄 (차선에서 23cm 이상)
                 tx, ty, speed, doing = cmd.target_x, cmd.target_y, cmd.speed, cut.state
                 tx = LOOKAHEAD if tx is None else tx
-            else:                                         # 가만히 서 있기 (끼어들기가 끝났으면 서 있던 줄까지만 옆으로 감)
-                if home_y is not None and y is not None and abs(home_y - y) <= ARRIVE_TOL:
-                    home_y = None
-                blocked = home_y is not None and y is not None and home_y < y and \
-                    cut.side_d is not None and cut.side_d <= RETURN_GAP      # 오른쪽 바로 옆에 사람
-                go = home_y is not None and y is not None and not blocked
-                tx, ty, speed, doing = 0.0, home_y, NORMAL_SPEED if go else 0.0, "GO BACK" if go else "WAIT"
+            else:                                         # 가만히 서 있기 (복귀는 cutin이 차선에서 20cm 떨어뜨리고 끝냄)
+                tx, ty, speed, doing = 0.0, None, 0.0, "WAIT"
             stop = speed == 0 or ty is None or y is None
             dev.wheels([0.0] * 4 if stop else wheel_speeds(tx, ty - y, speed, psi))
 
@@ -366,9 +356,9 @@ def run(dev):
             elif cut.lane_stop:
                 why, why_ko = "TAPE JUST FOUND: checking", "테이프를 막 찾음: 3프레임 확인 중"
             elif cut.state == "SEARCH":
-                why, why_ko = "SEARCH: worker lost, staying (r = release)", "작업자를 놓침: 되돌아가지 않고 멈춰서 기다림 (안전한 작업자가 1초 보이면 복귀, 화면에서 r = 바로 풀기)"
+                why, why_ko = "SEARCH: worker lost, waiting 3s (r = release)", "작업자를 놓침: 멈춰서 3초 기다린 뒤 뒤로 물러나 복귀 (화면에서 r = 바로 풀기)"
             elif cut.state == "BACK":
-                why, why_ko = "BACK: making room to return", "복귀할 자리에 사람이 있음: 오른쪽 뒤로 비켜나는 중"
+                why, why_ko = "BACK: backing up before return", "복귀하기 전에 뒤로 물러나는 중"
             elif cut.active:
                 why, why_ko = ("BLOCKING" if stop else "MOVING: motor power on"), ("멈춰서 막거나 기다리는 중" if stop else "주행 명령 보냄 (안 움직이면 모터 문제)")
             elif worker_d > LANE_MARGIN:

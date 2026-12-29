@@ -236,6 +236,11 @@ def guard_warning_led(mode, now_ts, proximity=False):
                 and now % RIGHT_RED_LED_PERIOD_S < RIGHT_RED_LED_ON_S)
 
 
+def _exceeds_lateral_tolerance(y, reference_y):
+    # Subtracting metre coordinates can turn exactly 10 mm into 0.010000000000000009 m.
+    return abs(y - reference_y) > cfg.GUARD_Y_TOLERANCE + 1e-12
+
+
 class CutinSide:
     def __init__(
         self, *, line_y, road_side, robot_length, robot_width,
@@ -403,7 +408,7 @@ class CutinSide:
 
     def _path(self, robot, target, worker, projected, other_workers=()):
         """Check the calibrated X route along the actual fixed Y strip."""
-        if abs(target[1]-robot[1]) > cfg.GUARD_Y_TOLERANCE:
+        if _exceeds_lateral_tolerance(robot[1], target[1]):
             return None
         route = self._axis_route(robot, target, 0,
                                  (worker, projected, *other_workers))
@@ -421,7 +426,7 @@ class CutinSide:
         and an already clear lateral position.
         """
         forward = [a[2] for a in self._actions(0) if a[2] > 0]
-        if not forward or abs(target[1] - robot[1]) > cfg.GUARD_Y_TOLERANCE:
+        if not forward or _exceeds_lateral_tolerance(robot[1], target[1]):
             return False
         return (0 < target[0] - robot[0] < min(forward)
                 and self._segment_clear(robot, robot, (worker, projected, *other_workers)))
@@ -499,7 +504,7 @@ class CutinSide:
 
         if self.side * (self.line - r[1]) < self.width / 2 + self.margin + self.allowance:
             return stop("road_boundary_clearance")
-        if self.guard_y is None or abs(r[1]-self.guard_y) > cfg.GUARD_Y_TOLERANCE:
+        if self.guard_y is None or _exceeds_lateral_tolerance(r[1], self.guard_y):
             return stop("lateral_drift_stop")
         try:
             p = prediction.worker_position

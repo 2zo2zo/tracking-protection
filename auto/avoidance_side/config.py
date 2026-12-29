@@ -146,8 +146,10 @@ REAR_CAMERA_PITCH_DEG = -8.0  # downward, approximate
 REAR_CAMERA_YAW_DEG = 180.0
 REAR_CAMERA_ROLL_DEG = 0.0  # approximate after upright-image correction
 REAR_IMAGE_ROTATION_DEG = 180
-# User confirmed calibration uses the unrotated raw image.
-REAR_CALIBRATION_USES_ROTATED_IMAGE = False
+# Latest shared rear NPZ differs from the original raw calibration.
+# Confirm the orientation of THIS calibration; None blocks rear projection.
+REAR_CALIBRATION_USES_ROTATED_IMAGE = None
+REAR_GROUND_EDGE_PX = 4  # GroundH.box cutoff
 REAR_ORIGIN_OFFSET_LANE = None
 REAR_COORDINATE_FRAME_VERIFIED = False
 # Camera origin relative to chassis centre in lane axes, measured in metres.
@@ -179,7 +181,7 @@ CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
 # 방호 중 종방향 X만 제어. 횡방향 오차가 허용치를 넘으면 정지.
-GUARD_Y_TOLERANCE = 0.005  # m, 실물 적용 전 검증 필요
+GUARD_Y_TOLERANCE = 0.010  # m, 방호 시작 위치 기준 좌우 10 mm까지 허용. 실물 적용 전 검증 필요
 # 오프라인 소형 작업자 모형 시험에서만 사용할 초기 차선 깊이.
 SIM_GUARD_DEPTH = 0.095  # m; 실물 위치 자동 설정 아님
 

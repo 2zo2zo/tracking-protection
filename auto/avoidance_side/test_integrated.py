@@ -27,7 +27,7 @@ def check_pwm(row):
     if not np.isfinite(cmd).all() or not np.equal(cmd, np.rint(cmd)).all():
         return False
     x, y, z = map(int, cmd)
-    if (z != 0 or (x and y)
+    if (z != 0 or y != 0
             or any(not cfg.MOTOR_MIN <= v <= cfg.MOTOR_MAX for v in cmd)
             or max(abs(x), abs(y)) > cfg.MOTOR_COMMAND_LIMIT):
         return False
@@ -117,10 +117,12 @@ def evaluate(case, rows):
                               and np.all(wg >= MIN_MARGIN - TOL)
                               and np.all(rg >= MIN_MARGIN - TOL)),
         "PWM Calibration and Speed": all(check_pwm(r) for r in rows),
-        "No Rotation or Mixed Axis": bool(
-            np.all(col("pwm_z") == 0)
-            and not np.any((col("pwm_x") != 0) & (col("pwm_y") != 0))
+        "Longitudinal Only": bool(
+            np.all(col("pwm_z") == 0) and np.all(col("pwm_y") == 0)
+            and np.allclose(col("robot_y"), col("robot_y")[0], atol=TOL, rtol=0)
         ),
+        "Guard LED Blink": bool(np.array_equal(col("red_led_on"),
+            (np.isin(mode, (CUT_IN, HOLD, STOP)) & (t % 1.0 < .5)).astype(int))),
         "HOLD/STOP/RELEASE Zero PWM": bool(
             np.all(zero_pwm[np.isin(mode, [HOLD, STOP, RELEASE])])
         ),
@@ -217,13 +219,18 @@ def evaluate(case, rows):
             "No False Cut-in Request": bool(np.all(col("request") == 0)),
         })
     elif case == "TC04":
+        # A walking worker necessarily requires CUT_IN tracking pulses
+        # interleaved with HOLD. Verify continuous protection, not a
+        # continuously stationary HOLD state.
         continuous = bool(
-            ordered and np.all(mode[hold_entries[0]:release_entries[0]] == HOLD)
+            ordered and np.all(np.isin(mode[hold_entries[0]:release_entries[0]],
+                                      (CUT_IN, HOLD)))
             and t[release_entries[0]] - t[hold_entries[0]] >= 5. - TOL
+            and col("robot_x")[release_entries[0]]-col("robot_x")[hold_entries[0]] >= .20
         )
         checks.update({
             "Predictive Entry Before 20 cm": early_entry,
-            "Continuous HOLD": continuous,
+            "Continuous Longitudinal Protection": continuous,
             "No Unexpected STOP": no_stop,
             "Risk Release": released,
         })

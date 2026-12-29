@@ -4,6 +4,7 @@
 옵션 없이 실행/F5: 로봇 환경에서는 카메라 미리보기 후 승인형 방호 시험.
 PC에서는 기존 무구동 사전 점검. --preflight는 항상 읽기 전용.
 명시적으로 VNC 실행: python3 test_code/test_real_robot.py --vnc
+전방 카메라만 쓰는 감독형 실차 시험: python3 test_code/test_real_robot.py --vnc --front-only
 VNC에서 q는 미리보기 종료이며, DRIVE를 입력해야 실제 시험 준비를 시작합니다.
 실물 시험은 독립 측정한 X와 매 단계 GO 확인을 유지합니다.
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
@@ -867,7 +868,6 @@ def camera_run(args, drive=False):
             raise ValueError('measure and verify front camera origin offset relative to chassis')
         offset=tuple(cfg.FRONT_ORIGIN_OFFSET_LANE)
         if args.motor_ids is None or args.wheel_signs is None: raise ValueError('explicit motor IDs and signs required')
-        if args.front_only: raise ValueError('rear visual supervision required for this drive trial')
         if cfg.DT>.1: raise ValueError('pulse duration exceeds trial limit')
         cut.limit=min(cut.limit,12)
         if cut.margin+cut.allowance>CUTIN_DISTANCE:
@@ -1411,6 +1411,8 @@ def vnc_guard_launch(args):
     print("\n=== RASPBOT V2 / VNC 방호 테스트 ===", flush=True)
     if not robot_launch_environment():
         raise ValueError("Raspbot_Lib가 있는 로봇 Linux 환경에서 실행하세요. PC는 --sim 또는 --preflight.")
+    if args.front_only:
+        print("전방 카메라 단독 모드: 후방 진단 영상 없이 감독형 펄스 시험을 진행합니다.", flush=True)
     missing = [name for name in ("cv2", "numpy") if not has_module(name)]
     if not args.front_only and args.rear_source == "picam" and not has_module("picamera2"):
         missing.append("picamera2")
@@ -1450,8 +1452,8 @@ def vnc_guard_launch(args):
         path = REPO_ROOT / path
     preview.csv = str(path.with_name(path.stem + "_preview" + (path.suffix or ".csv")))
     result = camera_run(preview, drive=False)
-    if result != 0 or preview.lane_only or preview.front_only:
-        print("미리보기 종료. 실제 구동 없음. 실제 시험은 양쪽 카메라와 사람 모델 필요.", flush=True)
+    if result != 0 or preview.lane_only:
+        print("미리보기 종료. 실제 구동 없음. 실제 시험에는 전방 카메라와 사람 모델이 필요합니다.", flush=True)
         return result
     print("미리보기 종료. 실물 시험은 모형 작업자만 사용합니다. "
           "실측 X, 정지 성능, 모터 방향을 확인할 수 없다면 종료하세요.", flush=True)
@@ -1464,7 +1466,8 @@ def vnc_guard_launch(args):
     drive_args.weights = preview.weights
     drive_args.csv = str(path)
     drive_args.camera, drive_args.camera_drive = False, True
-    drive_args.lane_only = drive_args.front_only = False
+    drive_args.lane_only = False
+    drive_args.front_only = args.front_only
     drive_args.manual_world_x = drive_args.guided_setup = True
     drive_args.right_ultrasonic = True
     drive_args.motor_ids, drive_args.wheel_signs = read_wheel_map(drive_args)
@@ -1841,7 +1844,7 @@ def main():
     p.add_argument('--height',type=int,default=cfg.COORDINATE_IMAGE_SIZE[1])
     p.add_argument('--coordinate-calib',help='Front calibration path override; searches coordinate/ first')
     p.add_argument('--lane-only',action='store_true',help='Preview red tape lane without YOLO')
-    p.add_argument('--front-only',action='store_true',help='Front calibration/preview only; skip rear file and camera')
+    p.add_argument('--front-only',action='store_true',help='Use front camera only; skip rear diagnostics')
     p.add_argument('--manual-world-x',action='store_true',help='Supervised camera-drive: independently measure chassis X before each pulse')
     p.add_argument('--weights',help='Local installed YOLO detection model path')
     p.add_argument('--person-class',type=int,default=0)

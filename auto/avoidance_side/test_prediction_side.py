@@ -9,7 +9,7 @@ from target_position import calculate_target
 from cutin_side import CutinSide
 from coordinate_transform import (CoordinateResultBridge, adapt_coordinate_result,
                                   resolve_front_calibration, load_front_calibration,
-                                  load_rear_calibration, project_rear_pixel,
+                                  load_rear_calibration, project_rear_pixel, project_rear_worker_box,
                                   rear_display_to_calibration_pixel, rear_local_to_robot, MQGuardAdapter)
 
 
@@ -205,8 +205,14 @@ class TestTargetAndCutin(unittest.TestCase):
 
     def test_fixed_y_drift_stop(self):
         self.assertEqual(self.decide().mode, "CUT_IN")
-        r = self.decide(robot=(.46, self.robot[1]-.008), t=.1)
+        r = self.decide(robot=(.46, self.robot[1]-.0101), t=.1)
         self.assertEqual(r.reason, "lateral_drift_stop")
+        self.assertEqual(r.cmd, ZERO)
+
+    def test_drift_within_limit_still_requires_guard_space(self):
+        self.assertEqual(self.decide().mode, "CUT_IN")
+        r = self.decide(robot=(.46, self.robot[1]-.008), t=.1)
+        self.assertEqual(r.reason, "insufficient_guard_space")
         self.assertEqual(r.cmd, ZERO)
 
     def test_fixed_y_target(self):
@@ -532,6 +538,24 @@ class TestRearCalibration(unittest.TestCase):
             q = H @ pixel
             np.testing.assert_allclose(project_rear_pixel(c,640,600,frame_size=(1280,720),worker=worker),q[:2]/q[2])
 
+    def test_rear_horizon_and_clipped_foot(self):
+        c = load_rear_calibration()
+        size = c.image_size
+        with self.assertRaises(ValueError):
+            project_rear_pixel(c,640,0,frame_size=size,worker=True)
+        self.assertIsNone(project_rear_worker_box(c,(600,400,680,719),
+            frame_size=size,uses_rotated_image=True))
+        self.assertIsNotNone(project_rear_worker_box(c,(600,400,680,600),
+            frame_size=size,uses_rotated_image=True))
+
+    def test_rear_orientation_not_guessed(self):
+        from unittest.mock import patch
+        with patch.object(cfg,"REAR_CALIBRATION_USES_ROTATED_IMAGE",None):
+            with self.assertRaises(ValueError):
+                rear_display_to_calibration_pixel(640,600,frame_size=(1280,720))
+        self.assertEqual(rear_display_to_calibration_pixel(640,600,
+            frame_size=(1280,720),uses_rotated_image=True),(640.,600.))
+
     def test_rear_rejects_wrong_resolution(self):
         c = load_rear_calibration()
         with self.assertRaises(ValueError):
@@ -668,8 +692,8 @@ class TestMQIntegration(unittest.TestCase):
 
 class TestRearMountAndWarning(unittest.TestCase):
     def test_raw_calibration_pixel_rotation(self):
-        self.assertEqual(rear_display_to_calibration_pixel(0,0,frame_size=(1280,720)),(1279.,719.))
-        self.assertEqual(rear_display_to_calibration_pixel(640,600,frame_size=(1280,720)),(639.,119.))
+        self.assertEqual(rear_display_to_calibration_pixel(0,0,frame_size=(1280,720),uses_rotated_image=False),(1279.,719.))
+        self.assertEqual(rear_display_to_calibration_pixel(640,600,frame_size=(1280,720),uses_rotated_image=False),(639.,119.))
 
     def test_unknown_offset_rejects_local_frame(self):
         from unittest.mock import patch
@@ -953,6 +977,87 @@ class TestSplitTrackingTopics(unittest.TestCase):
         self.assertEqual(r["mode"],"STOP")
         self.assertEqual(r["reason"],"tracking_frame_or_clock_unverified")
         self.assertEqual((r["pwm_x"],r["pwm_y"],r["pwm_z"]),ZERO)
+
+
+class TestVirtualGuardAdapter(unittest.TestCase):
+    """Known simulator bus contract; no physical outputs or simulator process."""
+    def setUp(self):
+        from guard import TeamSimulationGuard
+        self.settings = dict(WORK_LANE=2, BOARD_WIDTH=.60, TRACK_LENGTH=2.70,
+            FRONT_CAM_X=.10, MSG_MAX_AGE=.30, ROBOT_LENGTH=.20874,
+            ROBOT_WIDTH=.16583, SIM={"WORKER_RADIUS":.04}, CMD_TIMEOUT=.2)
+        self.guard = TeamSimulationGuard(self.settings)
+
+    def packets(self, distance=.40, t=1., *, move="to_line", line=True):
+        return dict(
+            odom=dict(t=t,x=.30,y=-.123,yaw=0.),
+            line_state=dict(t=t,valid=line),
+            ultrasonic=dict(t=t,front=.9,right=None),
+            workers=dict(t=t,workers=[dict(id=5,visible=True,x=.80,
+                y=-distance+.123,dist_to_line=distance,zone="approach",
+                move=move,time_to_line=2. if move=="to_line" else None)]))
+
+    def test_wait_then_predictive_forward_virtual(self):
+        r=self.guard.step(self.packets(.49,move="still"),1.)
+        self.assertEqual(r["mode"],"NORMAL")
+        self.assertEqual(r["speed"],(0.,0.))
+        r=self.guard.step(self.packets(.40,1.1),1.1)
+        self.assertEqual(r["mode"],"CUT_IN",r)
+        self.assertGreater(r["speed"][0],0.)
+        self.assertEqual(r["speed"][1],0.)
+        self.assertEqual(r["selected_id"],5)
+
+    def test_virtual_lateral_tolerance_both_directions(self):
+        from guard import TeamSimulationGuard
+        for mm in (-10.1, -10, -8, 8, 10, 10.1):
+            with self.subTest(mm=mm):
+                guard = TeamSimulationGuard(self.settings)
+                self.assertEqual(guard.step(self.packets(), 1.)["mode"], "CUT_IN")
+                p = self.packets(t=1.1)
+                # Keep the worker fixed in the lane while moving the robot.
+                p["odom"]["y"] += mm / 1000
+                p["workers"]["workers"][0]["y"] -= mm / 1000
+                result = guard.step(p, 1.1)
+                if abs(mm) <= 10:
+                    self.assertEqual(result["reason"], "guard_move")
+                    self.assertGreater(result["speed"][0], 0.)
+                    self.assertEqual(result["speed"][1], 0.)
+                else:
+                    self.assertEqual(result["reason"], "lateral_drift_stop")
+                    self.assertEqual(result["speed"], (0., 0.))
+
+    def test_missing_and_invalid_lane_stop(self):
+        self.assertEqual(self.guard.step({},1.)["speed"],(0.,0.))
+        p=self.packets(line=False)
+        self.assertEqual(self.guard.step(p,1.)["reason"],"lane_not_detected")
+
+    def test_too_close_stops_without_physical_bypass(self):
+        p=self.packets(.18)
+        r=self.guard.step(p,1.)
+        self.assertEqual(r["reason"],"already_in_20cm_stop")
+        self.assertEqual(r["speed"],(0.,0.))
+
+    def test_right_proximity_stops(self):
+        p=self.packets()
+        p["ultrasonic"]["right"]=.05
+        self.assertEqual(self.guard.step(p,1.)["reason"],"right_5cm")
+
+    def test_preview_panel_rejects_missing_camera_pixels(self):
+        from guard import VirtualOpenCVPreview
+        from unittest.mock import Mock
+        import numpy as np
+        obj = VirtualOpenCVPreview.__new__(VirtualOpenCVPreview)
+        obj.np=np
+        obj.cv2=Mock()
+        obj.cv2.FONT_HERSHEY_SIMPLEX=0
+        obj.cv2.LINE_AA=0
+        image=obj._panel(None,"FRONT")
+        self.assertEqual(image.shape,(228,384,3))
+        obj.cv2.resize.assert_not_called()
+        obj.cv2.resize.return_value=np.zeros((204,384,3),dtype=np.uint8)
+        image=obj._panel(np.zeros((480,640,3),dtype=np.uint8),"FRONT")
+        obj.cv2.resize.assert_called_once()
+        self.assertEqual(image.shape,(228,384,3))
 
 
 if __name__ == "__main__":

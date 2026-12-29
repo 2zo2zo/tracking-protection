@@ -20,13 +20,13 @@ MODES = {"NORMAL": "위험한 작업자 없음", "CUT_IN": "작업자 옆을 막
          "RELEASE": "방호 끝", "STOP": "정지"}
 REASONS = {
     "right_5cm": "오른쪽 5 cm 안에 물체가 있음",
+    "already_in_20cm_stop": "작업자가 이미 라인 20 cm 안에 있어 안전하게 접근할 수 없음",
     "no_person_data": "사람 찾기 결과가 끊김",
     "no_lane": "라인이 안 보임",
     "worker_lost": "막던 작업자가 안 보임",
     "outside_work_lane": "로봇이 라인에 너무 가까움",
-    "already_in_20cm_stop": "작업자가 이미 라인 20 cm 안에 있음",
     "physical_guard_not_verified": "팀 설정(auto/avoidance_side/config.py)의 실물 확인이 끝나지 않아 움직이지 않음",
-    "insufficient_guard_space": "작업자와 라인 사이에 로봇이 있을 자리가 없음",
+    "insufficient_guard_space": "횡방향 공간과 종방향 10 cm 안전 간격을 모두 확보할 수 없음",
     "backward_speed_unmeasured": "뒤로 가야 하는데 후진 속도를 아직 재지 않음",
     "no_calibrated_clear_path": "부딪히지 않고 갈 길이 없음",
     "current_clearance_violation": "작업자와 너무 가까움",
@@ -73,7 +73,11 @@ def main():
             right = sonar.read_cm()
             out = guard.step({**res.to_dict(), "t": res.t}, None, 1, None if right is None else right / 100)
             values = out[0] if out else [0] * 4         # None = 방호할 일이 없음
-            robot.wheels(values)
+            if guard.mode == "STOP":
+                robot.stop()
+                values = [0] * 4
+            else:
+                robot.wheels(values)
 
             mode, reason, now = guard.mode, guard.why, time.monotonic()
             if reason != "latched_stop":
@@ -95,7 +99,7 @@ def main():
                        + (f": {REASONS.get(reason, reason)}" if mode == "STOP" else "")
                        + ("" if near is None else f" | 작업자 {near.id}번 라인까지 {(module.cfg.LEFT_TAPE_OUTER_Y - near.y) * 100:.0f}cm, 앞으로 {near.x * 100:.0f}cm")
                        + f" | 우측 초음파 {'없음' if right is None else f'{right:.1f}cm'}"
-                       + (f" | 모터 {values}" if any(values) else ""))
+                       + (f" | 모터 {values}" if any(values) or mode == "STOP" else ""))
     except KeyboardInterrupt:
         pass
     finally:

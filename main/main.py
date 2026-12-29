@@ -14,7 +14,7 @@ from Raspbot_Lib import Raspbot
 from communication import broker
 from control import Control                 # coordinate 폴더도 찾게 해 줌 (아래 camera_pose)
 from camera_pose import initialize_camera_pose
-from screen import Screen
+from button import Button
 
 if __name__ == "__main__":
     for name in ("SIGTERM", "SIGHUP"):      # 터미널 창을 닫아도 바퀴가 멈추게
@@ -23,9 +23,13 @@ if __name__ == "__main__":
     broker.start()
     try:
         bot = Raspbot()
-        initialize_camera_pose()    # 팬 90, 틸트 10. 카메라를 열기 전에 한 번. 실패하면 여기서 끝남
+        if "sim.board" in sys.modules:      # 시뮬레이터에는 smbus가 없어 가상 서보로 맞춤
+            bot.Ctrl_Servo(1, 90)
+            bot.Ctrl_Servo(2, 10)
+        else:
+            initialize_camera_pose()    # 팬 90, 틸트 10. 카메라를 열기 전에 한 번. 실패하면 여기서 끝남
 
-        Screen(Control(bot)).run()   # 창을 닫거나 q를 누르면 종료
+        Button(Control(bot)).run()   # 창을 닫거나 q를 누르면 종료
     except KeyboardInterrupt:
         pass
     finally:

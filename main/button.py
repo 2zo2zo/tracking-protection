@@ -1,0 +1,52 @@
+# 김예은 : 버튼·키 입력과 실행 반복
+
+# 12.29 screen.py에서 분리
+
+# main.py가 부름. 창에서 버튼을 누르거나 1 = STOP, 2 = MODE 1 (MANUAL), 3 = MODE 2 (AUTO), q = 종료
+# 그리기는 screen.py, 카메라, 좌표 계산, 주행은 control.py
+import os
+import time
+
+import cv2
+
+from control import MODES
+from screen import Screen
+
+
+class Button:
+    def __init__(self, control):
+        self.control, self.screen = control, Screen(control)
+
+    def click(self, event, x, y, *_):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            for m, (x1, y1, x2, y2) in self.screen.buttons.items():
+                if x1 <= x <= x2 and y1 <= y <= y2:
+                    self.control.set_mode(m)
+
+    def run(self):
+        """창을 닫거나 q를 누를 때까지 돌음."""
+        window = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        if not window:
+            print("[button] 연결된 모니터(데스크톱)가 없음 → 화면 없이 초음파·모드만 보냄 (Ctrl+C로 종료)", flush=True)
+        title = "main"
+        try:
+            self.control.set_mode("STOP")
+            if window:
+                self.control.start()
+                cv2.namedWindow(title)
+                cv2.setMouseCallback(title, self.click)
+            while True:
+                self.control.step()
+                if not window:
+                    time.sleep(0.02)
+                    continue
+                cv2.imshow(title, self.screen.render())
+                key = cv2.waitKey(15) & 0xFF
+                if key == ord("q") or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+                    break
+                if chr(key) in "123":
+                    self.control.set_mode(MODES[int(chr(key)) - 1])
+        finally:
+            self.control.close()
+            if window:
+                cv2.destroyAllWindows()

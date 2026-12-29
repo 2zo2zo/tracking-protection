@@ -2,7 +2,7 @@
 
 # 12.28 screen.py에서 분리
 
-# main.py가 만들어 screen.py에 넘김. 그리기와 버튼은 screen.py
+# main.py가 만들어 button.py에 넘김. 그리기는 screen.py, 버튼은 button.py
 # 받는 값 (recv): topics.py의 모든 토픽
 # AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복하고, 작업자가 위험하면 방호(auto/avoidance_side)가 끼어들거나 정지
 # MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
@@ -23,7 +23,8 @@ from auto.driving.auto_drive import AutoDrive, lane_robot
 from auto.driving.cone import find_cone, hide_cones
 from communication.interface import recv, send
 from communication.MQ import MQ
-from communication.topics import CAR, CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, WORKERS
+from communication.topics import (CAR, CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, VEHICLE_RISK, WORKER_LINE_DISTANCE,
+                                  WORKER_LINE_TIME, WORKER_POSITION, WORKER_VISIBLE, WORKERS)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import motor_values
@@ -208,7 +209,8 @@ class Control:
             self.side = None
         self.cams = {"front": Cam("전방 카메라", open_front, SIZE["front"]), "rear": Cam("후방 카메라", open_rear, SIZE["rear"])}
         self.person = Finder("사람 찾기", load_person, self.cams)
-        self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE)), {}
+        self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE, VEHICLE_RISK,
+                                  WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)), {}
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
         self.cut_mq = MQ(CutIn.TOPICS)
         self.cut = CutIn(self.cut_mq, use_rear=True)                 # 끼어들기
@@ -263,6 +265,12 @@ class Control:
         self.ultrasonics = recv(self.mq, self.cache, ULTRASONICS)
         self.target = recv(self.mq, self.cache, TARGET)
         self.got_mode = recv(self.mq, self.cache, MODE)
+        # 임시: simulation의 vehicle_risk, worker_tracker가 보내는 값. 화면에 보여 주기만 함 (작업자 번호는 WORKERS와 다름)
+        self.vehicle_risk = recv(self.mq, self.cache, VEHICLE_RISK)
+        self.worker_position = recv(self.mq, self.cache, WORKER_POSITION)
+        self.worker_visible = recv(self.mq, self.cache, WORKER_VISIBLE)
+        self.worker_line_distance = recv(self.mq, self.cache, WORKER_LINE_DISTANCE)
+        self.worker_line_time = recv(self.mq, self.cache, WORKER_LINE_TIME)
 
     def cone_boxes(self, name):
         """받은 라바콘을 (받은 시간, [(이름, 점수, 네모)])로. 전방 카메라 값만 들어옴."""

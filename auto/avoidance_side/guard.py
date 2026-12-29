@@ -322,7 +322,11 @@ class SideGuard:
                     ) <= cfg.GUARD_WORKER_REACQUIRE_RADIUS
                 ]
                 if len(matches) != 1:
-                    return self._stop("worker_reacquire_ambiguous", latch=False)
+                    return self._continue_lost_target(
+                        now, direction, robot_y,
+                        other_workers=[(worker.x, worker.y)
+                                       for worker in all_],
+                    )
                 best = matches[0]
                 self._target_worker_id = best.id
                 self.pred.worker_id = best.id
@@ -406,6 +410,9 @@ class SideGuard:
                 distance >= cfg.GUARD_CLEAR_DISTANCE and not entering
             )
         if not measured:
+            if (self._worker_clear_since is not None
+                    and now - self._worker_clear_since >= cfg.CLEAR_HOLD):
+                self._worker_clear_confirmed = True
             return
         if not all(measured):
             self._worker_clear_since = None

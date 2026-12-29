@@ -601,37 +601,45 @@ class TestSideGuardTargetLock(unittest.TestCase):
         self.assertGreater(continued[0][0], 0)
         self.assertEqual(guard._target_worker_id, 12)
 
-    def test_new_id_reassociation_stops_when_ambiguous_or_far(self):
+    def test_ambiguous_reacquisition_does_not_replace_locked_id(self):
         from unittest.mock import patch
         from guard import SideGuard
 
-        cases = (
-            [
-                dict(id=12, x=.4885, y=.05, vy=0., src="meas", in_lane=True),
-                dict(id=13, x=.4985, y=.05, vy=0., src="meas", in_lane=True),
-            ],
-            [
-                dict(id=12, x=.3885, y=.05, vy=0., src="meas", in_lane=True)
-            ],
-        )
-        for workers in cases:
-            with self.subTest(workers=workers):
-                guard = SideGuard()
-                observed = self.frame(100.0, [
-                    dict(id=11, x=.496, y=.05, vy=0., src="meas",
-                         in_lane=True)
-                ])
-                changed_id = self.frame(100.05, workers)
-                with patch.multiple(cfg, **self.verification), \
-                        patch("guard.time.monotonic",
-                              side_effect=(100.0, 100.05)):
-                    guard.step(observed, None, 1, None)
-                    stopped = guard.step(changed_id, None, 1, None)
+        guard = SideGuard()
+        observed = self.frame(100.0, [
+            dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        changed_ids = self.frame(100.05, [
+            dict(id=12, x=.4885, y=.05, vy=0., src="meas", in_lane=True),
+            dict(id=13, x=.4985, y=.05, vy=0., src="meas", in_lane=True),
+        ])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", side_effect=(100.0, 100.05)):
+            guard.step(observed, None, 1, None)
+            result = guard.step(changed_ids, None, 1, None)
 
-                self.assertEqual(stopped[0], [0, 0, 0, 0])
-                self.assertEqual(guard.why, "worker_reacquire_ambiguous")
-                self.assertFalse(guard.cut.fault)
-                self.assertEqual(guard._target_worker_id, 11)
+        self.assertEqual(result[0], [0, 0, 0, 0])
+        self.assertEqual(guard._target_worker_id, 11)
+
+    def test_far_new_id_keeps_locked_target_during_bounded_dropout(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        observed = self.frame(100.0, [
+            dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        unrelated = self.frame(100.05, [
+            dict(id=12, x=1.50, y=-.20, vy=0., src="meas", in_lane=True)
+        ])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", side_effect=(100.0, 100.05)):
+            guard.step(observed, None, 1, None)
+            result = guard.step(unrelated, None, 1, None)
+
+        self.assertGreater(result[0][0], 0)
+        self.assertEqual(guard._target_worker_id, 11)
+        self.assertEqual(guard.why, "worker_temporarily_unseen")
 
     def test_worker_dropout_grace_and_travel_limits_stop(self):
         from unittest.mock import patch
@@ -772,6 +780,34 @@ class TestSideGuardBoundaryStop(unittest.TestCase):
         guard._update_worker_clear(near, 1, True, 1.0 + cfg.CLEAR_HOLD + .1)
         self.assertFalse(guard._worker_clear_confirmed)
         self.assertEqual(guard.mode, "NORMAL")
+
+    def test_worker_clear_hold_finishes_after_worker_leaves_camera(self):
+        from guard import SideGuard
+
+        guard = SideGuard()
+        clear = dict(workers=[
+            dict(src="meas", y=LINE_Y-.36, vy=0.)
+        ])
+        unseen = dict(workers=[
+            dict(src="pred", y=LINE_Y-.36, vy=0.)
+        ])
+        guard._update_worker_clear(clear, 1, True, 1.0)
+        guard._update_worker_clear(unseen, 1, True, 1.0 + cfg.CLEAR_HOLD)
+
+        self.assertTrue(guard._worker_clear_confirmed)
+
+    def test_worker_missing_before_clear_threshold_does_not_clear_led(self):
+        from guard import SideGuard
+
+        guard = SideGuard()
+        near = dict(workers=[
+            dict(src="meas", y=LINE_Y-.34, vy=0.)
+        ])
+        unseen = dict(workers=[])
+        guard._update_worker_clear(near, 1, True, 1.0)
+        guard._update_worker_clear(unseen, 1, True, 1.0 + cfg.CLEAR_HOLD)
+
+        self.assertFalse(guard._worker_clear_confirmed)
 
 
 class TestCoordinateBridge(unittest.TestCase):

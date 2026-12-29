@@ -126,8 +126,8 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 |---|---|---|
 | `모드1 작업자 추종.bat` | `manual/driving/person_preview.py` | 작업자를 로봇 앞 60 cm쯤에 끌어 놓으면 따라간다 (앞 30~100 cm, 좌우 25 cm 안). 창에 `WAIT`나 `LOST/RANGE`가 나오면 범위 안에 작업자가 없는 것이다 |
 | `모드1 작업자 방호.bat` | `test_code/cutin_test.py` (`manual/cutin`) | 3초 뒤 시작. 작업자가 라인 20 cm 안에 들어오면 끼어든다. `r` = 풀기 |
-| `모드2 라인추종.bat` | `features/mode2_line.py` (`auto/driving`) | 바로 출발해 도로를 왕복한다. 작업자가 라인을 가리면 멈춘다 |
-| `모드2 작업자 방호.bat` | `features/mode2_guard.py` (`avoidance_side`) | 작업자가 라인 45 cm 안에서 라인 쪽으로 오면 끼어든다. `r` = 정지 풀기 |
+| `모드2 라인추종.bat` | `features/mode2_line.py` (`auto/driving/auto_drive.py`) | 바로 출발해 도로를 왕복한다. 작업자가 라인을 가리면 멈춘다 |
+| `모드2 작업자 방호.bat` | `features/mode2_guard.py` (`auto/avoidance_side/guard.py`) | 작업자를 로봇 앞 55 cm, 라인에서 50 cm쯤에 놓고 라인 쪽으로 2초쯤 걸려 25~30 cm까지 끌면 막으러 앞으로 간다. `r` = 정지 풀기 |
 | `공통 작업자 행동 예측.bat` | `camera`, `detector`, `worker_tracker` | 방향키로 로봇 이동 |
 | `공통 후방 차량 감지.bat` | `camera`, `detector`, `vehicle_risk`, `alarm` | 방향키로 로봇 이동, `V` = 차량 출발. 경고 단계에 맞춰 LED와 부저가 켜진다 |
 
@@ -135,7 +135,9 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 - 팀원 파일은 고치지 않고 부르기만 한다. 모드2의 두 기능은 바로 켤 파일이 없어서 `features`의 파일이 카메라, 좌표 계산, 바퀴를 이어 준다. 판단은 팀원 코드가 한다.
 - 기능마다 다른 설정(출발 위치, 팀 설정에 비어 있는 값)은 `config.yaml`의 `FEATURES`에 있다. 다른 실행 방법에는 영향이 없다.
 - 기능이 하나뿐이라 다른 기능으로 넘어가지 않는다. 예를 들어 추종만 켜면 작업자가 위험해져도 끼어들지 않는다.
-- 모드2 작업자 방호는 양쪽 라인이 모두 보여야 움직인다. 작업자에게 약 50 cm까지 다가가면 작업자가 오른쪽 라인을 가려 멈춘다. 막는 자리까지는 가지 못한다.
+- 모드2의 두 기능은 `main/control.py`의 AUTO와 같은 팀 코드(`AutoDrive`, `SideGuard`)를 하나씩만 부른다. 방호는 전방 카메라만 쓴다.
+- 모드2 작업자 방호의 팀 코드는 앞뒤로만 움직인다. 로봇이 라인과 작업자 사이에 들어갈 자리(작업자가 라인에서 약 23 cm 이상)가 없으면 정지하고, 25 cm 밖에서 0.5초 머물면 방호를 푼다. 그래서 막는 자리까지 도착하는 범위가 매우 좁다.
+- 팀의 `auto/avoidance_side/config.py`에는 실물을 재고 확인해야 채우는 칸이 있고, 비어 있으면 로봇이 움직이지 않는다. 시뮬레이터에서는 `FEATURES: GUARD: TEAM_CONFIG`의 시험용 값을 켜져 있는 동안만 쓴다. 팀 파일은 바뀌지 않고, 실물 로봇에서는 이 값을 쓰지 않는다.
 
 ## 내 코드 돌려 보기
 파이썬 파일을 **`내 코드 실행.bat`** 위로 끌어다 놓는다. 처음에는 `examples/parts_demo.py`로 해 본다.
@@ -163,7 +165,7 @@ python tools/launch.py --code "C:\받은폴더\coordinate\coordinate.py" tune --
 | `gpiozero.DistanceSensor` | 우측 초음파 거리(m) |
 | `cv2.VideoCapture(0)` | 전방 카메라 영상. 2번은 후방 (`config.yaml`의 `SIM: PARTS: REAR_VIDEO`) |
 
-| `np.load("calib.npz")`, `calib_pan90_tilt10.npz`, `calib_rear.npz`, `calib_rear_share.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
+| `np.load("calib_front.npz")`, `calib.npz`, `calib_rear.npz`, `calib_rear_share.npz` | 가상 전방, 후방 카메라의 보정값. 파일이 없어도 된다 |
 | `picamera2.Picamera2` | 후방 카메라 영상 (`capture_array`). 로봇처럼 거꾸로 나오므로 코드에서 180도 돌린다. 16:9가 아닌 크기로 받으면 양옆이 잘린다 |
 | `hailo_yolo.HailoYolo` | AI HAT+ 대신 PC에서 YOLO를 돌린다. 결과의 모양은 교수님 자료(`raspbot_setup`)와 같다 |
 

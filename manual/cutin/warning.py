@@ -1,4 +1,4 @@
-# 옆 접근 경고 : 오른쪽에 무언가 너무 가까우면 빨간 LED를 깜빡임 (바퀴는 안 멈춤)
+# 옆 접근 경고 : 오른쪽에 무언가 너무 가까우면 빨간 LED를 두 번씩 깜빡임 (바퀴는 안 멈춤)
 import time
 
 from .config import WARN_DIST, WARN_BLINK
@@ -24,7 +24,7 @@ class SideWarning:
             elif self._since is None:
                 self._since = now
         near = self._since is not None
-        self._light(near and (now - self._since) % (2 * WARN_BLINK) < WARN_BLINK)
+        self._light(near and int((now - self._since) / WARN_BLINK) % 6 in (0, 2))      # 켬-끔-켬-끔-쉼-쉼
 
     def _light(self, on):
         if on != self._on:                      # 바뀔 때만 보냄

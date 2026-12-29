@@ -640,7 +640,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
         self.assertFalse(guard._held)
 
 
-class TestSideGuardLineRecovery(unittest.TestCase):
+class TestSideGuardBoundaryStop(unittest.TestCase):
     verification = dict(
         HARDWARE_CONTROL_ENABLED=True,
         COORDINATE_FRAME_VERIFIED=True,
@@ -662,7 +662,7 @@ class TestSideGuardLineRecovery(unittest.TestCase):
             workers=list(workers),
         )
 
-    def test_outside_lane_recovers_laterally_without_forward_motion(self):
+    def test_outside_lane_stops_without_recovery_motion(self):
         from guard import SideGuard
         from unittest.mock import patch
 
@@ -670,26 +670,21 @@ class TestSideGuardLineRecovery(unittest.TestCase):
         with patch.multiple(cfg, **self.verification):
             result = guard.step(self.frame(.22), None, 1, None)
 
-        self.assertEqual(guard.mode, "RECOVER_LINE")
-        self.assertEqual(result[1][0], 0.)
-        self.assertLess(result[1][1], 0.)
-        self.assertTrue(any(result[0]))
+        self.assertEqual(guard.mode, "STOP")
+        self.assertEqual(guard.why, "lane_boundary_clearance")
+        self.assertEqual(result[0], [0, 0, 0, 0])
+        self.assertEqual(result[1], (0., 0.))
 
-    def test_worker_in_recovery_sweep_keeps_robot_stopped(self):
+    def test_inside_lane_keeps_normal_line_tracking_handoff(self):
         from guard import SideGuard
         from unittest.mock import patch
 
         guard = SideGuard()
-        worker_data = [
-            dict(id=1, x=0., y=.22, vy=0., src="meas", in_lane=True)
-        ]
         with patch.multiple(cfg, **self.verification):
-            result = guard.step(self.frame(.22, worker_data), None, 1, None)
+            result = guard.step(self.frame(.20), None, 1, None)
 
-        self.assertEqual(guard.mode, "STOP")
-        self.assertEqual(guard.why, "line_recovery_blocked")
-        self.assertEqual(result[0], [0, 0, 0, 0])
-        self.assertFalse(guard.cut.fault)
+        self.assertIsNone(result)
+        self.assertEqual(guard.mode, "NORMAL")
 
 
 class TestCoordinateBridge(unittest.TestCase):

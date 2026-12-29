@@ -5,7 +5,6 @@
 # 쓰는 법 : guard = SideGuard(set_led, set_buzzer)  →  매 프레임 guard.step(...)  →  None이면 라인 추적, 아니면 (모터값 4개, (앞 속도, 왼쪽 속도))
 # 우측 근접은 일시 정지. 해제 시 차선 추적기가 현재 진행 방향으로 다시 운전한다.
 # 좌표 : x = 로봇 중심에서 앞 +, y = 차선 가운데가 0, 왼쪽 + (팀원 코드와 같음). 차선 = 왼쪽 테이프 바깥쪽 끝
-import copy
 import math
 import sys
 import time
@@ -29,10 +28,6 @@ try:
                                       MQGuardAdapter)
     from prediction_side import (
         CUTIN_DISTANCE, PredictionResult, PredictionSide, select_most_dangerous
-    )
-    from auto.driving.auto_drive import AutoDrive, to_pwm
-    from auto.driving.driving import (
-        A_D, A_PSI, ACC_MAX, ALPHA_MAX, B_D, B_PSI, DriveCommand, from_rear
     )
 finally:
     sys.path.remove(_ROOT)
@@ -126,9 +121,6 @@ class SideGuard:
         self._held = False         # 방호가 바퀴를 가지고 있는지
         self._at_target = False
         self._target_worker_id = None
-        self._recovering_line = False
-        self._line_recovery_prev = (0.0, 0.0)
-        self._line_recovery_tracker = AutoDrive().tracker
         self._last_target_prediction = None
         self._last_target_seen_t = None
         self._worker_loss_since = None
@@ -250,18 +242,8 @@ class SideGuard:
             return self._stop("outside_work_lane")
         outside = (abs(robot_y) + half_y + self.cut.margin + self.cut.allowance
                    > cfg.BOARD_WIDTH/2)
-        if outside and not self._recovering_line:
-            self._recovering_line = True
-            self._held = self._at_target = False
-            self._line_recovery_prev = (0.0, 0.0)
-            self.cut.reset()
-        if self._recovering_line:
-            recovery = self._line_recovery_step(
-                front, rear, direction, robot_y, yaw, people)
-            if recovery is not None:
-                return recovery
-            self._recovering_line = False
-            self._line_recovery_tracker = AutoDrive().tracker
+        if outside:
+            return self._stop("lane_boundary_clearance")
         # Only a confirmed right clearance can finish a side encounter
         # when the worker is now in the camera blind spot. No prior fault
         # may be cleared here. Never replay a command from before the stop.
@@ -462,97 +444,6 @@ class SideGuard:
             speed = math.copysign(control.nominal_speed, y_cmd)
             return [-y_cmd, -y_cmd, y_cmd, y_cmd], (0.0, speed)
         return [0] * 4, (0.0, 0.0)
-
-    def _line_recovery_step(self, front, rear, direction, robot_y, yaw, people):
-        """Recover the line-following offset laterally, with no forward motion."""
-        def stop(reason):
-            self._line_recovery_prev = (0.0, 0.0)
-            return self._stop(reason, latch=False)
-
-        if any(worker["in_lane"] and worker["src"] != "meas"
-               for data in (front, rear) if data
-               for worker in data["workers"]):
-            return stop("line_recovery_worker_unobserved")
-
-        def lane_pose(data):
-            if not data:
-                return None
-            return dict(data["robot"])
-
-        front_robot, rear_robot = lane_pose(front), lane_pose(rear)
-        candidate = copy.deepcopy(self._line_recovery_tracker)
-        candidate.direction = direction
-        robot = candidate._fix_side(
-            candidate._pick(front_robot, from_rear(rear_robot)))
-        if (not robot or robot.get("ok") is not True
-                or robot.get("y") is None or robot.get("psi_deg") is None):
-            return stop("line_recovery_no_lane")
-        if any(data and (data.get("cones") or data["robot"].get("cone"))
-               for data in (front, rear)):
-            return stop("line_recovery_blocked")
-        y, psi, lane_width = candidate._read(robot)
-        error = candidate.side * (lane_width/2 - candidate.d0) - y
-        pad = self.cut.margin + self.cut.allowance
-
-        def boundary_violation(y_value, heading):
-            half = (abs(math.sin(heading))*self.cut.length
-                    + abs(math.cos(heading))*self.cut.width)/2
-            return max(0., abs(y_value) + half + pad - cfg.BOARD_WIDTH/2)
-
-        if (abs(error) <= B_D and abs(psi) <= B_PSI
-                and boundary_violation(robot_y, yaw) <= 1e-9):
-            self._line_recovery_tracker = candidate
-            self._line_recovery_prev = (0.0, 0.0)
-            self.mode, self.why = "RECOVER_LINE", "line_clearance_restored"
-            return None
-
-        if abs(psi) > A_PSI:
-            candidate.state = "ALIGN_YAW"
-            target_vy = 0.0
-            _, target_wz = candidate._pi(error, psi, cfg.DT)
-        else:
-            candidate.state = "ALIGN_LAT"
-            target_vy, target_wz = candidate._pi(error, psi, cfg.DT)
-        dt = min(cfg.DT, 0.1)
-        previous_vy, previous_wz = self._line_recovery_prev
-        vy = previous_vy + max(-ACC_MAX*dt,
-                               min(ACC_MAX*dt, target_vy-previous_vy))
-        wz = previous_wz + max(-ALPHA_MAX*dt,
-                               min(ALPHA_MAX*dt, target_wz-previous_wz))
-        cmd = DriveCommand(0.0, vy, wz)
-        dx = -math.sin(yaw) * cmd.vy * dt
-        dy = math.cos(yaw) * cmd.vy * dt
-        next_y, next_yaw = robot_y + dy, yaw + cmd.wz * dt
-        body_radius = math.hypot(self.cut.length/2, self.cut.width/2)
-        clearance = body_radius + self.cut.radius + pad
-        if any(swept_intersects((0., robot_y), (dx, next_y),
-                                (worker["x"], worker["y"]),
-                                clearance, clearance)
-               for worker in people):
-            return stop("line_recovery_blocked")
-
-        start_violation = boundary_violation(robot_y, yaw)
-        mid_violation = boundary_violation((robot_y + next_y)/2,
-                                           (yaw + next_yaw)/2)
-        end_violation = boundary_violation(next_y, next_yaw)
-        if (mid_violation > start_violation + 1e-9
-                or end_violation > start_violation + 1e-9
-                or (start_violation > 0 and
-                    end_violation >= start_violation - 1e-9)):
-            return stop("line_recovery_no_safe_progress")
-        if abs(cmd.vy) < 1e-9 and abs(cmd.wz) < 1e-9:
-            return stop("line_recovery_no_progress")
-
-        if not self._physical_guard_verified():
-            return stop("physical_guard_not_verified")
-        pwm = to_pwm(cmd)
-        if not any(pwm.values()):
-            return stop("line_recovery_no_progress")
-        self._line_recovery_tracker = candidate
-        candidate._y = next_y
-        self._line_recovery_prev = (vy, wz)
-        self.mode, self.why = "RECOVER_LINE", "line_clearance_recovery"
-        return [pwm.get(w, 0) for w in ("FL", "RL", "FR", "RR")], (0.0, cmd.vy)
 
     @staticmethod
     def _people(front, rear):

@@ -38,11 +38,11 @@ def run(cfg, going=lambda: True):
             due = max(due + period, time.monotonic())
             while (left := due - time.monotonic()) > 0:
                 for channel, msg in sub.poll(left):
-                    errors = dispatch(core, channel, msg, time.time())
+                    errors = dispatch(core, channel, msg, time.monotonic())
                     if errors and time.monotonic() - warned.get(channel, -1e9) > 1:
                         print(f"[worker_tracker] 잘못된 {channel}을 버립니다: {'; '.join(errors)}", flush=True)
                         warned[channel] = time.monotonic()
-            out = core.update(time.time())
+            out = core.update(time.monotonic())
             if out is not None:
                 pub.send("workers", out)
                 team.send(out, core.tracks_at(out["t"]))

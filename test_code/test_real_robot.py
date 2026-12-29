@@ -1,17 +1,20 @@
 """Raspbot V2 physical test runner (install in test_code).
 
 
-옵션 없이 실행/F5: 로봇 환경에서는 카메라 미리보기 후 승인형 방호 시험.
+옵션 없이 실행/F5: 로봇 환경에서는 VNC 승인형 SideGuard 시험.
 PC에서는 기존 무구동 사전 점검. --preflight는 항상 읽기 전용.
 명시적으로 VNC 실행: python3 test_code/test_real_robot.py --vnc
 전방 카메라만 쓰는 감독형 실차 시험: python3 test_code/test_real_robot.py --vnc --front-only
-VNC에서 q는 미리보기 종료이며, DRIVE 후 검증·READY를 거쳐야 실제 시험을 시작합니다.
-실물 시험은 독립 측정한 X와 한 번에 최대 0.1초의 SideGuard 축 펄스를 사용합니다.
+--vnc는 별도 미리보기 없이 모델을 자동 선택하고 실측 설정 후 구동 경로로 진입합니다.
+--cutin-drive는 manual/cutin 동작 중 전방 방호에 필요한 부분만 이 파일에서 실행합니다.
+카메라 미리보기만이면 --camera를 사용하세요.
+SideGuard 펄스는 READY와 독립 X 입력, CutIn 펄스는 READY 확인 후 실행됩니다.
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
 python test_real_robot.py --demo
 python test_code/test_real_robot.py --team-sim  # team simulation GUI, no hardware
 python3 test_code/test_real_robot.py --ultrasonic-test
+python3 test_code/test_real_robot.py --cutin-drive --front-only --guided-setup --right-ultrasonic
 python3 test_code/test_real_robot.py --rear-camera --weights yolov8n.pt
 python test_real_robot.py --guard-drive --manual-world-x --guided-setup --right-ultrasonic --weights <local.pt> --motor-ids <FL RL FR RR> --wheel-signs <FL RL FR RR>
 python test_real_robot.py --input frames.jsonl
@@ -32,6 +35,7 @@ motor authorization. The manager must own the drive, stop and watchdog.
 """
 import argparse
 from copy import copy
+from dataclasses import dataclass
 import importlib.util
 import signal
 import csv
@@ -68,6 +72,10 @@ from guard import SideGuard
 
 ZERO = (0, 0, 0)
 ZERO_WHEELS = (0, 0, 0, 0)
+# Matches main/control.py: motor_values() returns FL, RL, FR, RR and
+# Control.wheels() sends those values to Ctrl_Muto IDs 0, 1, 2, 3 unchanged.
+CONTROL_WHEEL_IDS = (0, 1, 2, 3)
+CONTROL_WHEEL_SIGNS = (1, 1, 1, 1)
 APPROACH_DISTANCE = cfg.APPROACH_DISTANCE
 
 
@@ -121,11 +129,12 @@ def check_lane_motion(robot, cut, cmd=ZERO, target=None, *, world_x=None):
         require_in_lane(None if world_x is None else world_x+tx, ty,
                         envelope, "target_outside_detected_lane")
     if tuple(cmd) != ZERO:
-        if cmd[1] or cmd[2]:
-            raise ValueError("non_longitudinal_guard_command")
+        if cmd[2]:
+            raise ValueError("yaw_guard_command_unsupported")
         sx, sy = cmd_speed(cmd)
         a = math.radians(finite(robot["psi_deg"]))
-        # Convert chassis-axis PWM nominal displacement to the lane frame.
+        # Convert a calibrated axis pulse to the lane frame before checking
+        # the next footprint; lateral motion remains bounded by both tape edges.
         dx = (sx*math.cos(a)-sy*math.sin(a))*cfg.DT
         dy = (sx*math.sin(a)+sy*math.cos(a))*cfg.DT
         require_in_lane(None if world_x is None else world_x+dx, ry+dy,
@@ -621,13 +630,13 @@ def open_camera(which, args):
 
 
 def read_camera(c):
-    # Timestamp here bounds local processing, not the sensor exposure age.
-    t=time.monotonic()
     if hasattr(c,'capture_array'):
         frame=c.capture_array('main')
     else:
         ok,frame=c.read()
         if not ok: raise RuntimeError('camera read failed')
+    # This is the local frame-receipt time, not the sensor exposure timestamp.
+    t=time.monotonic()
     if frame is None or frame.ndim!=3 or frame.shape[2]!=3:
         raise RuntimeError('invalid camera image')
     return frame,t
@@ -738,7 +747,7 @@ def draw_rear_diagnostic(frame, calibration, model=None, args=None):
     image = cv2.rotate(frame, cv2.ROTATE_180)
     if model is not None:
         result = model.predict(image, classes=[args.person_class], conf=args.confidence,
-                               imgsz=320, verbose=False)[0]
+                               imgsz=args.imgsz, verbose=False)[0]
         boxes = result.boxes
         if boxes is not None:
             for x1,y1,x2,y2 in boxes.xyxy.cpu().numpy():
@@ -773,6 +782,11 @@ def rear_camera_test(args):
         if not Path(args.weights).is_file():
             raise ValueError("provide local YOLO weights")
         model = YOLO(args.weights)
+        print(
+            f"YOLO model={args.weights} classes={model.names} "
+            f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
+            flush=True,
+        )
     camera = None
     try:
         camera = open_camera("rear",args)
@@ -829,6 +843,355 @@ def guided_guard_setup():
     print("Trial-local measured configuration accepted. No permanent config changes.")
 
 
+def select_local_cutin_worker(workers, line_y, trigger_distance):
+    """Choose the measured in-lane worker nearest the protected tape, like cutin_test.pick."""
+    danger = [
+        worker for worker in workers
+        if worker.src == "meas"
+        and worker.in_lane
+        and finite(worker.x) >= 0
+        and finite(worker.x) <= 2.5
+        and finite(line_y) - finite(worker.y) <= trigger_distance
+    ]
+    return max(danger, key=lambda worker: (worker.y, -worker.id), default=None)
+
+
+@dataclass(frozen=True)
+class LocalCutInCommand:
+    target_x: float | None
+    target_y: float | None
+    speed: float
+
+
+class FrontOnlyCutIn:
+    """Minimal supervised front-camera CutIn controller; intentionally no reverse."""
+
+    def __init__(self, side_offset, longitudinal_clearance, speed, pulse_s):
+        self.side_offset = finite(side_offset)
+        self.longitudinal_clearance = finite(longitudinal_clearance)
+        self.speed = finite(speed)
+        self.pulse_s = finite(pulse_s)
+        if self.side_offset < 0 or self.longitudinal_clearance < 0:
+            raise ValueError("CutIn clearances must be non-negative")
+        if self.speed <= 0 or self.pulse_s <= 0:
+            raise ValueError("CutIn speed and pulse duration must be positive")
+        self.state = "IDLE"
+        self.target_id = None
+
+    @property
+    def active(self):
+        return self.state in ("CUTIN", "GUARD")
+
+    def update(self, selected, measured_workers, lane_y, robot_y, robot_length,
+               worker_radius):
+        if self.state == "STOP":
+            return None
+        if self.state == "IDLE":
+            if selected is None:
+                return None
+            self.target_id = selected.id
+            self.state = "CUTIN"
+
+        target = next(
+            (worker for worker in measured_workers
+             if worker.id == self.target_id and worker.src == "meas" and worker.in_lane),
+            None,
+        )
+        if target is None:
+            self.state = "STOP"
+            return None
+
+        robot_y = finite(robot_y)
+        target_line = max(finite(lane_y), finite(target.y) + self.side_offset)
+        if target_line - robot_y > 0.01:
+            self.state = "CUTIN"
+            return LocalCutInCommand(0.0, target_line, self.speed)
+
+        remaining = (
+            finite(target.x) - finite(robot_length) / 2
+            - finite(worker_radius) - self.longitudinal_clearance
+        )
+        self.state = "GUARD"
+        if remaining <= 0.005:
+            return LocalCutInCommand(None, robot_y, 0.0)
+        # Reduce the final pulses so the controller converges on, rather than
+        # crossing, the measured longitudinal standoff.
+        approach_speed = min(self.speed, remaining / (2 * self.pulse_s))
+        return LocalCutInCommand(remaining, robot_y, approach_speed)
+
+
+def worker_rectangle_clearance(worker_x, worker_y, robot_y, length, width, radius):
+    qx = abs(finite(worker_x)) - finite(length) / 2
+    qy = abs(finite(worker_y) - finite(robot_y)) - finite(width) / 2
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - finite(radius)
+
+
+def check_cutin_pulse(command, robot, workers, cut, worker_radius, pulse_s):
+    """Validate a CutIn command over one short pulse against both tapes and workers."""
+    envelope = lane_envelope(robot, cut)
+    robot_y = finite(robot["y"])
+    require_in_lane(None, robot_y, envelope, "current_outside_detected_lane")
+    if command is None or command.speed <= 0 or command.target_y is None:
+        return
+    target_x = 0.30 if command.target_x is None else finite(command.target_x)
+    if target_x < 0:
+        raise ValueError("cutin_reverse_requires_rear_safety; no pulse")
+    target_y = finite(command.target_y)
+    require_in_lane(None, target_y, envelope, "cutin_target_outside_detected_lane")
+    lateral = target_y - robot_y
+    norm = math.hypot(target_x, lateral)
+    if norm <= 1e-9:
+        return
+    vx = finite(command.speed) * target_x / norm
+    vy = finite(command.speed) * lateral / norm
+    required = 0.10 + finite(cut.margin) + finite(cut.allowance)
+    for step in range(6):
+        elapsed = finite(pulse_s) * step / 5
+        projected_y = robot_y + vy * elapsed
+        require_in_lane(None, projected_y, envelope, "cutin_pulse_crosses_lane_edge")
+        for worker in workers:
+            wx = finite(worker.x) + finite(worker.vx) * elapsed - vx * elapsed
+            wy = finite(worker.y) + finite(worker.vy) * elapsed
+            gap = worker_rectangle_clearance(
+                wx, wy, projected_y, cut.length, cut.width, worker_radius
+            )
+            if gap < required - 1e-9:
+                raise ValueError("worker_clearance_below_10cm")
+
+
+def scale_cutin_pwm(values, limit=10):
+    peak = max((abs(value) for value in values), default=0)
+    if peak <= limit:
+        return tuple(int(value) for value in values)
+    scale = limit / peak
+    return tuple(round(value * scale) for value in values)
+
+
+def local_cutin_motor_values(command, robot_y, pulse_limit):
+    if command is None or command.speed <= 0 or command.target_y is None:
+        return (0, 0, 0, 0)
+    target_x = 0.30 if command.target_x is None else finite(command.target_x)
+    if target_x < 0:
+        raise ValueError("cutin_reverse_requires_rear_safety; no pulse")
+    lateral = finite(command.target_y) - finite(robot_y)
+    norm = math.hypot(target_x, lateral)
+    if norm <= 1e-9:
+        return (0, 0, 0, 0)
+    vx = command.speed * target_x / norm
+    vy = command.speed * lateral / norm
+    wheel_speeds = (vx - vy, vx + vy, vx + vy, vx - vy)
+    reference = finite(cfg.GUARD_SPEED_REFERENCE)
+    if reference <= 0:
+        raise ValueError("GUARD_SPEED_REFERENCE must be positive")
+    return scale_cutin_pwm(
+        tuple(value * pulse_limit / reference for value in wheel_speeds),
+        pulse_limit,
+    )
+
+
+def cutin_camera_drive(args):
+    """Run a bounded, front-only CutIn controller through supervised short pulses."""
+    import cv2
+    from cutin_side import RightUltrasonicSensor
+    from ultralytics import YOLO
+
+    if not robot_launch_environment():
+        raise ValueError("--cutin-drive is available only on the robot")
+    if not args.guided_setup or not args.right_ultrasonic:
+        raise ValueError("--cutin-drive requires --guided-setup and --right-ultrasonic")
+    if args.motor_ids is None and args.wheel_signs is None:
+        args.motor_ids = list(CONTROL_WHEEL_IDS)
+        args.wheel_signs = list(CONTROL_WHEEL_SIGNS)
+        print("Using main/control.py wheel order FL, RL, FR, RR: IDs 0 1 2 3, signs +1 +1 +1 +1", flush=True)
+    elif args.motor_ids is None or args.wheel_signs is None:
+        args.motor_ids, args.wheel_signs = read_wheel_map(args)
+
+    guided_guard_setup()
+    if cfg.ROAD_SIDE != 1 or not SideGuard._physical_guard_verified():
+        raise ValueError("verified left-side physical guard setup required")
+    if not 0 < cfg.DT <= 0.1:
+        raise ValueError("CutIn pulse duration must be in (0, 0.1] seconds")
+
+    provider = load_coordinate_provider()
+    path = resolve_test_calibration("front", args.coordinate_calib)
+    if path != resolve_test_calibration("front"):
+        raise ValueError("physical trial must use the active front calibration")
+    H, size = calibration_inspect(path)
+    if size != (args.width, args.height):
+        raise ValueError("camera dimensions must match the active front calibration")
+    if (not math.isclose(provider.BOARD_WIDTH, cfg.BOARD_WIDTH, abs_tol=1e-9)
+            or not math.isclose(provider.LANE_WIDTH, cfg.LANE_WIDTH, abs_tol=1e-9)):
+        raise ValueError("coordinate.py and guard lane geometry mismatch")
+    weights = resolve_local_person_weights(args.weights) if args.weights else default_person_weights()
+    if weights is None:
+        raise ValueError("local person-detection model not found; pass --weights")
+    model = YOLO(str(weights))
+    processor = provider.CoordinateProcessor(H=H, img_size=size)
+    print(f"CutIn model={weights} classes={model.names}; PWM<=10, pulse<={cfg.DT:.2f}s", flush=True)
+
+    pulse_limit = min(10, cfg.MOTOR_COMMAND_LIMIT)
+    clearance = 0.10 + cfg.MIN_MARGIN + cfg.PATH_ALLOWANCE
+    side_offset = cfg.ROBOT_WIDTH / 2 + cfg.WORKER_RADIUS + clearance
+    motor = sensor = camera = guard = cut = None
+    try:
+        if input("Dummy only, verified wheel map/stopping distance, clear corridor and cutoff observer ready? Type READY: ").strip() != "READY":
+            return 2
+        motor = DirectMotor(args.motor_ids, args.wheel_signs)
+        sensor = RightUltrasonicSensor()
+        guard = SideGuard()
+        cut = FrontOnlyCutIn(
+            side_offset, clearance, cfg.GUARD_SPEED_REFERENCE, cfg.DT
+        )
+        camera = open_camera("front", args)
+        tape_line_y = cfg.LEFT_TAPE_CENTER_Y
+        max_heading = math.radians(min(2.0, cfg.COORDINATE_MAX_ALIGNMENT_DEG))
+        plan_half_width = (
+            abs(math.sin(max_heading)) * cfg.ROBOT_LENGTH / 2
+            + abs(math.cos(max_heading)) * cfg.ROBOT_WIDTH / 2
+            + cfg.MIN_MARGIN + cfg.PATH_ALLOWANCE
+        )
+        plan_line_y = cfg.LEFT_TAPE_OUTER_Y - plan_half_width
+        if plan_line_y <= 0:
+            raise ValueError("no lane space remains for the guarded robot footprint")
+        print("CutIn live trial: q/Esc stops; reverse and normal-drive handoff are disabled.", flush=True)
+
+        while True:
+            frame, frame_t = read_camera(camera)
+            if (frame.shape[1], frame.shape[0]) != size:
+                raise ValueError("front image size does not match calibration")
+            result = model.predict(
+                frame, classes=[args.person_class], conf=args.confidence,
+                imgsz=args.imgsz, verbose=False
+            )[0]
+            detections = provider.from_ultralytics(result)
+            coordinate = processor.process(frame, detections, t=frame_t)
+            robot = coordinate.robot
+            if time.monotonic() - frame_t > cfg.MAX_AGE:
+                raise ValueError("expired camera frame; no CutIn pulse")
+            if abs(finite(robot["psi_deg"])) > min(2.0, finite(cfg.COORDINATE_MAX_ALIGNMENT_DEG)):
+                raise ValueError("heading exceeds fixed-axis guard limit")
+
+            side_cm = sensor.read_cm()
+            if side_cm is None:
+                motor.stop()
+                raise ValueError("right ultrasonic invalid; physical trial stopped")
+            if side_cm <= 5.0:
+                motor.stop()
+                motor.bot.Ctrl_WQ2812_ALL(1, 0)
+                print("STOP: right ultrasonic <=5 cm; restart requires a new supervised run.", flush=True)
+                break
+
+            safety_cut = guard.cut
+            envelope = check_lane_motion(robot, safety_cut)
+            measured = [
+                worker for worker in coordinate.workers
+                if worker.src == "meas"
+                and worker.in_lane
+                and finite(worker.x) <= 2.5
+                and all(math.isfinite(finite(value)) for value in (worker.x, worker.y))
+            ]
+            selected = select_local_cutin_worker(
+                measured, tape_line_y, cfg.GUARD_TRIGGER_DISTANCE
+            )
+            all_tracked = [
+                worker for worker in coordinate.workers
+                if all(math.isfinite(finite(value)) for value in (worker.x, worker.y))
+            ]
+            command = cut.update(
+                selected, measured, plan_line_y, robot["y"],
+                safety_cut.length, cfg.WORKER_RADIUS,
+            )
+
+            if cut.state == "STOP":
+                motor.stop()
+                print("STOP: selected worker is no longer measured; no handoff.", flush=True)
+                break
+            if command is not None and command.speed > 0 and command.target_y is not None:
+                if command.target_x is not None and command.target_x < 0:
+                    motor.stop()
+                    print("STOP: CutIn requested reverse; rear safety is not enabled.", flush=True)
+                    break
+                command_y = finite(command.target_y)
+                try:
+                    require_in_lane(
+                        None, command_y, envelope,
+                        "cutin_target_outside_detected_lane"
+                    )
+                except ValueError:
+                    target = next(
+                        (worker for worker in all_tracked
+                         if worker.id == cut.target_id), selected
+                    )
+                    if target is None:
+                        raise
+                    standoff = (
+                        finite(target.x) - safety_cut.length / 2
+                        - cfg.WORKER_RADIUS - clearance
+                    )
+                    if standoff <= 0:
+                        motor.stop()
+                        print("STOP: no safe lateral or 10 cm longitudinal standoff fits.", flush=True)
+                        break
+                    command = LocalCutInCommand(
+                        standoff, finite(robot["y"]),
+                        min(cfg.GUARD_SPEED_REFERENCE, standoff / (2 * cfg.DT)),
+                    )
+                try:
+                    check_cutin_pulse(
+                        command, robot, all_tracked, safety_cut,
+                        cfg.WORKER_RADIUS, cfg.DT
+                    )
+                except ValueError as exc:
+                    if str(exc) != "worker_clearance_below_10cm":
+                        raise
+                    motor.stop()
+                    print("STOP: next pulse would cross the 10 cm worker clearance.", flush=True)
+                    break
+
+            visual = provider.draw_on_image(frame.copy(), coordinate.lane, processor.H,
+                                            lane_debug=True)
+            for detection in detections:
+                cv2.rectangle(
+                    visual, (int(detection.x1), int(detection.y1)),
+                    (int(detection.x2), int(detection.y2)), (0, 255, 0), 2
+                )
+            cv2.imshow("front-only supervised CutIn", visual)
+            if cv2.waitKey(1) & 255 in (ord("q"), 27):
+                motor.stop()
+                break
+
+            pwm = (0, 0, 0, 0)
+            if command is not None and cut.active:
+                pwm = local_cutin_motor_values(command, robot["y"], pulse_limit)
+                if any(pwm):
+                    if time.monotonic() - frame_t > cfg.MAX_AGE:
+                        raise ValueError("expired camera frame; no CutIn pulse")
+                    motor.pulse(pwm, cfg.DT)
+            else:
+                motor.stop()
+            nearest_gap = min(
+                (tape_line_y - worker.y for worker in measured), default=None
+            )
+            print(
+                f"state={cut.state} target={cut.target_id} "
+                f"worker_line_cm={None if nearest_gap is None else round(nearest_gap * 100, 1)} "
+                f"right_cm={side_cm:.1f} pwm={list(pwm)} active={cut.active}",
+                flush=True,
+            )
+        return 0
+    finally:
+        try:
+            if motor is not None:
+                motor.stop()
+                motor.bot.Ctrl_WQ2812_ALL(0, 0)
+        finally:
+            if sensor is not None:
+                sensor.close()
+            if camera is not None:
+                close_camera(camera)
+            cv2.destroyAllWindows()
+
+
 def sideguard_camera_drive(args):
     """Run short SideGuard pulses after one arm and fresh measured X inputs."""
     import cv2
@@ -839,8 +1202,16 @@ def sideguard_camera_drive(args):
         raise ValueError("--camera-drive requires --manual-world-x")
     if not args.right_ultrasonic:
         raise ValueError("--camera-drive requires --right-ultrasonic")
-    if args.motor_ids is None or args.wheel_signs is None:
-        raise ValueError("explicit verified motor IDs and wheel signs required")
+    if args.motor_ids is None and args.wheel_signs is None:
+        args.motor_ids = list(CONTROL_WHEEL_IDS)
+        args.wheel_signs = list(CONTROL_WHEEL_SIGNS)
+        print(
+            "Using main/control.py wheel order FL, RL, FR, RR: "
+            "IDs 0 1 2 3, signs +1 +1 +1 +1",
+            flush=True,
+        )
+    elif args.motor_ids is None or args.wheel_signs is None:
+        args.motor_ids, args.wheel_signs = read_wheel_map(args)
     if args.guided_setup:
         guided_guard_setup()
     if cfg.ROAD_SIDE != 1:
@@ -860,12 +1231,24 @@ def sideguard_camera_drive(args):
     if (not math.isclose(provider.BOARD_WIDTH, cfg.BOARD_WIDTH, abs_tol=1e-9)
             or not math.isclose(provider.LANE_WIDTH, cfg.LANE_WIDTH, abs_tol=1e-9)):
         raise ValueError("coordinate.py and guard lane geometry mismatch")
-    if not args.weights or not Path(args.weights).is_file():
-        raise ValueError("a local person-detection model is required")
+    weights_path = (
+        resolve_local_person_weights(args.weights)
+        if args.weights else default_person_weights()
+    )
+    if weights_path is None:
+        raise ValueError(
+            "local person-detection model not found; place yolov8n.onnx in "
+            "simulation/models or pass --weights"
+        )
     from ultralytics import YOLO
     from cutin_side import RightUltrasonicSensor
 
-    model = YOLO(args.weights)
+    model = YOLO(str(weights_path))
+    print(
+        f"YOLO model={weights_path} classes={model.names} "
+        f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
+        flush=True,
+    )
     processor = provider.CoordinateProcessor(H=H, img_size=size)
     motor = sensor = camera = guard = None
     try:
@@ -892,7 +1275,7 @@ def sideguard_camera_drive(args):
                 raise ValueError("front image size does not match calibration")
             result = model.predict(
                 frame, classes=[args.person_class], conf=args.confidence,
-                imgsz=320, verbose=False
+                imgsz=args.imgsz, verbose=False
             )[0]
             detections = provider.from_ultralytics(result)
             coordinate = processor.process(frame, detections, t=frame_t)
@@ -950,7 +1333,8 @@ def sideguard_camera_drive(args):
                 default=None,
             )
             print(
-                f"{guard.mode} | id={guard._target_worker_id} "
+                f"{guard.mode} | boxes={len(detections)} "
+                f"measured_workers={len(seen)} | id={guard._target_worker_id} "
                 f"| worker_line_cm="
                 f"{None if nearest is None else round((cfg.LEFT_TAPE_OUTER_Y-nearest['y'])*100, 1)} "
                 f"| right_cm={side_cm:.1f} | pwm={list(wheels)} | {guard.why}",
@@ -1012,8 +1396,14 @@ def camera_run(args, drive=False):
         raise ValueError('coordinate.py does not provide absolute X; use --camera for automatic coordinates or --camera-drive --manual-world-x for supervised pulses')
     if not args.lane_only:
         from ultralytics import YOLO
-        if not args.weights or not Path(args.weights).exists(): raise ValueError('provide local YOLO weights with --weights')
-        model=YOLO(args.weights)
+        if not args.weights: raise ValueError('provide local YOLO weights with --weights')
+        weights_path=resolve_local_person_weights(args.weights)
+        model=YOLO(str(weights_path))
+        print(
+            f"YOLO model={weights_path} classes={model.names} "
+            f"selected_class={args.person_class} conf={args.confidence} imgsz={args.imgsz}",
+            flush=True,
+        )
     else: model=None
     proc=provider.CoordinateProcessor(H=H,img_size=size)
     # Do not use upstream primary: our own selector evaluates all workers.
@@ -1043,7 +1433,6 @@ def camera_run(args, drive=False):
         print(f'REAR calibration: {rear_calibration.path}; {rear_calibration.image_size}; diagnostic only')
     front=rear=motor=sonar=None; rows=[]; active=False; locked_id=None; finished=False
     moved=False; held=False; right_warning=None
-    preview_failed=False
     try:
         front=open_camera('front',args)
         if not args.front_only: rear=open_camera('rear',args)
@@ -1081,15 +1470,13 @@ def camera_run(args, drive=False):
             if (frame.shape[1],frame.shape[0])!=size:raise ValueError('front image size not identical to calibration')
             boxes=[]
             if model is not None:
-                result=model.predict(frame,classes=[args.person_class],conf=args.confidence,imgsz=320,verbose=False)[0]
+                result=model.predict(frame,classes=[args.person_class],conf=args.confidence,imgsz=args.imgsz,verbose=False)[0]
                 boxes=provider.from_ultralytics(result)
             output=proc.process(frame,boxes if model is not None else None,t=t)
             visual=provider.draw_on_image(frame.copy(),output.lane,proc.H,lane_debug=True)
             for d in boxes:
                 cv2.rectangle(visual,(int(d.x1),int(d.y1)),(int(d.x2),int(d.y2)),(0,255,0),2)
             cv2.imshow('Front coordinate.py',visual)
-            bev=provider.draw_bev(output.lane)
-            if bev is not None:cv2.imshow('Front BEV',bev)
             if cv2.waitKey(1)&255 in (ord('q'),27):break
             if model is None:
                 print('LANE ONLY',output.robot,flush=True);continue
@@ -1159,9 +1546,10 @@ def camera_run(args, drive=False):
                 print('CAMERA STOP / no PWM:',exc,flush=True)
                 if drive or active:
                     cut.fault=True
-                    preview_failed=True
                     break
-        return 0 if (not drive and not preview_failed) or finished else 1
+        # Preview never actuates. Its guard warnings stay visible, while the
+        # separately armed physical path rechecks every live frame and pulse.
+        return 0 if not drive or finished else 1
     finally:
         try:
             if motor:motor.stop()
@@ -1530,12 +1918,20 @@ def resolve_local_person_weights(value):
 
 
 def default_person_weights():
-    # Search only the conventional COCO person model name in known locations.
-    for directory in (REPO_ROOT, REPO_ROOT / "dataset", REPO_ROOT / "models",
-                      HERE, Path.cwd(), Path.home()):
-        p = directory / "yolov8n.pt"
-        if p.is_file():
-            return p.resolve()
+    directories = (
+        REPO_ROOT,
+        REPO_ROOT / "simulation" / "models",
+        REPO_ROOT / "dataset",
+        REPO_ROOT / "models",
+        HERE,
+        Path.cwd(),
+        Path.home(),
+    )
+    for filename in ("yolov8n.pt", "yolov8n.onnx"):
+        for directory in directories:
+            p = directory / filename
+            if p.is_file():
+                return p.resolve()
     return None
 
 
@@ -1557,79 +1953,39 @@ def read_wheel_map(args):
 
 
 def vnc_guard_launch(args):
-    """F5 entry point: preview without motors, then opt-in measured pulse trial.
-
-    No implicit enable, guessed stopping values, or open-loop position from PWM.
-    The same camera_run implementation enforces the existing checks.
-    """
+    """Direct supervised physical launch; there is no separate preview phase."""
     import os
     print("\n=== RASPBOT V2 / VNC 방호 테스트 ===", flush=True)
     if not robot_launch_environment():
         raise ValueError("Raspbot_Lib가 있는 로봇 Linux 환경에서 실행하세요. PC는 --sim 또는 --preflight.")
     if args.front_only:
         print("전방 카메라 단독 모드: 후방 진단 영상 없이 감독형 펄스 시험을 진행합니다.", flush=True)
-    missing = [name for name in ("cv2", "numpy") if not has_module(name)]
-    if not args.front_only and args.rear_source == "picam" and not has_module("picamera2"):
-        missing.append("picamera2")
+    missing = [name for name in ("cv2", "numpy", "ultralytics", "gpiozero")
+               if not has_module(name)]
     if missing:
         raise ValueError("카메라/좌표 모듈 없음: " + ", ".join(missing))
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        raise ValueError("VNC 데스크톱에서 실행하세요. 화면 연결 없음: 모터는 구동하지 않습니다.")
+        raise ValueError("VNC 데스크톱에서 실행하세요. 화면 연결 없음.")
+    if args.lane_only:
+        raise ValueError("--vnc requires person detection; remove --lane-only")
+    weights = (
+        resolve_local_person_weights(args.weights)
+        if args.weights else default_person_weights()
+    )
+    if weights is None:
+        raise ValueError(
+            "local person-detection model not found; place yolov8n.onnx in "
+            "simulation/models or pass --weights"
+        )
     print("다른 모터 제어 프로그램(main.py, cutin_test.py 등)을 모두 종료하고, "
-          "시험 구역을 비우세요. 첫 화면은 모터를 전혀 구동하지 않습니다.", flush=True)
-
-    preview = copy(args)
-    preview.camera, preview.camera_drive = True, False
-    preview.guided_setup = preview.manual_world_x = False
-    # An explicitly requested ultrasonic diagnostic remains available; default
-    # preview is camera-only to avoid GPIO ownership conflicts before setup.
-    if not preview.lane_only:
-        if preview.weights:
-            weights = resolve_local_person_weights(preview.weights)
-        else:
-            local = default_person_weights()
-            if local is not None:
-                print(f"로컬 사람 인식 모델: {local}", flush=True)
-                weights = local
-            else:
-                value = input("사람 인식 모델 경로(.pt/.onnx), Enter=차선만 확인: ").strip()
-                weights = resolve_local_person_weights(value.strip('"')) if value else None
-        if weights is not None and not has_module("ultralytics"):
-            raise ValueError("ultralytics가 없어 사람 인식 시험을 할 수 없습니다.")
-        preview.weights = None if weights is None else str(weights)
-        preview.lane_only = weights is None
-    print("카메라 미리보기 시작. 카메라 창에서 q 또는 Esc로 종료. MOTOR=OFF", flush=True)
-    if preview.lane_only:
-        print("차선 확인 전용: 사람 인식 모델 없이는 실제 방호 시험으로 넘어가지 않습니다.", flush=True)
-    # Keep preview and physical trial CSVs separate.
-    path = Path(args.csv)
-    if not path.is_absolute():
-        path = REPO_ROOT / path
-    preview.csv = str(path.with_name(path.stem + "_preview" + (path.suffix or ".csv")))
-    result = camera_run(preview, drive=False)
-    if result != 0 or preview.lane_only:
-        print("미리보기 종료. 실제 구동 없음. 실제 시험에는 전방 카메라와 사람 모델이 필요합니다.", flush=True)
-        return result
-    print("미리보기 종료. 실물 시험은 모형 작업자만 사용합니다. "
-          "실측 X, 정지 성능, 모터 방향을 확인할 수 없다면 종료하세요.", flush=True)
-    if input("실측값을 입력해 감독형 방호 시험을 준비하려면 DRIVE, 그 외는 종료: ").strip() != "DRIVE":
-        print("종료: 모터 구동 없음.", flush=True)
-        return 0
-    if not has_module("gpiozero"):
-        raise ValueError("우측 초음파 점검에 필요한 gpiozero 없음; 실제 시험 차단.")
+          "모형 작업자만 사용하고 시험 구역을 비우세요.", flush=True)
     drive_args = copy(args)
-    drive_args.weights = preview.weights
-    drive_args.csv = str(path)
+    drive_args.weights = str(weights)
     drive_args.camera, drive_args.camera_drive = False, True
     drive_args.lane_only = False
-    drive_args.front_only = args.front_only
     drive_args.manual_world_x = drive_args.guided_setup = True
     drive_args.right_ultrasonic = True
-    drive_args.motor_ids, drive_args.wheel_signs = read_wheel_map(drive_args)
-    print("실측 설정 단계: VERIFIED → 수치 입력 → ENABLE → READY. "
-          "모든 입력은 이 실행에만 적용되며 config.py는 변경하지 않습니다.", flush=True)
-    print("각 주행 단계에서 실제 로봇 X(cm)와 GO를 입력합니다. "
-          "Q 또는 Ctrl+C로 중지. 위험 해제 후 복귀하지 않습니다.", flush=True)
+    print("별도 미리보기 없이 실측 설정 후 SideGuard 구동 경로로 진입합니다.", flush=True)
     return camera_run(drive_args, drive=True)
 
 
@@ -1968,7 +2324,7 @@ def main():
     p.add_argument('--team-sim-headless',action='store_true')
     p.add_argument('--team-sim-seconds',type=float,default=0.,help='Virtual test duration; zero means until closed')
     group.add_argument('--preflight',action='store_true',help='Inspect configuration and dependencies without motion')
-    group.add_argument('--vnc',action='store_true',help='Interactive preview and supervised guard setup (robot default)')
+    group.add_argument('--vnc',action='store_true',help='Direct supervised SideGuard setup on the robot')
     group.add_argument('--axis-check',action='store_true',help='Single supervised empty-area calibrated axis pulse')
     group.add_argument('--demo','--sim',dest='demo',action='store_true',help='Independent synthetic protection trial; no hardware')
     group.add_argument('--motor-check',action='store_true',help='Supervised lifted-wheel direction check')
@@ -1979,6 +2335,8 @@ def main():
     group.add_argument('--camera',action='store_true',help='Front coordinate.py YOLO + rear visual monitoring, no motor')
     group.add_argument('--camera-drive','--guard-drive',dest='camera_drive',action='store_true',
                        help='Actual supervised camera-based guard pulse with independently measured chassis X')
+    group.add_argument('--cutin-drive',action='store_true',
+                       help='Run the local front-only CutIn controller with supervised short pulses')
     group.add_argument('--ultrasonic-test',action='store_true',help='BCM 23/24 sensor warning diagnostic, no motor')
     group.add_argument('--mq-guard-test',action='store_true',help='Live stationary approach diagnostic, no motor')
     group.add_argument('--mq-guard-drive',action='store_true',help='Disabled until new tracking frame and synchronization are verified')
@@ -2003,7 +2361,13 @@ def main():
     p.add_argument('--manual-world-x',action='store_true',help='Supervised camera-drive: independently measure chassis X before each pulse')
     p.add_argument('--weights',help='Local installed YOLO detection model path')
     p.add_argument('--person-class',type=int,default=0)
-    p.add_argument('--confidence',type=float,default=.5)
+    p.add_argument('--confidence',type=float,default=.25)
+    p.add_argument(
+        '--imgsz',
+        type=int,
+        default=320,
+        help='YOLO inference size; smaller values reduce latency, verify worker detection',
+    )
     p.add_argument('--side',choices=('left','right'),default='left',help='Preview traffic side only; drive uses real config')
     p.add_argument('--motor-ids',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed motor IDs in wheel order')
     p.add_argument('--wheel-signs',nargs=4,type=int,metavar=('FL','RL','FR','RR'),help='Confirmed forward polarity per wheel')
@@ -2021,7 +2385,7 @@ def main():
     explicit_mode = any((args.preflight, args.vnc, args.demo, args.motor_check,
                          args.axis_check, args.hardware, args.camera_view,
                          args.rear_camera, args.inspect_calib, args.camera,
-                         args.camera_drive, args.input, args.ultrasonic_test,
+                         args.camera_drive, args.cutin_drive, args.input, args.ultrasonic_test,
                          args.mq_guard_test, args.mq_guard_drive, args.mq_monitor,
                          args.mq_check, args.mq_replay))
     if args.vnc or (not explicit_mode and robot_launch_environment()):
@@ -2049,10 +2413,10 @@ def main():
         except (ImportError,RuntimeError,OSError,ValueError,TypeError,KeyError) as exc:
             print("MQ TEST STOP:",exc,file=sys.stderr)
             return 2
-    if args.guided_setup and not args.camera_drive:
-        p.error("--guided-setup applies only to --guard-drive")
-    if args.right_ultrasonic and not (args.camera or args.camera_drive):
-        p.error("--right-ultrasonic applies only to --camera or --guard-drive")
+    if args.guided_setup and not (args.camera_drive or args.cutin_drive):
+        p.error("--guided-setup applies only to --guard-drive or --cutin-drive")
+    if args.right_ultrasonic and not (args.camera or args.camera_drive or args.cutin_drive):
+        p.error("--right-ultrasonic applies only to --camera or a physical drive mode")
     if args.ultrasonic_test:
         try:
             from cutin_side import test_right_ultrasonic
@@ -2060,9 +2424,15 @@ def main():
         except (ImportError, RuntimeError, OSError, ValueError) as exc:
             print("ULTRASONIC TEST STOP:", exc, file=sys.stderr)
             return 2
-    if args.preflight or not any((args.demo,args.motor_check,args.axis_check,args.hardware,args.camera_view,args.rear_camera,args.inspect_calib,args.camera,args.camera_drive,args.input)):
-        print("Read-only preflight. On the robot, F5 starts VNC preview; --vnc explicitly selects it.",flush=True)
+    if args.preflight or not any((args.demo,args.motor_check,args.axis_check,args.hardware,args.camera_view,args.rear_camera,args.inspect_calib,args.camera,args.camera_drive,args.cutin_drive,args.input)):
+        print("Read-only preflight. On the robot, F5 or --vnc starts supervised SideGuard setup.",flush=True)
         return preflight(args)
+    if args.cutin_drive:
+        try:
+            return cutin_camera_drive(args)
+        except (ValueError,TypeError,KeyError,ImportError,RuntimeError,OSError,KeyboardInterrupt,EOFError) as exc:
+            print('CUTIN DRIVE STOP:', repr(exc), file=sys.stderr, flush=True)
+            return 2
     if args.inspect_calib or args.camera_view or args.rear_camera or args.camera or args.camera_drive:
         try:
             if args.inspect_calib:

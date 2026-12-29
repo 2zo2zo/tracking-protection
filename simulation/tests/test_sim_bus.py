@@ -55,11 +55,25 @@ def test_old_and_broken_cmd_ignored(sim, boss):
     x0 = sim.world.x
 
     def bad():
-        boss.send("cmd", m.make_cmd(0.2, 0, 0, t=time.time() - 1))
+        boss.send("cmd", m.make_cmd(0.2, 0, 0, t=time.monotonic() - 1))
         boss.sock.send_string("cmd {깨진 JSON")
-        boss.sock.send_string("cmd " + json.dumps({"t": time.time(), "vx": 0.2}))
+        boss.sock.send_string("cmd " + json.dumps({"t": time.monotonic(), "vx": 0.2}))
     run(sim, 0.2, bad)
     assert sim.world.x == x0
+
+
+@pytest.mark.parametrize("clock, shift, passed", [
+    (time.monotonic, 0.0, True), (time.monotonic, -1.0, False),
+    (time.monotonic, 0.2, True), (time.monotonic, 5.0, False),      # 조금 앞선 것은 받고, 너무 앞선 것은 버린다
+    (time.time, 0.0, False), (time.time, -10.0, False)])            # 유닉스 시각이 섞여도 최신으로 보지 않는다
+def test_poll_drops_old_and_future_messages(cfg, boss, clock, shift, passed):
+    sub = Subscriber(cfg, ("cmd",))
+    try:
+        time.sleep(0.3)
+        boss.send("cmd", m.make_cmd(0.2, 0, 0, t=clock() + shift))
+        assert bool(sub.poll(1.0)) == passed
+    finally:
+        sub.close()
 
 
 def test_publishes_all_channels_at_design_rates(cfg, sim):

@@ -489,7 +489,7 @@ def test_track_labels(view):
         sim.tracking = True
         view.draw()
         assert view.track_info[0].getText() == "추적 끊김"
-        t = time.time()
+        t = time.monotonic()
         sim.poses.extend([(t - 0.2, w.x - 0.1, w.y, 0.0), (t, w.x, w.y, 0.0)])     # 0.2초 전에는 0.1 m 뒤에 있었다
         people = [messages.make_worker(3, 0.4, -0.2, 0, 0, 0.12, "block", True, "still", 0.7,
                                        {"to_line": 0.61, "away": 0.09, "along": 0.1, "still": 0.2}),
@@ -516,7 +516,7 @@ def test_track_labels(view):
         sim._remember("state", messages.make_state("patrol", "forward", None))
         view.draw()
         assert shown_labels(view) == ["3번\nx +0.40  y -0.20\n라인 0.12m\n라인 쪽 60%  멀어짐 10%\n라인 따라 10%  멈춤 20%\n20cm 안 진입 높음"] and view.track_nodes[0][2].isHidden()
-        sim._remember("workers", {"t": time.time(), "workers": [{"id": 1}], "target_id": None})     # 틀린 형식
+        sim._remember("workers", {"t": time.monotonic(), "workers": [{"id": 1}], "target_id": None})     # 틀린 형식
         assert sim.track_text() == "추적 1명"
         sim.shown["tracks"] = time.monotonic() - 1, sim.shown["tracks"][1]
         view.draw()

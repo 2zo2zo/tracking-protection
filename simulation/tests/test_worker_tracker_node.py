@@ -65,7 +65,7 @@ def test_old_messages_are_dropped(cfg, node):
 
         def send(age):
             for _ in range(15):
-                t = time.time() - age
+                t = time.monotonic() - age
                 pubs["motor"].send("odom", messages.make_odom(0.9, -0.123, 0.0, t=t))
                 for camera in messages.CAMERAS:
                     pubs["detector"].send("detections", messages.make_detections(camera, [], t=t))

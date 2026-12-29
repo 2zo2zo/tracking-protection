@@ -68,7 +68,7 @@ def run(cfg, going=lambda: True, virtual=None):
                 print("[line_follow] 영상이 오지 않습니다. camera가 켜져 있는지 확인하세요.", flush=True)
                 warned = now
             for camera, (t, jpeg) in sorted(shots.items()):     # 전방 먼저
-                if time.time() - t > cfg["MSG_MAX_AGE"] or not chooser.needs(camera, t):
+                if time.monotonic() - t > cfg["MSG_MAX_AGE"] or not chooser.needs(camera, t):
                     continue
                 image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
                 if image is None:

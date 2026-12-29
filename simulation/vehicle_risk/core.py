@@ -101,6 +101,10 @@ class VehicleRiskCore:
         offset, angle = self.line
         return (offset + self.half_width * math.cos(angle) - x * math.sin(angle)) / math.cos(angle)
 
+    def _lane_center(self, x):
+        """로봇 좌표 x에서 옆 차로 가운데의 y."""
+        return self._line_y_at(x) + self.lane_width / 2
+
     def _accept(self, obj):
         """로봇 뒤쪽 옆 차로에 있는 차량인지."""
         x, y = obj["ground"]
@@ -122,7 +126,7 @@ class VehicleRiskCore:
         front, x = (*obj["ground"], self._cut(obj), False), self._x_from_tail(obj)
         if x is None:
             return [front]
-        rear = x, self._line_y_at(x) + self.lane_width / 2, False, True
+        rear = x, self._lane_center(x), False, True
         ahead = [self._x_at(track, t) for track in self.tracks if not track.by_tail]
         if max([front[0], *ahead]) - x >= self.p["CAR_LENGTH"]:
             return [front, rear]
@@ -136,7 +140,9 @@ class VehicleRiskCore:
         others = ahead + tails
         partial = (x - front[0] > self.p["CAR_LENGTH"]
                    or others and x - max(others) > self.p["MATCH_DIST"])
-        if not known or partial or any(a - x > self.p["MATCH_DIST"] for a in ahead):
+        # 앞차가 아직 화면에 있으면 왼쪽 끝이 어느 차의 것인지 알 수 없다. 이미 벗어난 앞차는 박스에 없으므로 따지지 않는다
+        mixed = any(a - x > self.p["MATCH_DIST"] and not self._out_of_view(a, self._lane_center(a)) for a in ahead)
+        if not known or partial or mixed:
             return [front]
         return [rear] if alone else [front, rear]
 
@@ -236,9 +242,15 @@ class VehicleRiskCore:
                 self.next_id += 1
 
     def _is_side_of(self, track, x, t):
-        """박스의 위치 x가, 앞면 가운데가 화각을 벗어난 차량의 옆면을 가리킨 것인지."""
-        front = self._x_at(track, t)
-        return self._speed(track) > 0 and x < front and self._out_of_view(front, track.y)
+        """박스의 위치 x가, 앞면 가운데가 화각을 벗어난 차량의 옆면을 가리킨 것인지.
+
+        뒤차와 한 박스로 묶이면 박스 가운데로 잰 y가 라인 쪽으로 치우쳐, 화각을 벗어난 앞차가 아직 보이는 것이 된다.
+        그래서 꼬리로 잰 뒤차가 있으면 앞차가 적어도 옆 차로 가운데만큼은 떨어져 있다고 본다.
+        """
+        front, y = self._x_at(track, t), track.y
+        if any(other.by_tail and other.x < track.x for other in self.tracks):
+            y = max(y, self._lane_center(front))
+        return self._speed(track) > 0 and x < front and self._out_of_view(front, y)
 
     def _out_of_view(self, x, y, margin=0.0):
         """로봇 좌표 (x, y)가 후방 화각 밖인지. margin만큼 화각을 좁게 본다."""

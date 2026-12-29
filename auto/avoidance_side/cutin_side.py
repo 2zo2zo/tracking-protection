@@ -232,7 +232,7 @@ def guard_warning_led(mode, now_ts, proximity=False):
     now = float(now_ts)
     if not math.isfinite(now):
         return False
-    return bool((proximity or mode in ("CUT_IN", "HOLD", "STOP"))
+    return bool((proximity or mode in ("CUT_IN", "HOLD", "STOP", "RECOVER_LINE"))
                 and now % RIGHT_RED_LED_PERIOD_S < RIGHT_RED_LED_ON_S)
 
 

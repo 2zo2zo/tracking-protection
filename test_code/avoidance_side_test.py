@@ -50,6 +50,7 @@ WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나�
     "lane_boundary_clearance": "로봇이 테이프에 너무 가까움 (가운데로 옮기고 r)",
     "invalid_or_blocked_input": "작업자가 차선까지 감 (0cm): 작업자 뒤에서 정지 (r = 풀기)",
     "person_in_path": "가는 길에 사람이 있음",
+    "no_calibrated_clear_path": "막는 자리로 갈 길을 못 찾음 (r = 풀기)",
     "physical_guard_not_verified": "config.py의 값이 서로 안 맞음 (PATH_ALLOWANCE가 STOP_DISTANCE보다 작은지 확인)",
 }
 
@@ -204,7 +205,8 @@ def run(dev, window=True):
             worker = cm(None if near is None else LINE_Y - near)
             if (mode, why) != shown or now >= next_log:   # 상태가 바뀔 때 + 1초마다
                 shown, next_log = (mode, why), now + 1.0
-                print(f"{mode:8} 작업자-차선 {worker:>5}  초음파 {cm(side):>5}  모터 {values}  {WHY.get(why, why)}", flush=True)
+                people = [f"{w['id']}번 차선 {cm(LINE_Y - w['y'])} 앞 {cm(w['x'])}" for w in data["workers"] if w["src"] == "meas"] if near is not None else []
+                print(f"{mode:8} 작업자-차선 {worker:>5}  초음파 {cm(side):>5}  모터 {values}  {WHY.get(why, why)}" + (f"  | 사람 {len(people)}명: " + ", ".join(people) if len(people) > 1 else ""), flush=True)
             if not states or states[-1] != mode:
                 states.append(mode)
             if window:

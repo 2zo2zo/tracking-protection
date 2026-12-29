@@ -624,6 +624,8 @@ class CutinSide:
                 raise ValueError
         except (TypeError, ValueError, OverflowError):
             return stop("invalid_other_worker_position")
+        if self.pass_beside:
+            other_workers = ()                           # 다른 사람이 있어도 멈추지 않고 막으러 감 (SideGuard)
         pad = self.radius + self.margin + self.allowance
         if any(swept_intersects(r,r,p,self.length/2+pad,self.width/2+pad)
                for p in other_workers):

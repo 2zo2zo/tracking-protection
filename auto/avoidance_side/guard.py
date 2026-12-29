@@ -330,7 +330,7 @@ class SideGuard:
                 self._release()
             elif locked is None:
                 if not self._start_worker_loss(now, direction):
-                    return self._advance_blind(robot_y, [(w.x, w.y) for w in all_]) or self._stop("worker_lost")
+                    return self._advance_blind(robot_y) or self._stop("worker_lost")
                 previous = self._last_target_prediction
                 expected_x = previous.worker_position[0] - self._worker_loss_travel
                 expected_y = (
@@ -416,7 +416,7 @@ class SideGuard:
         self._worker_loss_path_length = 0.0
         self._blind = False
 
-    def _advance_blind(self, robot_y, others=()):
+    def _advance_blind(self, robot_y):
         """막던 작업자가 카메라에서 사라짐 → 초음파에 잡힐 때까지 전진. 전진할 상황이 아니면 None (worker_lost로 정지).
         작업자 옆을 지나갈 자리로 비켜선 다음에만 전진함. 작업자가 차선까지 가면 (0cm) 여기 오기 전에 그 자리에서 정지함 (invalid_or_blocked_input).
         작업자가 차선에서 약 25cm 이내면 옆에 틈이 없어 차선 안쪽에 붙어서 감: 작업자가 비켜서지 않으면 부딪힘."""
@@ -434,9 +434,6 @@ class SideGuard:
         if choice is None:
             return None
         pwm, speed = choice
-        pad = cut.radius + cut.margin + cut.allowance
-        if any(swept_intersects((0.0, robot_y), (cfg.GUARD_LONGITUDINAL_CLEARANCE, robot_y), p, cut.length/2 + pad, cut.width/2 + pad) for p in others):
-            return self._stop("person_in_path", latch=False)
         self._blind = self._held = True
         self.mode, self.why = "CUT_IN", "advance_until_right_sensor"
         return [pwm]*4, (speed, 0.0)
@@ -536,12 +533,12 @@ class SideGuard:
         if self._at_target:
             return self._stop("waiting_for_right_sensor", latch=False)
         if not self._start_worker_loss(now, direction):
-            return self._advance_blind(robot_y, other_workers) or self._stop("worker_lost")
+            return self._advance_blind(robot_y) or self._stop("worker_lost")
         age = now - self._last_target_seen_t
         if (age < 0 or age > cfg.GUARD_WORKER_LOSS_GRACE
                 or self._worker_loss_path_length
                 > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL):
-            return self._advance_blind(robot_y, other_workers) or self._stop("worker_lost")
+            return self._advance_blind(robot_y) or self._stop("worker_lost")
 
         previous = self._last_target_prediction
         x, y = previous.worker_position

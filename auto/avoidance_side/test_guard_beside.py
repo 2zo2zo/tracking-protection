@@ -12,9 +12,10 @@ VERIFIED = dict(HARDWARE_CONTROL_ENABLED=True, COORDINATE_FRAME_VERIFIED=True, C
 DT, NEAR = .08, .35      # 화면 간격 [s], 전방 카메라가 보는 가장 가까운 거리 [m]
 
 
-def drive(worker_d, sonar=.20, slide=0., gone_at=None, seconds=26, push=None, near=NEAR, no_lane=None, new_id=False, turn=None, log=None):
+def drive(worker_d, sonar=.20, slide=0., gone_at=None, seconds=26, push=None, near=NEAR, no_lane=None, new_id=False, turn=None, log=None, other=None):
     """작업자가 차선에서 worker_d 떨어져 1.2 m 앞에 서 있음. sonar = 옆에 왔을 때 초음파 값 (None = 못 잼), slide = 옆걸음을 멈춘 뒤 미끄러지는 거리.
     push = (시간, 거리): 그때 로봇이 옆으로 밀림 (왼쪽 +). no_lane = (시작, 끝): 그동안 테이프가 안 보임, new_id = 그 뒤 작업자 번호가 바뀜.
+    other = (x, y): 막는 작업자에서 이만큼 떨어진 다른 사람 (y 왼쪽 +).
     turn = (시간, 각도): 그때 로봇이 틀어짐 [도, 왼쪽 +], log = [(시간, y, 각도)]를 담을 리스트.
     gone_at = HOLD가 된 뒤 작업자가 떠나는 시간. 돌려줌: [(상태, 이유)], 모터값들, 로봇 (x, y)."""
     now, x, y, left, held = [100.], 0., -.10, 0., None
@@ -26,6 +27,8 @@ def drive(worker_d, sonar=.20, slide=0., gone_at=None, seconds=26, push=None, ne
             workers = [dict(id=2 if new_id and now[0] >= 100 + no_lane[1] else 1, x=ahead, y=cfg.LEFT_TAPE_OUTER_Y - worker_d, vy=0., src="meas", in_lane=True)] if ahead > near else []
             gone = held is not None and gone_at is not None and now[0] - held > gone_at
             side = sonar if abs(1.2 - x) < .05 and not gone else None
+            if other and ahead + other[0] > near:
+                workers.append(dict(id=9, x=ahead + other[0], y=cfg.LEFT_TAPE_OUTER_Y - worker_d + other[1], vy=0., src="meas", in_lane=True))
             ok = no_lane is None or not no_lane[0] <= now[0] - 100 < no_lane[1]
             out = guard.step(dict(t=now[0], robot=dict(ok=ok, y=y if ok else None, psi_deg=math.degrees(psi)), workers=workers if ok else []), None, 1, side)
             if not ok:
@@ -130,6 +133,15 @@ class TestBeside(unittest.TestCase):
                     after = [(y, psi) for t, y, psi in log if t > at + 1.2]
                     self.assertLess(max(abs(psi) for _, psi in after), 1.)
                     self.assertLessEqual(max(max(m) for m in motors), cfg.MOTOR_COMMAND_LIMIT)
+
+    def test_other_people_do_not_stop_guarding(self):
+        for d in (.15, .28):
+            for other in ((.15, 0.), (.03, 0.), (-.3, -.05), (.4, -.1), (0., -.2)):      # 뒤, 겹쳐 잡힘, 앞, 멀리, 옆
+                with self.subTest(d=d, other=other):
+                    states, _, (x, _) = drive(d, other=other)
+                    self.assertNotIn("STOP", [mode for mode, _ in states])
+                    self.assertEqual(states[-1], ("HOLD", "worker_beside"))
+                    self.assertLess(abs(x - 1.2), .06)
 
     def test_sideways_wheel_order(self):
         _, motors, _ = drive(.27)

@@ -184,11 +184,11 @@ GUARD_WORKER_LOSS_GRACE = 0.15  # s, 선택된 작업자 감지의 짧은 끊김
 GUARD_WORKER_LOSS_MAX_TRAVEL = 0.02  # m, 감지 없이 허용할 최대 누적 이동거리
 GUARD_WORKER_REACQUIRE_RADIUS = 0.05  # m, 새 ID를 기존 대상으로 볼 최대 위치 오차
 # 막던 작업자가 가까워져 카메라에서 사라지면, 오른쪽 초음파에 잡힐 때까지 전진해서 옆에 섬 (SideGuard만 씀. 로봇에서 조정)
-GUARD_LINE_GAP = 0.12  # m, 작업자가 차선에 가까워 옆에 틈이 없을 때 로봇 중심과 차선 사이 거리 (로봇 절반 8.3 + MIN_MARGIN 1 + 미끄러짐 여유 2.7cm). 작업자가 비켜서야 함. lane_boundary_clearance로 멈추면 올림
 GUARD_BLIND_PASS = 0.20  # m, 작업자가 있던 곳을 이만큼 지나도 초음파에 안 잡히면 정지
-GUARD_SLIDE = 0.04  # m, 옆걸음을 목표보다 이만큼 앞에서 멈춤 (멈춘 뒤 미끄러지는 거리). 목표를 지나치면 올리고, 못 미치면 내림
-GUARD_TURN = 1.0  # 전진 중 로봇이 1도 틀어졌을 때 한쪽 바퀴를 늦추는 모터값. 늦게 바로잡으면 올리고, 좌우로 흔들리면 내림
+GUARD_TURN = 0.6  # 전진 중 로봇이 1도 틀어졌을 때 한쪽 바퀴를 늦추는 모터값. 늦게 바로잡으면 올리고, 좌우로 흔들리면 내림
 GUARD_TURN_MAX = 4  # 한쪽 바퀴를 늦추는 최대 모터값
+GUARD_STEER = 200.0  # 도/m, 직진 중 처음 있던 줄에서 옆으로 벗어난 만큼 방향을 트는 정도 (1cm에 2도). 좌우로 흔들리면 내림
+GUARD_STEER_MAX = 6.0  # 도, 줄을 맞추려고 트는 최대 각도
 GUARD_SIDE_DETECT = 0.30  # m, 오른쪽 초음파가 이 거리 이내면 작업자가 옆에 있음
 APPROACH_DISTANCE = 0.45
 APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera

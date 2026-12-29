@@ -659,7 +659,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
                     guard.step(observed, None, 1, None)
                     advancing = guard.step(missing, None, 1, None)
 
-                self.assertEqual(advancing[0], [20, 20, 20, 20])
+                self.assertGreater(min(advancing[0]), 0)
                 self.assertEqual(guard.why, "advance_until_right_sensor")
 
     def test_no_observed_worker_never_uses_a_blind_target(self):
@@ -744,7 +744,8 @@ class TestSideGuardBoundaryStop(unittest.TestCase):
 
         guard = SideGuard()
         with patch.multiple(cfg, **self.verification):
-            result = guard.step(self.frame(.22), None, 1, None)
+            self.assertIsNone(guard.step(self.frame(.22), None, 1, None))      # 테이프에 가까운 것은 괜찮음
+            result = guard.step(self.frame(cfg.LEFT_TAPE_OUTER_Y + .01), None, 1, None)      # 로봇 중심이 테이프를 넘음
 
         self.assertEqual(guard.mode, "STOP")
         self.assertEqual(guard.why, "lane_boundary_clearance")

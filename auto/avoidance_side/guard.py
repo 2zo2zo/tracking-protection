@@ -223,13 +223,18 @@ class SideGuard:
             line_y=cfg.LEFT_TAPE_OUTER_Y, road_side=1)
 
     def _judge(self, front, rear, direction, now):
+        if direction == -1 and not self._rear_coordinate_verified():
+            return self._stop("rear_coordinate_unverified")
         poses = {}
         if front and front["robot"]["ok"] is True:
             poses[+1] = front["robot"]["y"]
         if rear and rear["robot"]["ok"] is True:
             poses[-1] = -rear["robot"]["y"]                  # 뒤를 보면 좌우가 반대
         robot_y = poses.get(direction)
-        people = self._people(front if 1 in poses else None, rear if -1 in poses else None)
+        people = self._people(
+            front if direction == 1 and 1 in poses else None,
+            rear if direction == -1 and -1 in poses else None
+        )
         if self.cut.fault:
             return self._stop("latched_stop")
         if robot_y is None:
@@ -310,7 +315,8 @@ class SideGuard:
             self._last_target_prediction = q
             self._last_target_seen_t = t
         c = self.cut.update(q, (0.0, robot_y), robot_valid=True, area_clear=True,
-                            other_workers=[(w.x, w.y) for w in all_ if w.id != best.id])
+                            other_workers=[(w.x, w.y) for w in all_ if w.id != best.id],
+                            direction=direction)
         if c.mode == "RELEASE":
             return self._release()
         if c.mode == "NORMAL":
@@ -419,7 +425,7 @@ class SideGuard:
         )
         control = self.cut.update(
             prediction, (0.0, robot_y), robot_valid=True, area_clear=True,
-            other_workers=other_workers)
+            other_workers=other_workers, direction=direction)
         if control.mode == "STOP":
             return self._stop(control.reason)
         if control.mode == "RELEASE":
@@ -446,16 +452,31 @@ class SideGuard:
         return [0] * 4, (0.0, 0.0)
 
     @staticmethod
+    def _rear_coordinate_verified():
+        offset_x = cfg.REAR_CAMERA_OFFSET_X
+        return (
+            cfg.REAR_COORDINATE_FRAME_VERIFIED is True
+            and cfg.REAR_CALIBRATION_USES_ROTATED_IMAGE is True
+            and isinstance(offset_x, (int, float))
+            and not isinstance(offset_x, bool)
+            and math.isfinite(offset_x)
+            and offset_x < 0
+        )
+
+    @staticmethod
     def _people(front, rear):
-        """이번에 실제로 보인 사람 (차선 근처만)을 팀원 코드의 입력 모양으로."""
+        """Return measured workers in chassis axes from the active camera."""
         people, t = [], max((d["t"] for d in (front, rear) if d), default=None)
         for data, sign in ((front, 1), (rear, -1)):          # 후방은 앞뒤와 좌우가 모두 반대
             for w in data["workers"] if data else ():
                 if w["src"] != "meas" or not w["in_lane"]:
                     continue
-                y, d = sign * w["y"], cfg.LEFT_TAPE_OUTER_Y - sign * w["y"]
+                y = sign * w["y"]
+                x = (w["x"] + cfg.ROBOT_HALF_LENGTH if sign > 0
+                     else cfg.REAR_CAMERA_OFFSET_X - w["x"])
+                d = cfg.LEFT_TAPE_OUTER_Y - y
                 people.append(dict(t=t, id=w["id"] if sign > 0 else 100000 + w["id"], valid=True, src="meas",
-                                   x=sign * (w["x"] + cfg.ROBOT_HALF_LENGTH), y=y, distance=d,      # 카메라는 앞뒤 끝에 있다고 봄
+                                   x=x, y=y, distance=d,
                                    will_enter_20cm=d - sign * w["vy"] * FORECAST <= CUTIN_DISTANCE))
         return people
 

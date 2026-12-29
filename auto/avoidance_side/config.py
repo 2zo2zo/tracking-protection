@@ -96,7 +96,9 @@ RIGHT_SPEED_CALIBRATION = (
     (14, 0.158),
 )
 
-BACKWARD_SPEED_CALIBRATION = ()  # 미측정
+BACKWARD_SPEED_CALIBRATION = (
+    (10, 0.19),
+)  # 사용자 제공 종방향 후진 측정값
 # 기존 실측(다른 시험 조건), 새 제어에서는 미사용
 LEGACY_FORWARD_SPEED_CALIBRATION = (
     (50, 0.335 / 1.004),
@@ -112,7 +114,7 @@ ROTATION_SPEED_CALIBRATION = (
 
 # 측정한 PWM을 넘지 않는 명령 범위. 실제 운용 검증값 아님.
 MOTOR_COMMAND_LIMIT = 20
-GUARD_SPEED_REFERENCE = 0.15  # 초기 비교 기준 m/s
+GUARD_SPEED_REFERENCE = 0.19  # 사용자 제공 종방향 PWM 10 속도 기준 m/s
 # 검증된 최대 주행 속도/정지 성능은 아직 미확정
 VX_MAX = None
 VY_MAX = None
@@ -141,13 +143,14 @@ REAR_CAMERA_HEIGHT = 0.101
 REAR_CAMERA_LED_INSET = 0.015
 REAR_CAMERA_OFFSET_Y = 0.0
 # User confirmed LED bar end is NOT the robot rear outer edge.
-REAR_CAMERA_OFFSET_X = None  # measure from chassis centre; do not infer from length
+REAR_CAMERA_OFFSET_X = None  # signed chassis X; measure (negative for a rear camera)
 REAR_CAMERA_PITCH_DEG = -8.0  # downward, approximate
 REAR_CAMERA_YAW_DEG = 180.0
 REAR_CAMERA_ROLL_DEG = 0.0  # approximate after upright-image correction
 REAR_IMAGE_ROTATION_DEG = 180
-# Latest shared rear NPZ differs from the original raw calibration.
-# Confirm the orientation of THIS calibration; None blocks rear projection.
+# The current rear camera pipeline rotates frames by 180 degrees before
+# CoordinateProcessor. Confirm the NPZ was calibrated in that same orientation.
+# None blocks rear guard use until this is verified.
 REAR_CALIBRATION_USES_ROTATED_IMAGE = None
 REAR_GROUND_EDGE_PX = 4  # GroundH.box cutoff
 REAR_ORIGIN_OFFSET_LANE = None

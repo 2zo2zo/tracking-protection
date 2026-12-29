@@ -286,6 +286,31 @@ class TestTargetAndCutin(unittest.TestCase):
         self.assertEqual(r.reason, "insufficient_guard_space")
         self.assertEqual(r.cmd, ZERO)
 
+    def test_reverse_approach_uses_measured_reverse_speed(self):
+        from unittest.mock import patch
+
+        pred = new_prediction(activation_distance=cfg.GUARD_TRIGGER_DISTANCE)
+        q = pred.update((-.60, -.05), 0., 1, 0., distance=.35,
+                        will_enter_20cm=True)
+
+        uncalibrated = new_cutin(worker_radius=.01, margin=.005, allowance=.002)
+        with patch.object(cfg, "BACKWARD_SPEED_CALIBRATION", ()):
+            blocked = uncalibrated.update(
+                q, (0., .18), robot_valid=True, area_clear=True, direction=-1
+            )
+        self.assertEqual(blocked.mode, "STOP")
+        self.assertEqual(blocked.reason, "no_calibrated_clear_path")
+
+        calibrated = new_cutin(
+            worker_radius=.01, margin=.005, allowance=.002
+        )
+        result = calibrated.update(
+            q, (0., .18), robot_valid=True, area_clear=True, direction=-1
+        )
+        self.assertEqual(result.mode, "CUT_IN")
+        self.assertEqual(result.cmd, (-10, 0, 0))
+        self.assertEqual(result.nominal_speed, .19)
+
     def test_stationary_worker_keeps_longitudinal_guard_target(self):
         pred = new_prediction(approach_distance=cfg.APPROACH_DISTANCE)
         cut = new_cutin()
@@ -638,6 +663,45 @@ class TestSideGuardTargetLock(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIsNone(guard._target_worker_id)
         self.assertFalse(guard._held)
+
+    def test_rear_worker_is_transformed_to_chassis_axes(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        rear = dict(t=1., workers=[
+            dict(id=7, x=.35, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        with patch.multiple(
+                cfg, REAR_COORDINATE_FRAME_VERIFIED=True,
+                REAR_CALIBRATION_USES_ROTATED_IMAGE=True,
+                REAR_CAMERA_OFFSET_X=-.16):
+            worker = SideGuard._people(None, rear)[0]
+
+        self.assertEqual(worker["id"], 100007)
+        self.assertAlmostEqual(worker["x"], -.51)
+        self.assertAlmostEqual(worker["y"], -.05)
+        self.assertAlmostEqual(worker["distance"], .35)
+
+    def test_rear_guard_stops_until_rear_frame_and_origin_are_verified(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        t = time.monotonic()
+        rear = dict(
+            t=t,
+            robot=dict(ok=True, y=-.18, psi_deg=0.),
+            workers=[dict(id=7, x=.35, y=.05, vy=0.,
+                          src="meas", in_lane=True)],
+        )
+        with patch.multiple(
+                cfg, REAR_COORDINATE_FRAME_VERIFIED=False,
+                REAR_CALIBRATION_USES_ROTATED_IMAGE=None,
+                REAR_CAMERA_OFFSET_X=None):
+            result = guard.step(None, rear, -1, None)
+
+        self.assertEqual(result[0], [0, 0, 0, 0])
+        self.assertEqual(guard.why, "rear_coordinate_unverified")
 
 
 class TestSideGuardBoundaryStop(unittest.TestCase):

@@ -68,6 +68,10 @@ from guard import SideGuard
 
 ZERO = (0, 0, 0)
 ZERO_WHEELS = (0, 0, 0, 0)
+# Matches main/control.py: motor_values() returns FL, RL, FR, RR and
+# Control.wheels() sends those values to Ctrl_Muto IDs 0, 1, 2, 3 unchanged.
+CONTROL_WHEEL_IDS = (0, 1, 2, 3)
+CONTROL_WHEEL_SIGNS = (1, 1, 1, 1)
 APPROACH_DISTANCE = cfg.APPROACH_DISTANCE
 
 
@@ -845,7 +849,15 @@ def sideguard_camera_drive(args):
         raise ValueError("--camera-drive requires --manual-world-x")
     if not args.right_ultrasonic:
         raise ValueError("--camera-drive requires --right-ultrasonic")
-    if args.motor_ids is None or args.wheel_signs is None:
+    if args.motor_ids is None and args.wheel_signs is None:
+        args.motor_ids = list(CONTROL_WHEEL_IDS)
+        args.wheel_signs = list(CONTROL_WHEEL_SIGNS)
+        print(
+            "Using main/control.py wheel order FL, RL, FR, RR: "
+            "IDs 0 1 2 3, signs +1 +1 +1 +1",
+            flush=True,
+        )
+    elif args.motor_ids is None or args.wheel_signs is None:
         args.motor_ids, args.wheel_signs = read_wheel_map(args)
     if args.guided_setup:
         guided_guard_setup()

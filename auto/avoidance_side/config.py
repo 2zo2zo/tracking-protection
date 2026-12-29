@@ -178,7 +178,7 @@ ULTRASONIC_TIMEOUT = None
 # 아래 값은 오프라인 초기 설정이며 실물 검증 필요.
 DT = 0.1
 GUARD_TRIGGER_DISTANCE = 0.30  # m, 방호 시작 거리; 정지 작업자도 이 안이면 방호
-GUARD_CLEAR_DISTANCE = 0.35  # m, 방호 해제 전 최소 후퇴 거리
+GUARD_CLEAR_DISTANCE = 0.35  # m, 방호 해제 및 작업자 경고 LED 해제 거리
 GUARD_LONGITUDINAL_CLEARANCE = 0.10  # m, 작업자와 로봇 외곽 사이 최소 안전 간격
 GUARD_WORKER_LOSS_GRACE = 0.15  # s, 선택된 작업자 감지의 짧은 끊김만 허용
 GUARD_WORKER_LOSS_MAX_TRAVEL = 0.02  # m, 감지 없이 허용할 최대 누적 이동거리

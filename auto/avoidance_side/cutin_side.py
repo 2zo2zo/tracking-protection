@@ -227,12 +227,13 @@ def swept_intersects(a, b, worker, half_x, half_y):
     return True
 
 
-def guard_warning_led(mode, now_ts, proximity=False):
+def guard_warning_led(mode, now_ts, proximity=False, *, worker_clear=False):
     """One-second blink cycle; no GPIO access. Use the caller's LED callback."""
     now = float(now_ts)
     if not math.isfinite(now):
         return False
-    return bool((proximity or mode in ("CUT_IN", "HOLD", "STOP"))
+    return bool((proximity or (mode in ("CUT_IN", "HOLD", "STOP")
+                               and not worker_clear))
                 and now % RIGHT_RED_LED_PERIOD_S < RIGHT_RED_LED_ON_S)
 
 

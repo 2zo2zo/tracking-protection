@@ -377,6 +377,10 @@ class TestTargetAndCutin(unittest.TestCase):
             self.assertFalse(guard_warning_led(mode, 1.5))
         self.assertFalse(guard_warning_led("RELEASE", 1.0))
         self.assertTrue(guard_warning_led("NORMAL", 1.0, True))
+        self.assertFalse(guard_warning_led("STOP", 1.0, worker_clear=True))
+        self.assertTrue(guard_warning_led(
+            "STOP", 1.0, True, worker_clear=True
+        ))
 
     def test_hold(self):
         self.assertEqual(self.decide().mode, "CUT_IN")
@@ -748,6 +752,25 @@ class TestSideGuardBoundaryStop(unittest.TestCase):
             result = guard.step(self.frame(.20), None, 1, None)
 
         self.assertIsNone(result)
+
+    def test_worker_clear_requires_threshold_and_hold_before_led_off(self):
+        from guard import SideGuard
+
+        guard = SideGuard()
+        clear = dict(workers=[
+            dict(src="meas", y=LINE_Y-.36, vy=0.)
+        ])
+        near = dict(workers=[
+            dict(src="meas", y=LINE_Y-.34, vy=0.)
+        ])
+
+        guard._update_worker_clear(clear, 1, True, 1.0)
+        self.assertFalse(guard._worker_clear_confirmed)
+        guard._update_worker_clear(clear, 1, True, 1.0 + cfg.CLEAR_HOLD)
+        self.assertTrue(guard._worker_clear_confirmed)
+
+        guard._update_worker_clear(near, 1, True, 1.0 + cfg.CLEAR_HOLD + .1)
+        self.assertFalse(guard._worker_clear_confirmed)
         self.assertEqual(guard.mode, "NORMAL")
 
 

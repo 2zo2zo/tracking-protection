@@ -641,7 +641,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
         self.assertEqual(guard._target_worker_id, 11)
         self.assertEqual(guard.why, "worker_temporarily_unseen")
 
-    def test_worker_dropout_grace_and_travel_limits_stop(self):
+    def test_worker_dropout_advances_until_right_sensor(self):
         from unittest.mock import patch
         from guard import SideGuard
 
@@ -657,10 +657,10 @@ class TestSideGuardTargetLock(unittest.TestCase):
                         patch("guard.time.monotonic",
                               side_effect=(100.0, missing_t)):
                     guard.step(observed, None, 1, None)
-                    stopped = guard.step(missing, None, 1, None)
+                    advancing = guard.step(missing, None, 1, None)
 
-                self.assertEqual(stopped[0], [0, 0, 0, 0])
-                self.assertEqual(guard.why, "worker_lost")
+                self.assertEqual(advancing[0], [10, 10, 10, 10])
+                self.assertEqual(guard.why, "advance_until_right_sensor")
 
     def test_no_observed_worker_never_uses_a_blind_target(self):
         from unittest.mock import patch

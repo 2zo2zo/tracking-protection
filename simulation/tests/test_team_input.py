@@ -1,8 +1,8 @@
 """team_input: 팀 토픽을 simulation 채널로 바꾸는 계산과, 실제 브로커로 받아 보내는 것."""
+import io
 import json
+import math
 import os
-import subprocess
-import sys
 import threading
 import time
 from collections import Counter
@@ -17,14 +17,14 @@ from detector.ground import make_ground
 from line_follow.core import LineFollowCore
 from team_input.__main__ import CHANNELS, open_ports, run
 from team_input.core import TeamInputCore
-from team_input.topics import DETECTIONS, FIELDS, LANE_POSE, ULTRASONICS, WHEELS, team
+from team_input.topics import DETECTIONS, LANE_POSE, TOPICS, ULTRASONICS, WHEELS
 from worker_tracker.wheel_odom import WheelOdom
-from communication import MQ, broker        # topics가 찾는 곳을 더한 뒤에 부른다
+from communication import MQ, broker, topics as team     # topics가 찾는 곳을 더한 뒤에 부른다
 from communication.interface import send
 
 SHIFT = 17000 + os.getpid() // 4 % 100 * 100        # 켜져 있는 프로그램이나 동시에 도는 다른 시험과 겹치지 않게
-CAR = {"cls": "car", "score": 0.8, "bbox": [700, 330, 780, 560]}
-PERSON = {"cls": "person", "score": 0.7, "bbox": [300.4, 100.0, 360.0, 400.6]}
+CAR = {"label": "car", "score": 0.8, "bbox": [700, 330, 780, 560]}
+PERSON = {"label": "person", "score": 0.7, "bbox": [300.4, 100.0, 360.0, 400.6]}
 
 
 def lane(t, camera="front", ok=True, y=0.1, psi_deg=2.0):
@@ -57,7 +57,7 @@ def test_ground_is_same_as_detector(virtual, camera, sent, box, cls):
     cfg = load_config()
     want = to_message(camera, [(cls, 0.7, box)], make_ground(cfg, camera, 640, 480, virtual), 9.9)
     (_, msg), = convert(TeamInputCore(cfg, virtual), DETECTIONS,
-                        {"t": 9.9, "camera": camera, "boxes": [{"cls": cls, "score": 0.7, "bbox": sent}]})
+                        {"t": 9.9, "camera": camera, "boxes": [{"label": cls, "score": 0.7, "bbox": sent}]})
     assert len(want["objects"]) == 1
     assert msg["objects"][0].pop("ground") == pytest.approx(want["objects"][0].pop("ground"))
     assert msg == want
@@ -65,7 +65,7 @@ def test_ground_is_same_as_detector(virtual, camera, sent, box, cls):
 
 def test_boxes_without_place_or_unused_class_are_left_out(virtual):
     """지평선 위에서 끝나는 박스와 쓰지 않는 종류만 빠지고 나머지는 남는다."""
-    sky, kite = {**PERSON, "bbox": [300, 10, 340, 60]}, {**PERSON, "cls": "kite"}
+    sky, kite = {**PERSON, "bbox": [300, 10, 340, 60]}, {**PERSON, "label": "kite"}
     (_, msg), = convert(TeamInputCore(load_config(), virtual), DETECTIONS,
                         {"t": 9.9, "camera": "front", "boxes": [sky, kite, PERSON]})
     assert [o["bbox"] for o in msg["objects"]] == [[300, 100, 360, 401]]
@@ -147,15 +147,32 @@ def test_wrong_clock_does_not_block_later_values(t):
     assert core.odom_message(10.0) and convert(core, LANE_POSE, lane(10.0, "rear"))
 
 
-def test_topics_are_added_only_when_missing():
-    """communication/topics.py에 이미 있으면 그쪽 형식을 그대로 둔다."""
-    code = ("import sys; sys.path.append(r'%s'); from communication import topics as team\n"
-            "mine = team.FIELDS['control.wheels'] = {'t': (0, 1)}\n"
-            "import team_input.topics as t\n"
-            "print(team.FIELDS[t.WHEELS] is mine, team.FIELDS[t.DETECTIONS] is t.FIELDS[t.DETECTIONS])" % DEFAULT_PATH.parent.parent)
-    out = subprocess.run([sys.executable, "-c", code], cwd=DEFAULT_PATH.parent, capture_output=True, text=True)
-    assert out.stdout.split() == ["True", "True"], out.stderr
-    assert set(FIELDS) <= set(team.FIELDS)
+HUGE = 10 ** 400        # JSON으로는 올 수 있지만 float로 바꿀 수 없는 정수
+ODD = [
+    (DETECTIONS, {"t": 9.9, "camera": "rear", "boxes": [{"cls": "car", "score": 0.8, "bbox": CAR["bbox"]}]}),     # 예전 이름
+    (DETECTIONS, {"t": 9.9, "camera": "rear", "boxes": [{**CAR, "bbox": [HUGE] * 4}]}),
+    (DETECTIONS, {"t": 9.9, "camera": "front", "boxes": [{**CAR, "bbox": [1e308, 1e308, 1.7e308, 1.7e308]}]}),
+    (DETECTIONS, {"t": 9.9, "camera": "\ud800", "boxes": []}),
+    (DETECTIONS, {"t": 9.9, "camera": "rear", "boxes": [], "\ud800": 1}),
+    (LANE_POSE, lane(HUGE)),
+    (LANE_POSE, lane(math.nan)),
+    (WHEELS, {"t": 9.9, "fl": HUGE, "rl": 0, "fr": 0, "rr": 0}),
+    (ULTRASONICS, {"side_f": None, "side_d": HUGE}),
+    (ULTRASONICS, "글자"),
+    (ULTRASONICS, None),
+]
+
+
+@pytest.mark.parametrize("topic, data", ODD)
+def test_unexpected_values_never_become_messages(topic, data):
+    """어떤 예외든 나야 한다. 틀린 값이 그대로 채널로 나가지 않는다."""
+    with pytest.raises(Exception):
+        convert(TeamInputCore(load_config(), True), topic, data)
+
+
+def test_formats_come_from_team_file():
+    assert set(TOPICS) <= set(team.FIELDS)
+    assert set(team.FIELDS[DETECTIONS]["boxes"][0]) == set(CAR)
 
 
 # ---------- 실제 브로커 ----------
@@ -214,6 +231,43 @@ def test_both_cameras_sent_together_arrive(linked):
     got = [m for c, m in collect(sub, 0.5) if c == "detections"]
     assert [(m["t"], m["camera"], len(m["objects"])) for m in got] == [
         (t, camera, int(camera == "front" or i > 0)) for i, t in enumerate(times) for camera in messages.CAMERAS]
+
+
+def test_unexpected_messages_do_not_stop_program(linked, capsys):
+    """예상하지 못한 값이 잇달아 와도 꺼지지 않고 이유를 출력하며, 그 뒤의 바른 값은 받는다."""
+    mq, sub = linked
+    t = time.monotonic()
+    for topic, data in BAD + ODD:
+        if isinstance(data, dict) and data.get("t") == 9.9:
+            data = {**data, "t": t}
+        mq.pub.send_string(f"{topic} " + json.dumps({"timestamp": t, "data": data}))
+    for text in ("", "[]", "1", "null", "{}", "[" * 100000, '{"timestamp": null, "data": {"side_f": 1, "side_d": 1}}'):
+        for topic in TOPICS:
+            mq.pub.send_string(f"{topic} {text}")
+    mq.pub.send(DETECTIONS.encode() + b" \xff\xfe")
+    send(mq, DETECTIONS, t=t, camera="rear", boxes=[CAR])
+    assert [(c, m["t"], len(m["objects"])) for c, m in collect(sub, 0.7)] == [("detections", t, 1)]
+    out = capsys.readouterr().out
+    assert all(f"{topic}을(를) 버립니다" in out for topic in TOPICS) and "팀 통신을(를) 버립니다" in out
+
+
+def test_reason_is_printed_on_any_terminal(cfg, monkeypatch):
+    """터미널(윈도우의 cp949)이 표시할 수 없는 글자가 섞인 값이 와도 꺼지지 않는다."""
+    raw = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, "cp949"))
+    left = [(DETECTIONS, {"timestamp": 0, "data": {"t": 1, "camera": "\U0001f600 한글", "boxes": []}}), None]
+
+    class Fake:
+        sub = type("Sub", (), {"poll": lambda self, ms: 0})()
+
+        def receive(self):
+            return left.pop(0)
+
+        def close(self):
+            pass
+    monkeypatch.setattr("team_input.__main__.MQ", lambda topics: Fake())
+    run(cfg, lambda: bool(left), True)
+    assert f"{DETECTIONS}을(를) 버립니다: camera: 잘못된 값 '? 한글'" in raw.getvalue().decode("cp949")
 
 
 def test_all_channels_and_nothing_after_main_stops(cfg, linked):

@@ -120,7 +120,7 @@ class Rig:
             cameras.insert(0, ("front", y, FRONT))
         for camera, robot_y, seen in cameras:
             assert send(self.mq, DETECTIONS, t=t, camera=camera,
-                        boxes=[{"cls": c, "score": s, "bbox": b} for c, s, b in seen])
+                        boxes=[{"label": c, "score": s, "bbox": b} for c, s, b in seen])
             assert send(self.mq, LANE_POSE, t=t, camera=camera, ok=True, y=robot_y, psi_deg=0.0)
         half = self.cfg["ROBOT_WIDTH"] / 2
         self.pubs["line_state"].send("line_state", messages.make_line_state(
@@ -183,7 +183,9 @@ def test_scene_is_same_place_after_conversion(cfg):
 @pytest.mark.parametrize("front", [True, False], ids=["with_front", "rear_only"])
 def test_levels_through_team_input(rig, front):
     """팀 토픽의 단계가 0, 1, 2, 3으로 오르고 지나가면 0이 된다. 바뀌는 시점은 직접 넣었을 때와 거의 같다."""
-    out = rig.play(approach(rig.cfg, 6.0), front)
+    frames = approach(rig.cfg, 6.0)
+    rig.play([[]] * 8, front)       # 느린 PC에서 장면을 만드는 사이에 끊긴 값을 되살린다
+    out = rig.play(frames, front)
     got = {name: changes(v) for name, v in out.items()}
     for name, v in got.items():
         print(name, [(level, round(t, 2)) for level, t in v])

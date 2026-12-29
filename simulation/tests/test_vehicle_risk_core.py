@@ -1,10 +1,13 @@
 """vehicle_risk/core.py (설계서 ②의 1~5번)."""
+import json
 import math
 import random
+from pathlib import Path
 
 import pytest
 
 import messages
+from config import load_config
 from detector.ground import Ground
 from fake import (IMAGE_H, IMAGE_W, VEHICLE_LENGTH, VEHICLE_WIDTH, car_detection, events, line,
                   vehicle_config)
@@ -513,6 +516,28 @@ def test_following_car_is_warned(both, speeds, gap, merge):
     for seed in range(8):
         out = follow(both, speeds, gap, merge, seed=seed)
         assert all(level == 3 for _, distance, level in out if 0 < distance / speeds[1] < 0.5), seed
+
+
+# 시뮬레이터의 후방 영상에 실제 YOLO를 돌린 결과. 앞차와 뒤차가 0.1m 간격으로 온다.
+# frames = [시각, 앞차가 닿을 때까지 초, 뒤차가 닿을 때까지 초, [[cls, conf, bbox, ground], ...]] (초당 15장)
+TWO_CARS = json.loads((Path(__file__).parent / "two_cars.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("keep", [{0}, {1}, {2}, {0, 1}, {1, 2}, {0, 1, 2}],
+                         ids=["5fps_a", "5fps_b", "5fps_c", "10fps_a", "10fps_b", "15fps"])
+@pytest.mark.parametrize("scene", TWO_CARS, ids=lambda s: f"work{s['work_lane']}_{s['line_gap']}m_{s['speed']}")
+def test_both_cars_are_warned_with_real_boxes(scene, keep):
+    """두 차가 한 박스로 묶이면 앞차의 앞면이 화면을 벗어난 것을 놓치기 쉽다. 두 차 모두 0.5초 전부터 닿을 때까지 3단계다."""
+    cfg = {**load_config(), "WORK_LANE": scene["work_lane"]}
+    core, late = VehicleRiskCore(cfg), cfg["PI"]["DETECT_LATENCY"]
+    for i, (t, front, rear, boxes) in enumerate(scene["frames"]):
+        if i % 3 in keep:
+            core.on_line_state(line_seen(cfg, scene["line_gap"], t), t)
+            objects = [messages.make_object(*box) for box in boxes]
+            core.on_detections(messages.make_detections("rear", objects, t=t), t + late)
+        risk = core.update(t + late)
+        if 0 < front - late < 0.5 or 0 < rear - late < 0.5:
+            assert risk["level"] == 3, (round(front - late, 2), round(rear - late, 2))
 
 
 def test_warning_drops_between_cars(both):

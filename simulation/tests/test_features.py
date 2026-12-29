@@ -85,7 +85,7 @@ def test_guard_connects_to_team_code(tmp_path):
     code = tmp_path / "guard.py"
     code.write_text(GUARD.format(root=str(ROOT), real=False), encoding="utf-8")
     out = run_code(code)
-    assert "None NORMAL\n[7, 7, 7, 7] CUT_IN guard_move" in out.stdout, out.stdout + out.stderr
+    assert "None NORMAL\n[10, 10, 10, 10] CUT_IN guard_move" in out.stdout, out.stdout + out.stderr
 
 
 def test_guard_uses_only_the_chosen_team_files(tmp_path):

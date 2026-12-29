@@ -43,7 +43,7 @@ def receive_all(mq, warn):
     for _ in range(MAX_MESSAGES):
         try:
             got = mq.receive()
-        except ValueError as e:         # 깨진 JSON. 이미 꺼냈으므로 다음 것을 이어서 받는다
+        except (ValueError, RecursionError) as e:       # 깨진 JSON. 이미 꺼냈으므로 다음 것을 이어서 받는다
             warn("팀 통신", e)
             continue
         if got is None:
@@ -62,7 +62,9 @@ def run(cfg, going=lambda: True, virtual=None):
 
     def warn(name, text):
         if time.monotonic() - warned.get(name, -1e9) > 1:
-            print(f"[team_input] {name}을(를) 버립니다: {text}", flush=True)
+            code = sys.stdout.encoding or "utf-8"       # 터미널이 표시할 수 없는 글자가 와도 꺼지지 않게
+            line = f"[team_input] {name}을(를) 버립니다: {str(text)[:300]}"
+            print(line.encode(code, "replace").decode(code), flush=True)
             warned[name] = time.monotonic()
 
     def send(channel, msg):
@@ -78,8 +80,8 @@ def run(cfg, going=lambda: True, virtual=None):
             for topic, message in receive_all(mq, warn):
                 try:
                     out = core.convert(topic, message, time.monotonic())
-                except ValueError as e:
-                    warn(topic, e)
+                except Exception as e:      # 어떤 값이 와도 그 메시지만 버리고 계속 돈다
+                    warn(topic, e if type(e) is ValueError else f"예상하지 못한 형식 ({type(e).__name__}: {e})")
                     continue
                 for channel, msg in out:
                     send(channel, msg)

@@ -34,8 +34,40 @@ class LaneMotionTests(unittest.TestCase):
             runner.check_lane_motion(self.robot, self.cut, (0, 10, 0))
 
 
+class LocalCutInTests(unittest.TestCase):
+    def test_selects_measured_worker_closest_to_trigger_side(self):
+        workers = [
+            SimpleNamespace(id=1, x=0.5, y=0.00, src="meas", in_lane=True),
+            SimpleNamespace(id=2, x=0.6, y=0.05, src="meas", in_lane=True),
+            SimpleNamespace(id=3, x=0.3, y=0.10, src="pred", in_lane=True),
+            SimpleNamespace(id=4, x=-0.1, y=0.08, src="meas", in_lane=True),
+        ]
+
+        selected = runner.select_local_cutin_worker(workers, 0.30, 0.30)
+
+        self.assertEqual(selected.id, 2)
+
+    def test_cutin_pulse_stops_before_worker_clearance_drops_below_10cm(self):
+        cut = SimpleNamespace(length=0.20, width=0.16, margin=0.0, allowance=0.0)
+        robot = {
+            "ok": True,
+            "lane_mode": "both",
+            "lane_width": runner.cfg.LANE_WIDTH,
+            "psi_deg": 0.0,
+            "y": 0.0,
+        }
+        worker = SimpleNamespace(x=0.25, y=0.0, vx=0.0, vy=0.0)
+        command = SimpleNamespace(target_x=0.30, target_y=0.0, speed=0.19)
+
+        with self.assertRaisesRegex(ValueError, "worker_clearance_below_10cm"):
+            runner.check_cutin_pulse(command, robot, [worker], cut, 0.04, 0.1)
+
+    def test_wheel_pulse_scaling_preserves_direction_and_cap(self):
+        self.assertEqual(runner.scale_cutin_pwm((-20, 10, 0, 20)), (-10, 5, 0, 10))
+
+
 class VNCGuardLaunchTests(unittest.TestCase):
-    def test_front_only_launch_keeps_supervised_physical_mode(self):
+    def test_front_only_launch_enters_supervised_drive_without_preview(self):
         args = argparse.Namespace(
             front_only=True,
             rear_source="picam",
@@ -51,20 +83,19 @@ class VNCGuardLaunchTests(unittest.TestCase):
             patch.object(
                 runner, "resolve_local_person_weights", return_value=Path("person.pt")
             ),
-            patch.object(runner, "camera_run", side_effect=[0, 0]) as camera_run,
-            patch("builtins.input", return_value="DRIVE"),
+            patch.object(runner, "camera_run", return_value=0) as camera_run,
             patch.dict(os.environ, {"DISPLAY": ":1"}),
         ):
             result = runner.vnc_guard_launch(args)
 
         self.assertEqual(result, 0)
-        self.assertEqual(camera_run.call_count, 2)
-        physical_args = camera_run.call_args_list[1].args[0]
-        self.assertTrue(camera_run.call_args_list[1].kwargs["drive"])
-        self.assertTrue(physical_args.front_only)
+        self.assertEqual(camera_run.call_count, 1)
+        physical_args = camera_run.call_args.args[0]
+        self.assertTrue(camera_run.call_args.kwargs["drive"])
         self.assertTrue(physical_args.manual_world_x)
         self.assertTrue(physical_args.guided_setup)
         self.assertTrue(physical_args.right_ultrasonic)
+        self.assertFalse(physical_args.lane_only)
 
 
 if __name__ == "__main__":

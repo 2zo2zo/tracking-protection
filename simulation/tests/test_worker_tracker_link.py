@@ -80,7 +80,7 @@ def scene(cfg, paths, duration, start=ROBOT, wheels=lambda t: STOP, scale=1.0, r
             size = (640, 480) if camera == "front" else (1280, 720)
             boxes = [[min(max(v, 0.0), float(size[k % 2])) for k, v in enumerate(b)] for b in boxes]
             out.append((t + latency, DETECTIONS, {"t": t, "camera": camera, "boxes": [
-                {"cls": "person", "score": 0.8, "bbox": b} for b in boxes]}))
+                {"label": "person", "score": 0.8, "bbox": b} for b in boxes]}))
             out.append((t + latency, LANE_POSE, {"t": t, "camera": camera, "ok": True, "psi_deg": 0.0,
                                                  "y": side * (ry - lane_center(cfg))}))
     return sorted(out, key=lambda e: e[0]), robot

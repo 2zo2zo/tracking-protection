@@ -37,8 +37,8 @@ def busy_ports(cfg, programs):
     return busy
 
 
-def start(args, pos=None, log=None):
-    env = parts_env(dict(os.environ, PYTHONIOENCODING="utf-8"))
+def start(args, pos=None, log=None, **extra):
+    env = parts_env(dict(os.environ, PYTHONIOENCODING="utf-8", **extra))
     if pos:
         env["SDL_VIDEO_WINDOW_POS"] = f"{pos[0]},{pos[1]}"
     if log is None:
@@ -184,7 +184,9 @@ def main():
         if args.code:
             what = {"parts": "부품을 직접 다루는 코드", None: "일반 코드"}.get(role, f"{role} 프로그램")
             print(f"실행: {' '.join([args.code.name, *options])} ({what})\n" + "-" * 50, flush=True)
-            code = start(["-u", "-m", "sim.run_code", *(["-m"] if feature and feature.get("MODULE") else []), str(args.code), *options])
+            code = start(["-u", "-m", "sim.run_code", *(["-m"] if feature and feature.get("MODULE") else []), str(args.code), *options],
+                         START_KEY=feature.get("START_KEY", "") if feature else "",
+                         PYTHONDONTWRITEBYTECODE="1")       # 팀원 폴더에 __pycache__를 만들지 않게
         elif not args.pi:
             others.append(start(["tools/monitor.py"]))
         while all(p.poll() is None for p in windows):

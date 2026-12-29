@@ -5,7 +5,7 @@ import pygame
 
 from sim.sound import Buzzer
 from sim.traffic import kmh
-from sim.world import Vehicle, line_strips, work_strip
+from sim.world import Vehicle, line_strips, work_strip, worker_box
 
 PANEL_H = 120
 WHITE, BLACK, GRAY = (250, 250, 250), (30, 30, 30), (130, 130, 130)
@@ -136,10 +136,10 @@ class View:
 
         # 테두리: 초록 = 카메라에 보임, 주황 = 앞사람에게 가려짐, 회색 = 화각 밖
         colors = {"seen": GREEN, "hidden": ORANGE, "out": GRAY}
-        radius = round(c["SIM"]["WORKER_RADIUS"] * self.scale)
         for o, mark in zip(w.workers, w.worker_marks()):
-            pygame.draw.circle(scr, BODY, self.px(o.x, o.y), radius)
-            pygame.draw.circle(scr, colors[mark], self.px(o.x, o.y), radius, 4)
+            x1, x2, y1, y2 = worker_box(c, o)
+            pygame.draw.rect(scr, BODY, self._rect(x1, y1, x2, y2))
+            pygame.draw.rect(scr, colors[mark], self._rect(x1, y1, x2, y2), 4)
             reach = c["SIM"]["WORKER_RADIUS"] * 0.8     # 바라보는 방향
             pygame.draw.line(scr, BLACK, self.px(o.x, o.y),
                              self.px(o.x + reach * math.cos(o.heading), o.y + reach * math.sin(o.heading)), 2)

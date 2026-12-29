@@ -7,6 +7,7 @@ from config import load_config
 from sim.world import Worker, World, line_strips
 
 near = pytest.approx
+DEEP, WIDE = 0.297 / 8, 0.297 / 8 * 2      # 작업자 모형(접은 A4)의 두께와 폭
 
 
 @pytest.fixture
@@ -61,7 +62,7 @@ def test_line_lost_outside_view(world):
 def test_worker_seen_by_the_right_camera(world):
     world.workers = [Worker(world.x + 0.4, world.y)]
     obj = world.detections("front", 0)["objects"][0]
-    assert obj["ground"] == [near(0.4), near(0)]
+    assert obj["ground"] == [near(0.4 - DEEP / 2), near(0)]      # 카메라 쪽 사진 면
     assert obj["cls"] == "person" and obj["bbox"] == [0, 0, 0, 0]
     assert world.detections("rear", 0)["objects"] == []
     world.workers = [Worker(world.x, world.y - 0.3)]     # 바로 옆 = 사각지대
@@ -74,7 +75,17 @@ def test_ultrasonic(world):
     world.workers = [Worker(world.x + world.cfg["FRONT_US_X"] + 0.14, world.y),
                      Worker(world.x + world.cfg["RIGHT_US_X"], world.y + world.cfg["RIGHT_US_Y"] - 0.12)]
     u = world.ultrasonic(0)
-    assert u["front"] == near(0.10) and u["right"] == near(0.08)
+    assert u["front"] == near(0.14 - DEEP / 2) and u["right"] == near(0.12 - WIDE / 2)
+
+
+def test_right_ultrasonic_needs_worker_right_beside(world):
+    """우측 센서 앞의 옆면은 두께가 3.7 cm뿐이라, 앞뒤로 벗어나면 놓친다. 빔은 상자의 먼 모서리에서 가장 넓다."""
+    x, y = world.to_track(world.cfg["RIGHT_US_X"], world.cfg["RIGHT_US_Y"])
+    gap = 0.10
+    reach = DEEP / 2 + (gap + WIDE) * math.tan(math.radians(world.cfg["SIM"]["ULTRASONIC_BEAM_DEG"] / 2))
+    for off, seen in ((0, True), (reach - 0.003, True), (reach + 0.003, False), (-reach + 0.003, True), (-reach - 0.003, False)):
+        world.workers = [Worker(x + off, y - gap - WIDE / 2)]
+        assert (world.ultrasonic(0)["right"] is not None) is seen
 
 
 @pytest.mark.parametrize("camera, sign, low, high, gap", [("front", 1, -1.6 - 24.9, -1.6 + 24.9, 2), ("rear", -1, -1.6 - 35.4, -1.6 + 35.4, 1)])
@@ -116,15 +127,23 @@ def test_person_behind_another_is_not_detected(world, camera, order):
     assert world.sight(camera)[::order] == [1.0, pytest.approx(0)]
     got = world.detections(camera, 0)["objects"]
     assert len(got) == 1
-    assert math.hypot(got[0]["ground"][0] - world.cameras[camera][0], got[0]["ground"][1]) == pytest.approx(0.3, abs=2e-3)
+    assert math.hypot(got[0]["ground"][0] - world.cameras[camera][0], got[0]["ground"][1]) == pytest.approx(0.3 - DEEP / 2, abs=3e-3)
     assert world.worker_marks()[::order] == ["seen", "hidden"]
 
 
 def cover_angle(world, near, far, part):
     """far 거리 사람(0도)의 폭 중 part만큼 가리는 near 거리 사람의 각도(도)."""
-    r = world.cfg["SIM"]["WORKER_RADIUS"]
-    a, b = (math.degrees(math.asin(r / d)) for d in (near, far))
-    return a + b - 2 * b * part
+    def edges(d, deg):
+        x, y = d * math.cos(math.radians(deg)), d * math.sin(math.radians(deg))
+        corners = [math.degrees(math.atan2(y + j * WIDE / 2, x + i * DEEP / 2)) for i in (1, -1) for j in (1, -1)]
+        return min(corners), max(corners)
+
+    low, high = edges(far, 0)
+    a, b = 0.0, 60.0
+    for _ in range(50):         # 가까운 사람의 오른쪽 끝이 (1 - part) 지점에 오는 각도
+        mid = (a + b) / 2
+        a, b = (mid, b) if edges(near, mid)[0] < high - part * (high - low) else (a, mid)
+    return a
 
 
 @pytest.mark.parametrize("part, seen", [(0.4, True), (0.6, False)])
@@ -181,6 +200,6 @@ def test_turned_camera_changes_detections_and_line():
     w.turn_camera(math.radians(-90))
     w.move_camera(10)
     found = w.detections("front", 0)["objects"]
-    assert len(found) == 1 and found[0]["ground"] == pytest.approx([0.07, -0.35])
+    assert len(found) == 1 and found[0]["ground"] == pytest.approx([0.07, -0.35], abs=DEEP / 2)      # 옆면에서 카메라에 가장 가까운 곳
     assert not w.line_state("forward", 0)["valid"]
     assert w.worker_marks() == ["seen"]

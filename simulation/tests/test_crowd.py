@@ -153,7 +153,7 @@ def test_seed_and_switch():
 def test_random_start_and_change_count():
     counts, places = set(), set()
     for seed in range(30):
-        c = make(seed)
+        c = make(seed, START_COUNT=[3, 4])
         c.spawn()
         counts.add(len(c.people))
         places.add((c.people[0].body.x, c.people[0].body.y))
@@ -184,7 +184,7 @@ def test_fixed_start_is_still_possible():
 
 
 def test_two_workers_cross():
-    c = make(4)
+    c = make(4, START_COUNT=[3, 4])
     c.spawn()
     ends = sorted(c.people, key=lambda p: p.body.x)
     a, b = ends[0].body, ends[-1].body

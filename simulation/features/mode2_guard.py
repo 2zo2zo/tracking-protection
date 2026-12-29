@@ -67,7 +67,8 @@ def main():
             if frame is None:
                 robot.stop()
                 continue
-            guard.update_right_warning(sonar.read_cm(), now_ts=t, set_buzzer=robot.buzzer, set_red_led=robot.led)
+            right = sonar.read_cm()
+            guard.update_right_warning(right, now_ts=t, set_buzzer=robot.buzzer, set_red_led=robot.led)
             boxes = [(*box, score) for label, score, box in yolo.detect(frame) if label == "person"]
             res = proc.process(frame, boxes, t)
             mode, reason, chosen, cmd = "NORMAL", "", None, (0, 0, 0)
@@ -103,7 +104,7 @@ def main():
             for x1, y1, x2, y2, _ in boxes:
                 cv2.rectangle(view, (x1, y1), (x2, y2), (0, 220, 0), 2)
             near = "" if chosen is None else f" worker {chosen.distance * 100:.0f}cm"
-            key = window.show(view, f"{mode} {reason}{near}")
+            key = window.show(view, f"right {'--' if right is None else f'{right:.1f}cm'} | {mode} {reason}{near}")
             if key == "q":
                 break
             if stopped_at is not None and (key == "r" or time.monotonic() - stopped_at >= SET["RESET_AFTER"]):
@@ -112,6 +113,7 @@ def main():
             window.log((mode, reason), MODES.get(mode, mode)
                        + (f": {REASONS.get(reason, reason)}" if mode == "STOP" else "")
                        + ("" if chosen is None else f" | 작업자 {chosen.id}번 라인까지 {chosen.distance * 100:.0f}cm, 앞으로 {chosen.x * 100:.0f}cm")
+                       + f" | 우측 초음파 {'없음' if right is None else f'{right:.1f}cm'}"
                        + (f" | 모터 앞 {x:+d} 옆 {y:+d}" if any(cmd) else ""))
     except KeyboardInterrupt:
         pass

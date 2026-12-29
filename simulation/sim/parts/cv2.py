@@ -3,6 +3,7 @@
 VideoCapture(0)이나 "/dev/video0"은 가상 전방 카메라가 되고 (후방 번호는 config.yaml의 REAR_VIDEO), 동영상 파일은 원래대로 열린다.
 """
 import importlib
+import os
 import sys
 import time
 from pathlib import Path
@@ -62,5 +63,22 @@ class VideoCapture:
         time.sleep(0)
 
 
+def _press_once(key, after):
+    """창을 처음 확인하고 after초 뒤에 key를 한 번 대신 누르는 waitKey."""
+    wait, start, done = _real.waitKey, None, False
+
+    def wait_key(*args):
+        nonlocal start, done
+        pressed, now = wait(*args), time.monotonic()
+        start = start or now
+        if done or pressed & 255 != 255 or now - start < after:
+            return pressed
+        done = True
+        return ord(key)
+    return wait_key
+
+
+if os.environ.get("START_KEY"):     # tools/launch.py --feature가 정한다 (config.yaml의 START_KEY)
+    _real.waitKey = _press_once(os.environ["START_KEY"], 2.0)
 _real.VideoCapture = VideoCapture
 sys.modules["cv2"] = _real

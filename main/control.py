@@ -7,6 +7,8 @@
 # AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복하고, 작업자가 위험하면 방호(auto/avoidance_side)가 끼어들거나 정지
 # MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
 # 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
+#     simulation/team_input이 받는 값 (simulation/docs/main_requests.md): perception.detections (사람·차량 네모칸),
+#     perception.lane_pose (카메라별 차선 기준 자세), control.wheels (바퀴 모터값)
 import math
 import sys
 import threading
@@ -23,8 +25,8 @@ from auto.driving.auto_drive import AutoDrive, lane_robot
 from auto.driving.cone import find_cone, hide_cones
 from communication.interface import recv, send
 from communication.MQ import MQ
-from communication.topics import (CAR, CONES, LANE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, VEHICLE_RISK, WORKER_LINE_DISTANCE,
-                                  WORKER_LINE_TIME, WORKER_POSITION, WORKER_VISIBLE, WORKERS)
+from communication.topics import (CAR, CONES, DETECTIONS, LANE, LANE_POSE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, VEHICLE_RISK, WHEELS,
+                                  WORKER_LINE_DISTANCE, WORKER_LINE_TIME, WORKER_POSITION, WORKER_VISIBLE, WORKERS)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import motor_values
@@ -36,6 +38,7 @@ FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
 CALIB = {"front": ROOT / "coordinate" / "calib_front.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
 coord.BOARD_COLOR.update(s_max=100, v_min=80)      # 어두운 흰 바닥에서도 테이프를 찾게 (cutin_test.py와 같은 값)
+KINDS = ("person", "car", "motorcycle", "bus", "truck")      # YOLO 결과에서 남기는 물체. 추종·방호에는 사람만 넘김
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 PITCH_WAIT = 5.0     # 시작할 때 전방 각도 보정을 기다리는 시간 [s]. 넘으면 매 화면 보정하며 바로 움직임 (그만큼 거리가 덜 정확할 수 있음)
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
@@ -95,6 +98,7 @@ class Cam(Worker): # 카메라 하나를 계속 읽어 가장 새 화면만 남�
     def __init__(self, label, opener, size):
         super().__init__()
         self.label, self.opener, self.size, self.latest = label, opener, size, (0, 0.0, None)     # (번호, 찍은 시간, 화면)
+        self.times = [0.0] * 64                      # 최근 화면들의 찍은 시간. when()으로 봄
 
     def work(self):
         shoot, close = self.opener()
@@ -105,7 +109,9 @@ class Cam(Worker): # 카메라 하나를 계속 읽어 가장 새 화면만 남�
                     raise RuntimeError("카메라 영상이 없음")
                 if frame.shape[1::-1] != self.size:
                     frame = cv2.resize(frame, self.size)
-                self.latest, self.error = (self.latest[0] + 1, time.monotonic(), frame), ""
+                n, t = self.latest[0] + 1, time.monotonic()
+                self.times[n % 64] = t
+                self.latest, self.error = (n, t, frame), ""
         finally:
             close()
 
@@ -114,6 +120,10 @@ class Cam(Worker): # 카메라 하나를 계속 읽어 가장 새 화면만 남�
         n, t, frame = self.latest
         return n, frame if time.monotonic() - t < 1.0 else None
 
+    def when(self, n):
+        """n번 화면을 찍은 시간. 최근 64장까지만 앎."""
+        return self.times[n % 64]
+
 
 class Finder(Worker):
     """두 카메라를 번갈아 보며 물체를 찾음. load() → (화면 → [(이름, 점수, (x1, y1, x2, y2))], 닫기 함수)."""
@@ -121,7 +131,7 @@ class Finder(Worker):
     def __init__(self, label, load, cams):
         super().__init__()
         self.label, self.load, self.cams = label, load, cams
-        self.found = {name: (0, 0.0, []) for name in cams}      # 카메라: (화면 번호, 찾은 시간, 네모들)
+        self.found = {name: (0, 0.0, [], 0.0) for name in cams}      # 카메라: (화면 번호, 찾은 시간, 네모들, 찍은 시간)
 
     def work(self):
         detect, close = self.load()
@@ -131,23 +141,24 @@ class Finder(Worker):
                 for name, cam in self.cams.items():
                     n, frame = cam.read()
                     if frame is not None and n != self.found[name][0]:
+                        shot = cam.when(n)           # 찾는 동안 새 화면이 와도 이 화면의 시간을 씀
                         boxes, new = detect(frame), True
-                        self.found[name] = (n, time.monotonic(), boxes)
+                        self.found[name] = (n, time.monotonic(), boxes, shot)
                 self.error = ""
                 self.stopped.wait(0 if new else 0.01)
         finally:
             close()
 
     def boxes(self, name):
-        """(화면 번호, 네모들). 오래됐으면 빈 목록."""
-        n, t, boxes = self.found[name]
-        return n, boxes if time.monotonic() - t < BOX_TIME else []
+        """(화면 번호, 사람 네모들). 오래됐으면 빈 목록. 차량은 뺌 (작업자로 보지 않게)."""
+        n, t, boxes, _ = self.found[name]
+        return n, [b for b in boxes if b[0] == "person"] if time.monotonic() - t < BOX_TIME else []
 
 
 def load_person():
     from hailo_yolo import HailoYolo                 # 키트의 YOLOv8 (AI 칩)
     yolo = HailoYolo()
-    return lambda f: [d for d in yolo.detect(f) if d[0] == "person"], yolo.close
+    return lambda f: [d for d in yolo.detect(f) if d[0] in KINDS], yolo.close
 
 
 class View:
@@ -158,6 +169,7 @@ class View:
         self.lane = None                             # 찾은 차선 (화면에 그릴 때 씀)
         self.robot, self.cone_t = None, 0            # AUTO에 넘길 차선 값, 마지막으로 쓴 라바콘 값의 시간
         self.data = None                             # 사람을 새로 찾은 화면의 좌표 결과 (PPC에 넘김)
+        self.pose = dict(ok=False, y=None, psi_deg=None)      # 마지막 화면의 로봇 자세 (LANE_POSE로 보냄)
         self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
         self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq, rear=name == "rear")
         self.probe, self.shown = None, ("", 0.0)      # 전방만: 시작할 때 위아래 각도(Pitch) 보정, 마지막으로 출력한 상태와 시간
@@ -192,6 +204,8 @@ class View:
         cone = find_cone(cones, self.proc.H, res.lane, frame.shape, self.proc.img_size) if cone_t != self.cone_t else None
         self.robot, self.cone_t = lane_robot(res, self.name == "rear", cone), cone_t
         self.lane = res.lane
+        ok, y, psi = (res.robot[k] for k in ("ok", "y", "psi_deg"))
+        self.pose = dict(ok=True, y=float(y), psi_deg=float(psi)) if ok and None not in (y, psi) else dict(ok=False, y=None, psi_deg=None)
         if res.lane.ok:
             self.psi = math.radians(res.robot["psi_deg"] or 0.0)
         if n != self.seen:                       # 발 위치로 네모칸과 작업자를 짝지음
@@ -217,6 +231,7 @@ class Control:
                                   WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)), {}
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
         self.cut_mq = MQ(CutIn.TOPICS)
+        self.motor, self.sent = [0] * 4, dict.fromkeys(self.cams, 0)      # 지금 바퀴 모터값, DETECTIONS로 보낸 마지막 화면 번호
         self.want = {"cutin": False, "guard": False, "beep": False}  # LED·부저를 켜 달라는 요청. 실제로 켜는 것은 alarm()
         self.lit = (None, False)                                     # 지금 켜져 있는 (LED 색, 부저)
         self.cut = CutIn(self.cut_mq, set_led=lambda on: self.want.update(cutin=on), use_rear=True)      # 끼어들기
@@ -233,6 +248,7 @@ class Control:
         self.wheels([0] * 4)                         # 모드가 바뀌면 일단 정지
 
     def wheels(self, values):
+        self.motor = values
         for m, v in enumerate(values):
             self.bot.Ctrl_Muto(m, v)
 
@@ -317,7 +333,19 @@ class Control:
             key = (n, pn, cn, len(persons), len(cones))
             if self.scenes[name] is None or key != self.scenes[name][0]:
                 self.views[name].update(frame, pn, persons, cones, cn)
+                if self.scenes[name] is None or n != self.scenes[name][0][0]:      # 새 화면일 때만
+                    send(self.mq, LANE_POSE, t=cam.when(n), camera=name, **self.views[name].pose)
                 self.scenes[name] = key, frame, persons, cones
+
+    def report(self):
+        """team_input에 보냄. 바퀴는 매 바퀴(STOP이어도), 물체는 YOLO가 새 화면을 끝냈을 때 한 번 (없으면 빈 목록, 멈추면 안 보냄)."""
+        fl, rl, fr, rr = (float(max(-255, min(255, v))) for v in self.motor)
+        send(self.mq, WHEELS, t=time.monotonic(), fl=fl, rl=rl, fr=fr, rr=rr)
+        for name, (n, _, boxes, shot) in list(self.person.found.items()):
+            if n != self.sent[name]:
+                self.sent[name] = n
+                send(self.mq, DETECTIONS, t=shot, camera=name,
+                     boxes=[dict(label=k, score=float(p), bbox=[float(v) for v in b]) for k, p, b in boxes])
 
     def start(self):
         """카메라 읽기와 사람 찾기를 시작."""
@@ -325,7 +353,7 @@ class Control:
             w.start()
 
     def step(self):
-        """한 바퀴: 값 받기 → 초음파·모드 보내기 → 바퀴 → LED·부저 → 좌표 계산."""
+        """한 바퀴: 값 받기 → 초음파·모드 보내기 → 바퀴 → LED·부저 → 물체·바퀴 값 보내기 → 좌표 계산."""
         self.receive()
         now = time.monotonic()
         if now >= self.next_send:
@@ -334,6 +362,7 @@ class Control:
             send(self.mq, MODE, mode=self.mode if self.views["front"].ready else "STOP")      # 각도 보정 중에는 모두 정지
         self.drive()
         self.alarm()
+        self.report()
         self.look()
 
     def close(self):

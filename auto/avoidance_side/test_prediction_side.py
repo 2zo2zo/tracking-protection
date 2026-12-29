@@ -85,6 +85,13 @@ class TestPrediction(unittest.TestCase):
         for d, expected in ((.201, False), (.20, True), (.199, True)):
             self.assertEqual(self.decision(d).cutin_request, expected)
 
+    def test_guard_activation_distance_includes_stationary_worker(self):
+        p = new_prediction(clear_distance=.35, activation_distance=.30)
+        r = p.update(worker(.25), 0., 1, 0., distance=.25,
+                     will_enter_20cm=False)
+        self.assertTrue(r.cutin_request)
+        self.assertEqual(r.reason, "within_guard_distance")
+
     def test_crossed_line(self):
         r = self.decision(-.01)
         self.assertTrue(r.stop_request)
@@ -191,13 +198,18 @@ class TestTargetAndCutin(unittest.TestCase):
             .20 - depth - half - WORKER_RADIUS + 1e-9, margin
         )
 
-    def test_target_no_space(self):
+    def test_target_no_lateral_space_uses_longitudinal_standoff(self):
         self.assertIsNone(target_for(worker(.15)))
         r = self.decide(position=worker(.15))
-        self.assertEqual(r.mode, "STOP")
-        self.assertEqual(r.reason, "insufficient_guard_space")
-        self.assertEqual(r.cmd, ZERO)
-        self.assertTrue(r.alarm)
+        self.assertEqual(r.mode, "CUT_IN")
+        self.assertGreater(r.cmd[0], 0)
+        edge_gap = (
+            self.position[0] - r.target[0]
+            - (self.c.length / 2 + self.c.radius + self.c.margin + self.c.allowance)
+        )
+        self.assertAlmostEqual(
+            edge_gap, cfg.GUARD_LONGITUDINAL_CLEARANCE + self.c.tolerance)
+        self.assertEqual(r.target[1], self.robot[1])
 
     def test_normal_has_no_target(self):
         r = self.decide(position=worker(.50))
@@ -218,6 +230,40 @@ class TestTargetAndCutin(unittest.TestCase):
         self.assertAlmostEqual(r.nominal_eta, expected_eta)
         self.assertTrue(r.takeover)
         self.assertTrue(r.alarm)
+
+    def test_longitudinal_fallback_is_checked_by_swept_clearance(self):
+        c = new_cutin(worker_radius=.04, margin=.01, allowance=.002)
+        pred = new_prediction(clear_distance=.35, activation_distance=.30)
+        position = worker(.21, x=.80)
+        robot = (0., LINE_Y-.095)
+        q = pred.update(position, 0., 1, 0., distance=.21,
+                        will_enter_20cm=False)
+        r = c.update(q, robot, robot_valid=True, area_clear=True)
+        self.assertEqual(r.mode, "CUT_IN")
+        self.assertGreater(r.cmd[0], 0)
+        self.assertEqual(r.target[1], robot[1])
+        body_gap = (
+            position[0] - r.target[0]
+            - (c.length / 2 + c.radius + c.margin + c.allowance)
+        )
+        self.assertAlmostEqual(
+            body_gap, cfg.GUARD_LONGITUDINAL_CLEARANCE + c.tolerance)
+
+        q = pred.update(worker(.26, x=.80), .1, 1, .1, distance=.26,
+                        will_enter_20cm=False)
+        held = c.update(q, robot, robot_valid=True, area_clear=True)
+        self.assertEqual(held.mode, "CUT_IN")
+        self.assertEqual(held.target, r.target)
+
+    def test_longitudinal_fallback_stops_if_target_is_not_ahead(self):
+        c = new_cutin(worker_radius=.04, margin=.01, allowance=.002)
+        pred = new_prediction(clear_distance=.35, activation_distance=.30)
+        q = pred.update(worker(.21, x=.20), 0., 1, 0., distance=.21,
+                        will_enter_20cm=False)
+        r = c.update(q, (0., LINE_Y-.095), robot_valid=True, area_clear=True)
+        self.assertEqual(r.mode, "STOP")
+        self.assertEqual(r.reason, "insufficient_guard_space")
+        self.assertEqual(r.cmd, ZERO)
 
     def test_stationary_worker_keeps_longitudinal_guard_target(self):
         pred = new_prediction(approach_distance=cfg.APPROACH_DISTANCE)
@@ -255,10 +301,11 @@ class TestTargetAndCutin(unittest.TestCase):
         self.assertEqual(r.reason, "lateral_drift_stop")
         self.assertEqual(r.cmd, ZERO)
 
-    def test_drift_within_limit_still_requires_guard_space(self):
+    def test_drift_within_limit_does_not_override_collision_check(self):
         self.assertEqual(self.decide().mode, "CUT_IN")
         r = self.decide(robot=(.46, self.robot[1]-.008), t=.1)
-        self.assertEqual(r.reason, "insufficient_guard_space")
+        self.assertEqual(r.mode, "STOP")
+        self.assertEqual(r.reason, "no_calibrated_clear_path")
         self.assertEqual(r.cmd, ZERO)
 
     def test_fixed_y_target(self):
@@ -372,6 +419,12 @@ class TestMostDangerousSelection(unittest.TestCase):
         r = self.select(observation(1,.22), observation(2,.40,future=True))
         self.assertEqual((r.id,r.risk_level),(2,"WARNING"))
 
+    def test_configured_guard_distance_selects_stationary_worker(self):
+        r, _ = select_most_dangerous(
+            [observation(1, .29), observation(2, .35, future=True)],
+            now_ts=1., danger_distance=.30)
+        self.assertEqual(r.id, 1)
+
     def test_closest_within_same_tier(self):
         r = self.select(observation(1,.17), observation(2,.11))
         self.assertEqual(r.id,2)
@@ -425,7 +478,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
 
         first_t = time.monotonic()
         first = frame(first_t, [
-            dict(id=11, x=.496, y=0., vy=.15, src="meas", in_lane=True),
+            dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True),
             dict(id=22, x=1.50, y=-.20, vy=0., src="meas", in_lane=True),
         ])
         with patch.multiple(cfg, **verification):
@@ -435,7 +488,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
 
             stopped_t = time.monotonic()
             stopped = frame(stopped_t, [
-                dict(id=11, x=.496, y=0., vy=0., src="meas", in_lane=True),
+                dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True),
                 dict(id=22, x=1.50, y=.11, vy=0., src="meas", in_lane=True),
             ])
             next_cmd = guard.step(stopped, None, 1, .10)
@@ -1089,6 +1142,21 @@ class TestVirtualGuardAdapter(unittest.TestCase):
                 y=-distance+.123,dist_to_line=distance,zone="approach",
                 move=move,time_to_line=2. if move=="to_line" else None)]))
 
+    def test_stationary_worker_inside_30cm_uses_longitudinal_standoff(self):
+        result = self.guard.step(
+            self.packets(distance=.25, move="stationary"), 1.)
+        self.assertEqual(result["mode"], "CUT_IN")
+        self.assertEqual(result["selected_id"], 5)
+        self.assertGreater(result["speed"][0], 0.)
+        body_gap = (
+            .90 - result["target"][0]
+            - (self.guard.cut.length / 2 + self.guard.cut.radius
+               + self.guard.cut.margin + self.guard.cut.allowance)
+        )
+        self.assertAlmostEqual(
+            body_gap, cfg.GUARD_LONGITUDINAL_CLEARANCE
+            + self.guard.cut.tolerance)
+
     def test_active_target_id_survives_another_worker_becoming_riskier(self):
         first = self.packets(distance=.35)
         first["workers"]["workers"][0].update(id=11)
@@ -1142,11 +1210,19 @@ class TestVirtualGuardAdapter(unittest.TestCase):
         p=self.packets(line=False)
         self.assertEqual(self.guard.step(p,1.)["reason"],"lane_not_detected")
 
-    def test_too_close_stops_without_physical_bypass(self):
+    def test_close_worker_uses_safe_longitudinal_standoff(self):
         p=self.packets(.18)
         r=self.guard.step(p,1.)
-        self.assertEqual(r["reason"],"already_in_20cm_stop")
-        self.assertEqual(r["speed"],(0.,0.))
+        self.assertEqual(r["mode"],"CUT_IN")
+        self.assertGreater(r["speed"][0],0.)
+        body_gap = (
+            .90 - r["target"][0]
+            - (self.guard.cut.length / 2 + self.guard.cut.radius
+               + self.guard.cut.margin + self.guard.cut.allowance)
+        )
+        self.assertAlmostEqual(
+            body_gap, cfg.GUARD_LONGITUDINAL_CLEARANCE
+            + self.guard.cut.tolerance)
 
     def test_right_proximity_stops(self):
         p=self.packets()

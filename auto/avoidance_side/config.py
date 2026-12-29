@@ -174,6 +174,9 @@ ULTRASONIC_TIMEOUT = None
 # CUTIN_DISTANCE = 0.20은 prediction_side.py에서만 정의한다.
 # 아래 값은 오프라인 초기 설정이며 실물 검증 필요.
 DT = 0.1
+GUARD_TRIGGER_DISTANCE = 0.30  # m, 방호 시작 거리; 정지 작업자도 이 안이면 방호
+GUARD_CLEAR_DISTANCE = 0.35  # m, 방호 해제 전 최소 후퇴 거리
+GUARD_LONGITUDINAL_CLEARANCE = 0.10  # m, 작업자와 로봇 외곽 사이 목표 간격
 APPROACH_DISTANCE = 0.45
 APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera
 CLEAR_DISTANCE = 0.25

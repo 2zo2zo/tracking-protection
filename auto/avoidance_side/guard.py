@@ -103,8 +103,11 @@ class SideGuard:
     def reset(self):
         """AUTO가 아닐 때 호출. 처음부터 다시 판단하고 LED와 부저를 끔."""
         line, side = cfg.LEFT_TAPE_OUTER_Y, 1
-        self.pred = PredictionSide(line, side, cfg.CLEAR_DISTANCE, cfg.CLEAR_HOLD, MAX_AGE,
-                                   approach_distance=cfg.APPROACH_DISTANCE)
+        self.pred = PredictionSide(
+            line, side, cfg.GUARD_CLEAR_DISTANCE, cfg.CLEAR_HOLD, MAX_AGE,
+            approach_distance=cfg.APPROACH_DISTANCE,
+            activation_distance=cfg.GUARD_TRIGGER_DISTANCE
+        )
         self.cut = CutinSide(line_y=line, road_side=side, robot_length=cfg.ROBOT_LENGTH, robot_width=cfg.ROBOT_WIDTH,
                              worker_radius=cfg.WORKER_RADIUS if cfg.WORKER_RADIUS is not None else WORKER_RADIUS,
                              margin=cfg.MIN_MARGIN if cfg.MIN_MARGIN is not None else MARGIN,
@@ -222,7 +225,10 @@ class SideGuard:
             return None
 
         t = people[0]["t"]
-        best, all_ = select_most_dangerous(people, now_ts=now, max_age=MAX_AGE, snapshot_t=t)
+        best, all_ = select_most_dangerous(
+            people, now_ts=now, max_age=MAX_AGE, snapshot_t=t,
+            danger_distance=cfg.GUARD_TRIGGER_DISTANCE
+        )
         if self._target_worker_id is not None:
             locked = next((worker for worker in all_
                            if worker.id == self._target_worker_id), None)
@@ -232,8 +238,6 @@ class SideGuard:
         elif not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
             self.pred.reset()
         q = self.pred.update((best.x, best.y), t, best.id, now, distance=best.distance, will_enter_20cm=best.will_enter_20cm)
-        if q.cutin_request and not self.cut.active and best.distance <= CUTIN_DISTANCE:
-            return self._stop("already_in_20cm_stop")
         c = self.cut.update(q, (0.0, robot_y), robot_valid=True, area_clear=True,
                             other_workers=[(w.x, w.y) for w in all_ if w.id != best.id])
         if c.mode == "RELEASE":
@@ -344,9 +348,12 @@ class TeamSimulationGuard:
         if self.max_age <= 0:
             raise ValueError("invalid simulator message age")
         # Virtual test values only: never written to avoidance_side/config.py.
-        self.pred = PredictionSide(0., self.side, cfg.CLEAR_DISTANCE,
-                                   cfg.CLEAR_HOLD, self.max_age,
-                                   approach_distance=cfg.APPROACH_DISTANCE)
+        self.pred = PredictionSide(
+            0., self.side, cfg.GUARD_CLEAR_DISTANCE,
+            cfg.CLEAR_HOLD, self.max_age,
+            approach_distance=cfg.APPROACH_DISTANCE,
+            activation_distance=cfg.GUARD_TRIGGER_DISTANCE
+        )
         self.cut = CutinSide(
             line_y=0., road_side=self.side,
             robot_length=_sim_finite(settings["ROBOT_LENGTH"]),
@@ -505,7 +512,8 @@ class TeamSimulationGuard:
             # start or switch a guard target based only on extrapolated data.
             if self._at_target and not observations:
                 return self._result("HOLD", "waiting_for_right_sensor")
-            if any((self.cut.active and w["id"] == self.selected) or w["distance"] <= CUTIN_DISTANCE
+            if any((self.cut.active and w["id"] == self.selected)
+                   or w["distance"] <= cfg.GUARD_TRIGGER_DISTANCE
                    or w["will_enter_20cm"] for w in unseen):
                 return self.stop("dangerous_worker_not_visible")
             obstacles.extend((w["x"], w["y"]) for w in unseen)
@@ -518,7 +526,8 @@ class TeamSimulationGuard:
                 self.selected = self.last_distance = None
                 return self._normal(t, rx, ry, yaw, front, obstacles)
             best, all_ = select_most_dangerous(
-                observations, now_ts=max(t, now), max_age=self.max_age, snapshot_t=t)
+                observations, now_ts=max(t, now), max_age=self.max_age,
+                snapshot_t=t, danger_distance=cfg.GUARD_TRIGGER_DISTANCE)
             if self.cut.active and self.selected is not None:
                 locked = next((worker for worker in all_
                                if worker.id == self.selected), None)
@@ -537,8 +546,6 @@ class TeamSimulationGuard:
             self.last_distance = best.distance
             q = self.pred.update((best.x, best.y), t, best.id, max(t, now),
                                  distance=best.distance, will_enter_20cm=best.will_enter_20cm)
-            if best.distance <= CUTIN_DISTANCE and not self.cut.active:
-                return self.stop("already_in_20cm_stop", latch=True)
             obstacles.extend((w.x, w.y) for w in all_ if w.id != best.id)
             control = self.cut.update(q, (0., ry), robot_valid=True,
                                       area_clear=True, other_workers=obstacles)

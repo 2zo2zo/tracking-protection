@@ -201,16 +201,23 @@ def evaluate(case, rows):
             "Risk Release": released,
         })
     elif case == "TC02":
-        # Current controller checks available space/path, not a validated
-        # time-to-collision shortage. Do not label this a timing proof.
+        narrow_gap = distance < (
+            cfg.ROBOT_WIDTH + WORKER_RADIUS
+            + 2 * (MIN_MARGIN + PATH_ALLOWANCE) - TOL
+        )
+        target_ok = (np.isfinite(col("target_x"))
+                     & np.isin(mode, (CUT_IN, HOLD)))
+        edge_gap = (col("worker_x") - col("target_x")
+                    - (cfg.ROBOT_HALF_LENGTH + WORKER_RADIUS
+                       + MIN_MARGIN + PATH_ALLOWANCE))
         checks.update({
-            "Insufficient Guard Space STOP": bool(
-                stop_entries.size and
-                col("reason")[stop_entries[0]] == "insufficient_guard_space"
+            "Longitudinal 10 cm fallback": bool(
+                np.any(narrow_gap & target_ok)
+                and np.all(np.abs(edge_gap[narrow_gap & target_ok]
+                                  - (cfg.GUARD_LONGITUDINAL_CLEARANCE
+                                     + cfg.MAX_TRACKING_ERROR)) <= .005)
             ),
-            "Fault Latch Until End": bool(
-                stop_entries.size and latched_from(stop_entries[0])
-            ),
+            "No Unexpected STOP": no_stop,
         })
     elif case == "TC03":
         checks.update({

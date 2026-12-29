@@ -251,7 +251,8 @@ class CutinSide:
     ):
         values = (
             line_y, robot_length, robot_width, worker_radius,
-            margin, allowance, speed_reference, tolerance, dt
+            margin, allowance, speed_reference, tolerance, dt,
+            cfg.GUARD_LONGITUDINAL_CLEARANCE
         )
         if (
             road_side not in (-1, 1)
@@ -259,6 +260,7 @@ class CutinSide:
             or not all(map(math.isfinite, values))
             or min(robot_length, robot_width, speed_reference, tolerance, dt) <= 0
             or min(worker_radius, margin, allowance) < 0
+            or cfg.GUARD_LONGITUDINAL_CLEARANCE <= 0
             or not isinstance(command_limit, int)
             or not 1 <= command_limit <= cfg.MOTOR_COMMAND_LIMIT
         ):
@@ -271,6 +273,7 @@ class CutinSide:
         self.dt = dt
         self.active = self.fault = False
         self.guard_y = None
+        self._longitudinal_standoff = False
         self.right_warning = RightProximityWarning()
 
     def update_right_warning(self, distance_cm, *, now_ts=None,
@@ -298,32 +301,46 @@ class CutinSide:
         """Explicit supervised reset only."""
         self.active = self.fault = False
         self.guard_y = None
+        self._longitudinal_standoff = False
 
-    def _guard_geometry(self, worker, fixed_y):
+    def _guard_geometry(self, worker, fixed_y, robot_x=0.0):
         """Fixed Y; use the selected worker's measured X as the target.
 
         Check both current clearance and the 20 cm design envelope if
         geometrically possible. If the hull cannot fit in 20 cm, use the
-        actual clearance and stop as soon as the fixed strip is unsafe.
-        Never create a lateral avoidance command. If the worker stops, its
-        measured X remains the longitudinal target until risk is cleared.
+        actual clearance. If there is no lateral room, stop 10 cm short of
+        the worker along X. Never create a lateral avoidance command.
         """
         x, y = map(float, worker)
-        fixed_y = float(fixed_y)
-        if not all(map(math.isfinite, (x, y, fixed_y))):
+        fixed_y, robot_x = map(float, (fixed_y, robot_x))
+        if not all(map(math.isfinite, (x, y, fixed_y, robot_x))):
             raise ValueError("invalid worker or robot position")
-        depth = min(self.side * (self.line-y), CUTIN_DISTANCE)
-        projected = (x, self.line-self.side*depth)
-        target = calculate_target(
-            projected, self.line, self.side, self.width, self.radius,
-            self.margin, self.allowance, fixed_y=fixed_y)
-        if target is None:
-            # The 20cm envelope can be narrower than robot + worker radius.
-            # Current measured clearance remains mandatory.
+        if self._longitudinal_standoff:
+            target, projected = None, (x, y)
+        else:
+            depth = min(self.side * (self.line-y), CUTIN_DISTANCE)
+            projected = (x, self.line-self.side*depth)
             target = calculate_target(
-                (x, y), self.line, self.side, self.width, self.radius,
+                projected, self.line, self.side, self.width, self.radius,
                 self.margin, self.allowance, fixed_y=fixed_y)
-            projected = (x, y)
+            if target is None:
+                # The 20cm envelope can be narrower than robot + worker radius.
+                # Current measured clearance remains mandatory.
+                target = calculate_target(
+                    (x, y), self.line, self.side, self.width, self.radius,
+                    self.margin, self.allowance, fixed_y=fixed_y)
+                projected = (x, y)
+        if target is None:
+            if self.active:
+                self._longitudinal_standoff = True
+            longitudinal_gap = (
+                self.length / 2 + self.radius + self.margin + self.allowance
+                + cfg.GUARD_LONGITUDINAL_CLEARANCE + self.tolerance
+            )
+            target_x = x - longitudinal_gap
+            if target_x < robot_x - 1e-9:
+                return None, projected
+            target = (target_x, fixed_y)
         return target, projected
 
     def _actions(self, axis):
@@ -442,7 +459,8 @@ class CutinSide:
             p = tuple(map(float, worker))
             if len(r) != 2 or len(p) != 2 or not all(map(math.isfinite, r + p)):
                 return None
-            target, projected = self._guard_geometry(p, r[1] if self.guard_y is None else self.guard_y)
+            target, projected = self._guard_geometry(
+                p, r[1] if self.guard_y is None else self.guard_y, r[0])
             if target is None:
                 return None
             if self.side * (self.line - r[1]) < self.width / 2 + self.margin + self.allowance:
@@ -498,6 +516,7 @@ class CutinSide:
         if self.active and prediction.clear_confirmed and not prediction.cutin_request:
             self.active = False
             self.guard_y = None
+            self._longitudinal_standoff = False
             return result("RELEASE", "risk_cleared_stop_no_return")
 
         if not self.active:
@@ -509,10 +528,14 @@ class CutinSide:
             return stop("lateral_drift_stop")
         try:
             p = prediction.worker_position
-            target, projected = self._guard_geometry(p, self.guard_y)
+            was_standoff = self._longitudinal_standoff
+            target, projected = self._guard_geometry(p, self.guard_y, r[0])
             # Geometry must also be safe at the actual measured Y, not only
             # at the captured reference, within the drift tolerance.
-            actual, _ = self._guard_geometry(p, r[1])
+            actual, _ = self._guard_geometry(p, r[1], r[0])
+            if not was_standoff and self._longitudinal_standoff:
+                target, projected = self._guard_geometry(p, self.guard_y, r[0])
+                actual, _ = self._guard_geometry(p, r[1], r[0])
         except (TypeError, ValueError, OverflowError):
             return stop("invalid_target")
         pad = self.radius + self.margin + self.allowance

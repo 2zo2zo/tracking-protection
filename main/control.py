@@ -232,7 +232,7 @@ class Control:
     def drive(self):
         """AUTO: 라인 추적, 위험하면 방호. MANUAL: PPC 추종 → cutin 끼어들기 → PPC 추종. STOP이면 바퀴를 움직이지 않음."""
         self.link.update()
-        cmd, front = self.cut.step(), self.views["front"]
+        cmd, front = self.cut.step(self.views["rear"].robot), self.views["front"]      # 후면 차선 값은 복귀할 때 테이프 끝까지 후진하는 데 씀
         if self.mode != "MANUAL" or self.cut.active:
             self.follow.reset()
         if self.mode != "AUTO":
@@ -247,7 +247,7 @@ class Control:
         elif not self.cut.active:      # 끼어드는 중이 아님 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))
         else:
-            self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi))
+            self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi if self.cut.psi is None else self.cut.psi))
 
     def read_side(self):
         """오른쪽 옆 초음파 거리 [m]. 못 읽으면 None."""

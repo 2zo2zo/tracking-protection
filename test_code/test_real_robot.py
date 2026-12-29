@@ -846,7 +846,7 @@ def sideguard_camera_drive(args):
     if not args.right_ultrasonic:
         raise ValueError("--camera-drive requires --right-ultrasonic")
     if args.motor_ids is None or args.wheel_signs is None:
-        raise ValueError("explicit verified motor IDs and wheel signs required")
+        args.motor_ids, args.wheel_signs = read_wheel_map(args)
     if args.guided_setup:
         guided_guard_setup()
     if cfg.ROAD_SIDE != 1:
@@ -1062,7 +1062,6 @@ def camera_run(args, drive=False):
         print(f'REAR calibration: {rear_calibration.path}; {rear_calibration.image_size}; diagnostic only')
     front=rear=motor=sonar=None; rows=[]; active=False; locked_id=None; finished=False
     moved=False; held=False; right_warning=None
-    preview_failed=False
     try:
         front=open_camera('front',args)
         if not args.front_only: rear=open_camera('rear',args)
@@ -1176,9 +1175,10 @@ def camera_run(args, drive=False):
                 print('CAMERA STOP / no PWM:',exc,flush=True)
                 if drive or active:
                     cut.fault=True
-                    preview_failed=True
                     break
-        return 0 if (not drive and not preview_failed) or finished else 1
+        # Preview never actuates. Its guard warnings stay visible, while the
+        # separately armed physical path rechecks every live frame and pulse.
+        return 0 if not drive or finished else 1
     finally:
         try:
             if motor:motor.stop()

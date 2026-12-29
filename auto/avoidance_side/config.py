@@ -166,7 +166,7 @@ ULTRASONIC_MODEL = None
 ULTRASONIC_SIDE = "right"
 ULTRASONIC_TRIG_GPIO = 23  # BCM
 ULTRASONIC_ECHO_GPIO = 24  # BCM
-ULTRASONIC_ALERT_DISTANCE_CM = 5.0
+ULTRASONIC_ALERT_DISTANCE_CM = 5.0  # Stop threshold; missing/invalid echoes are not clear.
 ULTRASONIC_STOP_DISTANCE = None
 ULTRASONIC_TIMEOUT = None
 
@@ -180,7 +180,8 @@ CLEAR_DISTANCE = 0.25
 CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
-# 방호 중 종방향 X만 제어. 횡방향 오차가 허용치를 넘으면 정지.
+# 방호 중 선택된 작업자 ID를 유지하고 종방향 X만 제어.
+# 횡방향 오차가 허용치를 넘으면 정지.
 GUARD_Y_TOLERANCE = 0.010  # m, 방호 시작 위치 기준 좌우 10 mm까지 허용. 실물 적용 전 검증 필요
 # 오프라인 소형 작업자 모형 시험에서만 사용할 초기 차선 깊이.
 SIM_GUARD_DEPTH = 0.095  # m; 실물 위치 자동 설정 아님

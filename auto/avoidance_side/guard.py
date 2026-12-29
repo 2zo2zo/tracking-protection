@@ -112,6 +112,7 @@ class SideGuard:
         self.why = ""              # 화면에 보일 이유 ("" = 방호 안 함)
         self._held = False         # 방호가 바퀴를 가지고 있는지
         self._at_target = False
+        self._target_worker_id = None
         self._right = _RightPause()
         self.mode = "NORMAL"
         self._out = self._key = None
@@ -206,6 +207,7 @@ class SideGuard:
                 return self._stop("lateral_drift_stop")
             if resumed:
                 self._held = self._at_target = False
+                self._target_worker_id = None
                 self.cut.reset()
                 self.pred.reset()
             self._right.resume()
@@ -221,7 +223,13 @@ class SideGuard:
 
         t = people[0]["t"]
         best, all_ = select_most_dangerous(people, now_ts=now, max_age=MAX_AGE, snapshot_t=t)
-        if not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
+        if self._target_worker_id is not None:
+            locked = next((worker for worker in all_
+                           if worker.id == self._target_worker_id), None)
+            if locked is None:
+                return self._stop("selected_worker_lost")
+            best = locked
+        elif not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
             self.pred.reset()
         q = self.pred.update((best.x, best.y), t, best.id, now, distance=best.distance, will_enter_20cm=best.will_enter_20cm)
         if q.cutin_request and not self.cut.active and best.distance <= CUTIN_DISTANCE:
@@ -240,6 +248,8 @@ class SideGuard:
         self.mode = c.mode
         self._at_target = c.mode == "HOLD"
         self._held, self.why = True, c.reason
+        if c.mode in ("CUT_IN", "HOLD") and self._target_worker_id is None:
+            self._target_worker_id = best.id
         x, y, z = c.cmd
         if y or z:
             return self._stop("non_longitudinal_command")
@@ -280,6 +290,7 @@ class SideGuard:
     def _release(self):
         self._at_target = False
         self._held, self.why, self.mode = False, "", "RELEASE"
+        self._target_worker_id = None
         self.pred.reset()
         self.cut.reset()
         return [0]*4, (0., 0.)
@@ -508,9 +519,13 @@ class TeamSimulationGuard:
                 return self._normal(t, rx, ry, yaw, front, obstacles)
             best, all_ = select_most_dangerous(
                 observations, now_ts=max(t, now), max_age=self.max_age, snapshot_t=t)
-            if self.selected != best.id:
-                if self.cut.active:
-                    return self.stop("active_target_changed")
+            if self.cut.active and self.selected is not None:
+                locked = next((worker for worker in all_
+                               if worker.id == self.selected), None)
+                if locked is None:
+                    return self.stop("active_target_not_visible")
+                best = locked
+            elif self.selected != best.id:
                 self.pred.reset()
             if self.pred.last_t is not None:
                 if t <= self.pred.last_t:

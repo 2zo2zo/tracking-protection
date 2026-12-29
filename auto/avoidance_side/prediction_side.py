@@ -125,7 +125,7 @@ class PredictionResult:
 
 
 class PredictionSide:
-    """Guard activation and release, using upstream data without prediction."""
+    """Keep a selected risk active until measured retreat and clear hold pass."""
     def __init__(self, line_y, road_side, clear_distance=.25,
                  clear_hold=.5, max_age=.25, *, approach_distance=None):
         if (road_side not in (-1, 1)
@@ -149,6 +149,7 @@ class PredictionSide:
         self.worker_id = None
         self.clear_since = None
         self.closest = None
+        self.risk_latched = False
 
     def update(self, worker_pos, timestamp, worker_id, now_ts, *,
                distance=None, will_enter_20cm=None, detected=True,
@@ -194,21 +195,27 @@ class PredictionSide:
         if d <= 0:
             self.clear_since = None
             self.closest = None
+            self.risk_latched = True
             return result(True, False, True, "line_crossed")
 
         # Use upstream distance and upstream boolean, without computing
         # distance from coordinates or extrapolating worker motion.
         inside = d <= CUTIN_DISTANCE + 1e-9
-        request = inside or will_enter_20cm
-        # In the mode-2 adapters a predicted entry may start above 25 cm.
-        # A stopped worker at 27 cm has not moved back. Use the same
-        # hysteresis as 20 -> 25 cm, bounded by the approach zone.
+        upstream_request = inside or will_enter_20cm
+        if upstream_request:
+            self.risk_latched = True
+        # A stopped worker has not moved back. Require retreat from the
+        # closest observed point, bounding the threshold only when that
+        # point lies inside the configured approach zone.
         clear_at = self.clear_distance
-        if self.approach_distance is not None and (request or self.closest is not None):
+        if upstream_request or self.risk_latched or self.closest is not None:
             self.closest = d if self.closest is None else min(self.closest, d)
             retreat = self.clear_distance - CUTIN_DISTANCE
-            clear_at = max(clear_at, min(self.approach_distance, self.closest + retreat))
-        if not request and d >= clear_at - 1e-9:
+            clear_at = max(clear_at, self.closest + retreat)
+            if (self.approach_distance is not None
+                    and self.closest <= self.approach_distance):
+                clear_at = min(clear_at, self.approach_distance)
+        if not upstream_request and d >= clear_at - 1e-9:
             if self.clear_since is None:
                 self.clear_since = t
         else:
@@ -217,6 +224,8 @@ class PredictionSide:
                  and t - self.clear_since >= self.clear_hold - 1e-9)
         if clear:
             self.closest = None
+            self.risk_latched = False
+        request = upstream_request or (self.risk_latched and not clear)
         reason = ("within_20cm" if inside else
                   "predicted_20cm_entry" if will_enter_20cm else "outside_20cm")
         return result(request, clear, False, reason)

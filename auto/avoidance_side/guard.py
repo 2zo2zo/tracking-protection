@@ -116,10 +116,13 @@ class SideGuard:
         self.cut = CutinSide(line_y=line, road_side=side, robot_length=cfg.ROBOT_LENGTH, robot_width=cfg.ROBOT_WIDTH,
                              worker_radius=cfg.WORKER_RADIUS if cfg.WORKER_RADIUS is not None else WORKER_RADIUS,
                              margin=cfg.MIN_MARGIN if cfg.MIN_MARGIN is not None else MARGIN,
-                             allowance=cfg.PATH_ALLOWANCE if cfg.PATH_ALLOWANCE is not None else 0.0)
+                             allowance=cfg.PATH_ALLOWANCE if cfg.PATH_ALLOWANCE is not None else 0.0, pass_beside=True)
         self.why = ""              # 화면에 보일 이유 ("" = 방호 안 함)
         self._held = False         # 방호가 바퀴를 가지고 있는지
         self._at_target = False
+        self._blind = False        # 막던 작업자가 카메라에서 사라져, 초음파에 잡힐 때까지 전진하는 중
+        self._beside = False       # 초음파로 작업자 옆에 선 것을 확인하고 막는 중
+        self._gone_since = None    # 막는 중 초음파에서 작업자가 사라진 시각
         self._target_worker_id = None
         self._last_target_prediction = None
         self._last_target_seen_t = None
@@ -185,6 +188,8 @@ class SideGuard:
                 self._out, self._key = self._stop("latched_stop"), key
             elif pause:
                 self._out, self._key = self._stop(pause, latch=False), None
+            elif (self._blind or self._beside) and not self._right.pending and self._beside_worker(view, side_d):
+                self._out, self._key = self._hold_beside(side_d, now), None
             elif view is None:
                 self._out, self._key = self._stop("no_person_data", latch=self._held and not self._right.pending), None
             elif self._right.pending and view["t"] <= self._right.stop_t:
@@ -193,7 +198,7 @@ class SideGuard:
                 self._key, self._out = key, self._judge(front, rear, direction, now)
         except (TypeError, ValueError, KeyError, OverflowError, AttributeError) as exc:
             self._out, self._key = self._stop("invalid_input: " + str(exc)), None
-        if (self._worker_loss_since is not None
+        if (self._worker_loss_since is not None and not self._blind and not self._beside
                 and (now - self._last_target_seen_t > cfg.GUARD_WORKER_LOSS_GRACE
                      or self._worker_loss_path_length
                      > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL)):
@@ -307,7 +312,7 @@ class SideGuard:
                            if worker.id == self._target_worker_id), None)
             if locked is None:
                 if not self._start_worker_loss(now, direction):
-                    return self._stop("worker_lost")
+                    return self._advance_blind(robot_y, [(w.x, w.y) for w in all_]) or self._stop("worker_lost")
                 previous = self._last_target_prediction
                 expected_x = previous.worker_position[0] - self._worker_loss_travel
                 expected_y = (
@@ -369,7 +374,7 @@ class SideGuard:
             return [x]*4, (math.copysign(c.nominal_speed, x), 0.0)
         if y:
             vy = math.copysign(c.nominal_speed, y)
-            return [-y, -y, y, y], (0.0, vy)
+            return [-y, y, y, -y], (0.0, vy)      # 좌전, 좌후, 우전, 우후
         return [0]*4, (0.0, 0.0)
 
     @staticmethod
@@ -389,6 +394,53 @@ class SideGuard:
         self._worker_loss_travel = 0.0
         self._worker_loss_lateral_travel = 0.0
         self._worker_loss_path_length = 0.0
+        self._blind = False
+
+    def _advance_blind(self, robot_y, others=()):
+        """막던 작업자가 가까워져 카메라에서 사라짐 → 초음파에 잡힐 때까지 전진. 전진할 상황이 아니면 None (worker_lost로 정지).
+        작업자 옆을 지나갈 자리로 비켜선 다음에만 전진함. 작업자 뒤에 서기로 한 때(차선에서 약 25cm 이내)는 전진하지 않음."""
+        cut, last = self.cut, self._last_target_prediction
+        if self._worker_loss_direction != 1 or last is None or not cut.active or cut._longitudinal_standoff or not cut._lateral_aligned:
+            return None
+        x, y = last.worker_position
+        if x > cfg.GUARD_BLIND_X or not cut.lateral_pose_valid(robot_y) or abs(robot_y - y) < cut.width/2 + cut.radius:
+            return None
+        if x - self._worker_loss_travel < -cfg.GUARD_BLIND_PASS:
+            return self._stop("worker_not_beside")
+        if not self._physical_guard_verified():
+            return self._stop("physical_guard_not_verified")
+        choice = select_pwm(cfg.FORWARD_SPEED_CALIBRATION, cut.speed_reference, cut.limit)
+        if choice is None:
+            return None
+        pwm, speed = choice
+        pad = cut.radius + cut.margin + cut.allowance
+        if any(swept_intersects((0.0, robot_y), (cfg.GUARD_LONGITUDINAL_CLEARANCE, robot_y), p, cut.length/2 + pad, cut.width/2 + pad) for p in others):
+            return self._stop("person_in_path", latch=False)
+        self._blind = self._held = True
+        self.mode, self.why = "CUT_IN", "advance_until_right_sensor"
+        return [pwm]*4, (speed, 0.0)
+
+    def _beside_worker(self, view, side_d):
+        """초음파로 작업자 옆에 섰는지. 막는 중에는 막던 작업자가 다시 앞에 보일 때까지 True."""
+        if self._beside:
+            back = view is not None and any(w["id"] == self._target_worker_id and w["src"] == "meas" and w["in_lane"] for w in view["workers"])
+            if back:                                         # 작업자가 앞서감 → 카메라로 처음부터 다시 판단
+                self._release()
+            return not back
+        self._beside = side_d is not None and side_d <= cfg.GUARD_SIDE_DETECT
+        return self._beside
+
+    def _hold_beside(self, side_d, now):
+        """작업자 옆에서 정지. 초음파에서 CLEAR_HOLD 동안 사라지면 방호 끝."""
+        if side_d is not None and side_d <= cfg.GUARD_SIDE_DETECT:
+            self._gone_since = None
+        elif self._gone_since is None:
+            self._gone_since = now
+        elif now - self._gone_since >= cfg.CLEAR_HOLD:
+            return self._release()
+        self._blind, self._held, self._at_target = False, True, True
+        self.mode, self.why = "HOLD", "worker_beside"
+        return [0]*4, (0.0, 0.0)
 
     def _update_worker_clear(self, data, direction, robot_pose_valid, now):
         if not robot_pose_valid:
@@ -452,6 +504,7 @@ class SideGuard:
     def _clear_target_memory(self):
         self._last_target_prediction = None
         self._last_target_seen_t = None
+        self._beside, self._gone_since = False, None
         self._clear_worker_loss()
 
     def _continue_lost_target(self, now, direction, robot_y, other_workers=()):
@@ -462,12 +515,12 @@ class SideGuard:
         if self._at_target:
             return self._stop("waiting_for_right_sensor", latch=False)
         if not self._start_worker_loss(now, direction):
-            return self._stop("worker_lost")
+            return self._advance_blind(robot_y, other_workers) or self._stop("worker_lost")
         age = now - self._last_target_seen_t
         if (age < 0 or age > cfg.GUARD_WORKER_LOSS_GRACE
                 or self._worker_loss_path_length
                 > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL):
-            return self._stop("worker_lost")
+            return self._advance_blind(robot_y, other_workers) or self._stop("worker_lost")
 
         previous = self._last_target_prediction
         x, y = previous.worker_position
@@ -508,7 +561,7 @@ class SideGuard:
             return [x_cmd] * 4, (speed, 0.0)
         if y_cmd:
             speed = math.copysign(control.nominal_speed, y_cmd)
-            return [-y_cmd, -y_cmd, y_cmd, y_cmd], (0.0, speed)
+            return [-y_cmd, y_cmd, y_cmd, -y_cmd], (0.0, speed)
         return [0] * 4, (0.0, 0.0)
 
     @staticmethod

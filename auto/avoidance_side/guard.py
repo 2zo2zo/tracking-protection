@@ -27,7 +27,9 @@ try:
                             RIGHT_ULTRASONIC_OUT_OF_RANGE_CM, swept_intersects, select_pwm)
     from coordinate_transform import (tracking_payload_preview, CoordinateResultBridge,
                                       MQGuardAdapter)
-    from prediction_side import CUTIN_DISTANCE, PredictionSide, select_most_dangerous
+    from prediction_side import (
+        CUTIN_DISTANCE, PredictionResult, PredictionSide, select_most_dangerous
+    )
     from auto.driving.auto_drive import AutoDrive, to_pwm
     from auto.driving.driving import (
         A_D, A_PSI, ACC_MAX, ALPHA_MAX, B_D, B_PSI, DriveCommand, from_rear
@@ -127,6 +129,13 @@ class SideGuard:
         self._recovering_line = False
         self._line_recovery_prev = (0.0, 0.0)
         self._line_recovery_tracker = AutoDrive().tracker
+        self._last_target_prediction = None
+        self._last_target_seen_t = None
+        self._worker_loss_since = None
+        self._worker_loss_direction = None
+        self._worker_loss_travel = 0.0
+        self._last_guard_speed = 0.0
+        self._last_step_t = None
         self._right = _RightPause()
         self.mode = "NORMAL"
         self._out = self._key = None
@@ -138,6 +147,9 @@ class SideGuard:
         시각 생략 시 매번 새로 읽은 값을 전달한다. None 반환 시 차선 추적 명령을 사용한다.
         선택 사항인 lane_step(direction)은 차선 추적기가 이번 주기에 계산한 명령을 반환한다."""
         now = time.monotonic()
+        if self._worker_loss_since is not None and self._last_step_t is not None:
+            dt = max(0.0, now - self._last_step_t)
+            self._worker_loss_travel += self._last_guard_speed * dt
         warn, pause = self._right.check(self.cut, side_d, now, now if side_t is None else side_t,
                                         direction, cfg.MQ_ULTRASONIC_MAX_AGE)
         try:
@@ -158,14 +170,26 @@ class SideGuard:
                 self._key, self._out = key, self._judge(front, rear, direction, now)
         except (TypeError, ValueError, KeyError, OverflowError, AttributeError) as exc:
             self._out, self._key = self._stop("invalid_input: " + str(exc)), None
+        if (self._worker_loss_since is not None
+                and (now - self._last_target_seen_t > cfg.GUARD_WORKER_LOSS_GRACE
+                     or abs(self._worker_loss_travel)
+                     > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL)):
+            self._out, self._key = self._stop("worker_lost"), None
         # Guard mode and proximity both drive the red warning callback.
         self._write(guard_warning_led(self.mode, now, warn.proximity_detected),
                     warn.buzzer_on)
         # Keep the existing None handoff for main/control.py. A standalone
         # caller can also supply its normal lane controller explicitly.
         if self._out is None and self.mode == "NORMAL" and lane_step is not None:
-            return lane_step(direction)
-        return self._out
+            output = lane_step(direction)
+        else:
+            output = self._out
+        self._last_guard_speed = (
+            output[1][0] if isinstance(output, tuple) and len(output) == 2
+            and isinstance(output[1], tuple) else 0.0
+        )
+        self._last_step_t = now
+        return output
 
     @staticmethod
     def make_tracking_adapter(mq, cache):
@@ -235,6 +259,7 @@ class SideGuard:
             if resumed:
                 self._held = self._at_target = False
                 self._target_worker_id = None
+                self._clear_target_memory()
                 self.cut.reset()
                 self.pred.reset()
             self._right.resume()
@@ -244,7 +269,7 @@ class SideGuard:
                 # Remain stationary until a real side encounter clears.
                 return self._stop("waiting_for_right_sensor", latch=False)
             if self._held:
-                return self._stop("worker_lost")
+                return self._continue_lost_target(now, direction, robot_y)
             self.mode, self.why = "NORMAL", "resume_line_tracking" if resumed else ""
             return None
 
@@ -257,11 +282,20 @@ class SideGuard:
             locked = next((worker for worker in all_
                            if worker.id == self._target_worker_id), None)
             if locked is None:
-                return self._stop("selected_worker_lost")
+                return self._continue_lost_target(
+                    now, direction, robot_y,
+                    other_workers=[(worker.x, worker.y) for worker in all_]
+                )
             best = locked
         elif not self._held and (best.id != self.pred.worker_id or (self.pred.last_t is not None and t - self.pred.last_t > MAX_AGE)):
             self.pred.reset()
+        if self._target_worker_id is None or best.id == self._target_worker_id:
+            self._clear_worker_loss()
         q = self.pred.update((best.x, best.y), t, best.id, now, distance=best.distance, will_enter_20cm=best.will_enter_20cm)
+        if q.cutin_request and (self._target_worker_id is None
+                                or best.id == self._target_worker_id):
+            self._last_target_prediction = q
+            self._last_target_seen_t = t
         c = self.cut.update(q, (0.0, robot_y), robot_valid=True, area_clear=True,
                             other_workers=[(w.x, w.y) for w in all_ if w.id != best.id])
         if c.mode == "RELEASE":
@@ -296,6 +330,72 @@ class SideGuard:
                          "MIN_MARGIN", "PATH_ALLOWANCE"))
                 and cfg.ROAD_SIDE == 1 and cfg.ROAD_LINE == cfg.LEFT_TAPE_OUTER_Y
                 and cfg.PATH_ALLOWANCE >= cfg.STOP_DISTANCE >= 0)
+
+    def _clear_worker_loss(self):
+        self._worker_loss_since = None
+        self._worker_loss_direction = None
+        self._worker_loss_travel = 0.0
+
+    def _clear_target_memory(self):
+        self._last_target_prediction = None
+        self._last_target_seen_t = None
+        self._clear_worker_loss()
+
+    def _continue_lost_target(self, now, direction, robot_y, other_workers=()):
+        if (not self._held or self._target_worker_id is None
+                or self._last_target_prediction is None
+                or self._last_target_seen_t is None):
+            return self._stop("worker_lost")
+        if self._at_target:
+            return self._stop("waiting_for_right_sensor", latch=False)
+        if self._worker_loss_since is None:
+            self._worker_loss_since = now
+            self._worker_loss_direction = direction
+            elapsed = max(0.0, now - self._last_target_seen_t)
+            self._worker_loss_travel = (
+                self._last_guard_speed * min(
+                    elapsed, cfg.GUARD_WORKER_LOSS_GRACE
+                )
+            )
+        if direction != self._worker_loss_direction:
+            return self._stop("worker_lost")
+        age = now - self._last_target_seen_t
+        if (age < 0 or age > cfg.GUARD_WORKER_LOSS_GRACE
+                or abs(self._worker_loss_travel)
+                > cfg.GUARD_WORKER_LOSS_MAX_TRAVEL):
+            return self._stop("worker_lost")
+
+        previous = self._last_target_prediction
+        x, y = previous.worker_position
+        prediction = PredictionResult(
+            distance=previous.distance,
+            cutin_request=True,
+            clear_confirmed=False,
+            stop_request=False,
+            reason="bounded_worker_dropout",
+            worker_position=(x - self._worker_loss_travel, y),
+            worker_id=self._target_worker_id,
+        )
+        control = self.cut.update(
+            prediction, (0.0, robot_y), robot_valid=True, area_clear=True,
+            other_workers=other_workers)
+        if control.mode == "STOP":
+            return self._stop(control.reason)
+        if control.mode == "RELEASE":
+            return self._release()
+        if control.mode not in ("CUT_IN", "HOLD"):
+            return self._stop("worker_lost")
+        self.mode, self._at_target, self._held = (
+            control.mode, control.mode == "HOLD", True
+        )
+        self.why = "worker_temporarily_unseen"
+        x_cmd, y_cmd, z_cmd = control.cmd
+        if y_cmd or z_cmd:
+            return self._stop("non_longitudinal_command")
+        if x_cmd and not self._physical_guard_verified():
+            return self._stop("physical_guard_not_verified")
+        speed = math.copysign(control.nominal_speed, x_cmd) if x_cmd else 0.0
+        return [x_cmd] * 4, (speed, 0.0)
 
     def _line_recovery_step(self, front, rear, direction, robot_y, yaw, people):
         """Recover the line-following offset laterally, with no forward motion."""
@@ -413,6 +513,7 @@ class SideGuard:
         self._at_target = False
         self._held, self.why, self.mode = False, "", "RELEASE"
         self._target_worker_id = None
+        self._clear_target_memory()
         self.pred.reset()
         self.cut.reset()
         return [0]*4, (0., 0.)

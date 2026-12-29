@@ -451,22 +451,31 @@ class TestMostDangerousSelection(unittest.TestCase):
 
 
 class TestSideGuardTargetLock(unittest.TestCase):
+    verification = dict(
+        HARDWARE_CONTROL_ENABLED=True,
+        COORDINATE_FRAME_VERIFIED=True,
+        COORDINATE_ORIGIN_VERIFIED=True,
+        ROAD_SIDE=1,
+        ROAD_LINE=cfg.LEFT_TAPE_OUTER_Y,
+        WORKER_RADIUS=.04,
+        MIN_MARGIN=.01,
+        PATH_ALLOWANCE=.002,
+        STOP_DELAY=.1,
+        STOP_DISTANCE=.001,
+    )
+
+    @staticmethod
+    def frame(t, workers):
+        return dict(
+            t=t,
+            robot=dict(ok=True, y=cfg.LEFT_TAPE_OUTER_Y-.095, psi_deg=0.),
+            workers=workers,
+        )
+
     def test_selected_id_is_kept_when_another_worker_becomes_riskier(self):
         from unittest.mock import patch
         from guard import SideGuard
 
-        verification = dict(
-            HARDWARE_CONTROL_ENABLED=True,
-            COORDINATE_FRAME_VERIFIED=True,
-            COORDINATE_ORIGIN_VERIFIED=True,
-            ROAD_SIDE=1,
-            ROAD_LINE=cfg.LEFT_TAPE_OUTER_Y,
-            WORKER_RADIUS=.04,
-            MIN_MARGIN=.01,
-            PATH_ALLOWANCE=.002,
-            STOP_DELAY=.1,
-            STOP_DISTANCE=.001,
-        )
         guard = SideGuard()
 
         def frame(t, workers):
@@ -481,7 +490,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
             dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True),
             dict(id=22, x=1.50, y=-.20, vy=0., src="meas", in_lane=True),
         ])
-        with patch.multiple(cfg, **verification):
+        with patch.multiple(cfg, **self.verification):
             first_cmd = guard.step(first, None, 1, .10)
             self.assertEqual(guard._target_worker_id, 11)
             self.assertGreater(first_cmd[0][0], 0)
@@ -494,6 +503,60 @@ class TestSideGuardTargetLock(unittest.TestCase):
             next_cmd = guard.step(stopped, None, 1, .10)
             self.assertEqual(guard._target_worker_id, 11)
             self.assertGreater(next_cmd[0][0], 0)
+
+    def test_brief_worker_dropout_keeps_guard_on_locked_id(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        observed = self.frame(100.0, [
+            dict(id=11, x=.496, y=.05, vy=0., src="meas", in_lane=True)
+        ])
+        missing = self.frame(100.05, [])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", side_effect=(100.0, 100.05)):
+            first = guard.step(observed, None, 1, None)
+            continued = guard.step(missing, None, 1, None)
+
+        self.assertGreater(first[0][0], 0)
+        self.assertGreater(continued[0][0], 0)
+        self.assertEqual(guard._target_worker_id, 11)
+        self.assertEqual(guard.why, "worker_temporarily_unseen")
+
+    def test_worker_dropout_grace_and_travel_limits_stop(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        for missing_t in (100.16, 100.15):
+            with self.subTest(missing_t=missing_t):
+                guard = SideGuard()
+                observed = self.frame(100.0, [
+                    dict(id=11, x=.496, y=.05, vy=0., src="meas",
+                         in_lane=True)
+                ])
+                missing = self.frame(missing_t, [])
+                with patch.multiple(cfg, **self.verification), \
+                        patch("guard.time.monotonic",
+                              side_effect=(100.0, missing_t)):
+                    guard.step(observed, None, 1, None)
+                    stopped = guard.step(missing, None, 1, None)
+
+                self.assertEqual(stopped[0], [0, 0, 0, 0])
+                self.assertEqual(guard.why, "worker_lost")
+
+    def test_no_observed_worker_never_uses_a_blind_target(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        guard = SideGuard()
+        frame = self.frame(100.0, [])
+        with patch.multiple(cfg, **self.verification), \
+                patch("guard.time.monotonic", return_value=100.0):
+            result = guard.step(frame, None, 1, None)
+
+        self.assertIsNone(result)
+        self.assertIsNone(guard._target_worker_id)
+        self.assertFalse(guard._held)
 
 
 class TestSideGuardLineRecovery(unittest.TestCase):

@@ -90,7 +90,7 @@ class TestBeside(unittest.TestCase):
 
     def test_sideways_push_does_not_stop(self):
         for d in (.20, .28):                             # 차선에 붙는 경우, 작업자 옆에 틈이 있는 경우
-            for at in (.5, 2.5, 5.):                     # 옆걸음 중, 전진 중
+            for at in (.5, 2.5, 3.5):                    # 옆걸음 중, 전진 중
                 for dy in (-.05, -.02, .02):
                     with self.subTest(d=d, at=at, dy=dy):
                         states, _, _ = drive(d, push=(at, dy))
@@ -99,7 +99,7 @@ class TestBeside(unittest.TestCase):
 
     def test_sideways_wheel_order(self):
         _, motors, _ = drive(.27)
-        self.assertIn((-14, 14, 14, -14), motors)        # 좌전, 좌후, 우전, 우후: 왼쪽 옆걸음
+        self.assertIn((-20, 20, 20, -20), motors)        # 좌전, 좌후, 우전, 우후: 왼쪽 옆걸음
 
 
 if __name__ == "__main__":

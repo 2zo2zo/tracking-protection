@@ -114,7 +114,7 @@ ROTATION_SPEED_CALIBRATION = (
 
 # 측정한 PWM을 넘지 않는 명령 범위. 실제 운용 검증값 아님.
 MOTOR_COMMAND_LIMIT = 20
-GUARD_SPEED_REFERENCE = 0.19  # 사용자 제공 종방향 PWM 10 속도 기준 m/s
+GUARD_SPEED_REFERENCE = 0.30  # m/s, 최고 속도 기준. 위 표에서 이보다 느린 것 중 가장 빠른 모터값을 씀 (지금은 20: 앞 0.265, 왼쪽 0.22)
 # 검증된 최대 주행 속도/정지 성능은 아직 미확정
 VX_MAX = None
 VY_MAX = None
@@ -186,7 +186,7 @@ GUARD_WORKER_REACQUIRE_RADIUS = 0.05  # m, 새 ID를 기존 대상으로 볼 최
 # 막던 작업자가 가까워져 카메라에서 사라지면, 오른쪽 초음파에 잡힐 때까지 전진해서 옆에 섬 (SideGuard만 씀. 로봇에서 조정)
 GUARD_LINE_GAP = 0.12  # m, 작업자가 차선에 가까워 옆에 틈이 없을 때 로봇 중심과 차선 사이 거리 (로봇 절반 8.3 + MIN_MARGIN 1 + 미끄러짐 여유 2.7cm). 작업자가 비켜서야 함. lane_boundary_clearance로 멈추면 올림
 GUARD_BLIND_PASS = 0.20  # m, 작업자가 있던 곳을 이만큼 지나도 초음파에 안 잡히면 정지
-GUARD_SLIDE = 0.03  # m, 옆걸음을 목표보다 이만큼 앞에서 멈춤 (멈춘 뒤 미끄러지는 거리). 목표를 지나치면 올리고, 못 미치면 내림
+GUARD_SLIDE = 0.04  # m, 옆걸음을 목표보다 이만큼 앞에서 멈춤 (멈춘 뒤 미끄러지는 거리). 목표를 지나치면 올리고, 못 미치면 내림
 GUARD_SIDE_DETECT = 0.30  # m, 오른쪽 초음파가 이 거리 이내면 작업자가 옆에 있음
 APPROACH_DISTANCE = 0.45
 APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera

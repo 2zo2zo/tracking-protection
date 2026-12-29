@@ -659,7 +659,7 @@ class TestSideGuardTargetLock(unittest.TestCase):
                     guard.step(observed, None, 1, None)
                     advancing = guard.step(missing, None, 1, None)
 
-                self.assertEqual(advancing[0], [10, 10, 10, 10])
+                self.assertEqual(advancing[0], [20, 20, 20, 20])
                 self.assertEqual(guard.why, "advance_until_right_sensor")
 
     def test_no_observed_worker_never_uses_a_blind_target(self):

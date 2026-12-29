@@ -397,13 +397,14 @@ class SideGuard:
         self._blind = False
 
     def _advance_blind(self, robot_y, others=()):
-        """막던 작업자가 가까워져 카메라에서 사라짐 → 초음파에 잡힐 때까지 전진. 전진할 상황이 아니면 None (worker_lost로 정지).
-        작업자 옆을 지나갈 자리로 비켜선 다음에만 전진함. 작업자 뒤에 서기로 한 때(차선에서 약 25cm 이내)는 전진하지 않음."""
+        """막던 작업자가 카메라에서 사라짐 → 초음파에 잡힐 때까지 전진. 전진할 상황이 아니면 None (worker_lost로 정지).
+        작업자 옆을 지나갈 자리로 비켜선 다음에만 전진함. 작업자가 차선까지 가면 (0cm) 여기 오기 전에 그 자리에서 정지함 (invalid_or_blocked_input).
+        작업자가 차선에서 약 25cm 이내면 옆에 틈이 없어 차선 안쪽에 붙어서 감: 작업자가 비켜서지 않으면 부딪힘."""
         cut, last = self.cut, self._last_target_prediction
         if self._worker_loss_direction != 1 or last is None or not cut.active or cut._longitudinal_standoff or not cut._lateral_aligned:
             return None
         x, y = last.worker_position
-        if x > cfg.GUARD_BLIND_X or not cut.lateral_pose_valid(robot_y) or abs(robot_y - y) < cut.width/2 + cut.radius:
+        if not cut._line_side and abs(robot_y - y) < cut.width/2 + cut.radius:
             return None
         if x - self._worker_loss_travel < -cfg.GUARD_BLIND_PASS:
             return self._stop("worker_not_beside")

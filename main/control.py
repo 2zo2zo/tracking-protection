@@ -41,6 +41,7 @@ PITCH_WAIT = 5.0     # 시작할 때 전방 각도 보정을 기다리는 시간
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 RED, YELLOW = 0, 3   # Raspbot_Lib의 LED 색 번호
 WARN_HZ, DANGER_HZ = 2, 5            # 차량 경고 LED가 1초에 깜빡이는 횟수: 2단계, 3단계 (simulation/alarm과 같은 값)
+RISK_KEEP = 1.0      # 차량 경고가 끊겨도 마지막 단계를 유지하는 시간 [s]. 넘으면 끊김 = 빨강 계속 (simulation/vehicle_risk/README.md)
 BEEP_EVERY, BEEP_TIME = 0.5, 0.12    # 차량 경고 2단계 부저: 이 간격으로, 이만큼 울림 [s]
 MODES = ("STOP", "MANUAL", "AUTO")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
@@ -257,8 +258,11 @@ class Control:
 
     def alarm(self):
         """LED와 부저를 켜고 끄는 유일한 곳. 차량 경고(VEHICLE_RISK)가 먼저이고, 없으면 끼어들기·방호의 요청대로 (빨강, 부저)."""
-        now, level = time.monotonic(), (self.vehicle_risk or {}).get("level") or 0
-        if level >= 3:                               # 위험: 빨강 빠르게 깜빡임, 부저 계속
+        now, lost = time.monotonic(), self.vehicle_risk is None
+        level = 0 if lost else self.vehicle_risk["level"]
+        if lost:                                     # 끊김: 후방을 못 봄. 0단계(차 없음)와 다름. 빨강 계속, 부저는 방호의 요청대로
+            led, beep = RED, self.want["beep"]
+        elif level >= 3:                             # 위험: 빨강 빠르게 깜빡임, 부저 계속
             led, beep = RED if now * DANGER_HZ % 1 < 0.5 else None, True
         elif level == 2:                             # 경고: 노랑 깜빡임, 부저 짧게 반복
             led, beep = YELLOW if now * WARN_HZ % 1 < 0.5 else None, now % BEEP_EVERY < BEEP_TIME
@@ -287,7 +291,7 @@ class Control:
         self.target = recv(self.mq, self.cache, TARGET)
         self.got_mode = recv(self.mq, self.cache, MODE)
         # 임시: simulation의 vehicle_risk, worker_tracker가 보내는 값. 화면에 보여 주고, vehicle_risk는 alarm()도 씀 (작업자 번호는 WORKERS와 다름)
-        self.vehicle_risk = recv(self.mq, self.cache, VEHICLE_RISK)
+        self.vehicle_risk = recv(self.mq, self.cache, VEHICLE_RISK, timeout=RISK_KEEP)
         self.worker_position = recv(self.mq, self.cache, WORKER_POSITION)
         self.worker_visible = recv(self.mq, self.cache, WORKER_VISIBLE)
         self.worker_line_distance = recv(self.mq, self.cache, WORKER_LINE_DISTANCE)
@@ -338,7 +342,7 @@ class Control:
             w.stop()
         self.cut.close()
         self.guard.reset()
-        self.vehicle_risk = None
+        self.vehicle_risk = {"level": 0}             # None이면 끊김으로 보고 빨강을 켬
         self.alarm()                                 # 요청이 모두 꺼졌으므로 LED, 부저도 꺼짐
         if self.side is not None:
             self.side.close()

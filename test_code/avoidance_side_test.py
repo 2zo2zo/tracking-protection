@@ -48,8 +48,8 @@ WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나�
     "right_5cm": "오른쪽 5cm 안에 물체가 있음",
     "waiting_for_right_clear": "오른쪽이 비었는지 초음파로 확인하는 중",
     "lane_boundary_clearance": "로봇이 테이프에 너무 가까움 (가운데로 옮기고 r)",
+    "invalid_or_blocked_input": "작업자가 차선까지 감 (0cm): 작업자 뒤에서 정지 (r = 풀기)",
     "person_in_path": "가는 길에 사람이 있음",
-    "lateral_drift_stop": "로봇이 옆으로 밀려남 (r = 풀기)",
     "physical_guard_not_verified": "config.py의 값이 서로 안 맞음 (PATH_ALLOWANCE가 STOP_DISTANCE보다 작은지 확인)",
 }
 
@@ -109,7 +109,7 @@ class Robot(cutin_test.Robot):
 
 
 class Virtual:
-    """PC 가상 로봇. 작업자가 2초부터 왼쪽 테이프로 다가왔다가 14초부터 멀어짐."""
+    """PC 가상 로봇. 작업자가 2초부터 왼쪽 테이프로 다가왔다가, 로봇이 가까이 오면 비켜서고, 옆에 선 로봇에게서 16초부터 멀어짐."""
     DT = 1 / 15
     NEAR = 0.35                                           # 전방 카메라는 앞 0.35 m부터 보임 (coordinate.py의 y_min)
     led = buzzer = staticmethod(lambda on: None)
@@ -130,7 +130,8 @@ class Virtual:
         self.x += (math.cos(self.psi) * vx - math.sin(self.psi) * vy) * dt
         self.y += (math.sin(self.psi) * vx + math.cos(self.psi) * vy) * dt
         self.psi += w * dt
-        goal = LINE_Y - (0.18 if 2 < t < 14 else 0.55)
+        gap = 0.55 if not 2 < t < 16 else 0.30 if self.wx - self.x < 0.7 else 0.18      # 차선에서 떨어진 거리
+        goal = LINE_Y - gap
         step = max(-0.15 * dt, min(0.15 * dt, goal - self.wy))
         self.wy, self.vy = self.wy + step, step / dt if dt else 0.0
         ahead = self.wx - self.x - cfg.ROBOT_HALF_LENGTH

@@ -127,13 +127,17 @@ class PredictionResult:
 class PredictionSide:
     """Guard activation and release, using upstream data without prediction."""
     def __init__(self, line_y, road_side, clear_distance=.25,
-                 clear_hold=.5, max_age=.25):
+                 clear_hold=.5, max_age=.25, *, approach_distance=None):
         if (road_side not in (-1, 1)
                 or not all(map(math.isfinite, (line_y, clear_distance,
                                                clear_hold, max_age)))
                 or clear_distance <= CUTIN_DISTANCE
                 or clear_hold < 0 or max_age <= 0):
             raise ValueError("invalid geometry or timing")
+        if approach_distance is not None and (
+                not math.isfinite(approach_distance) or approach_distance <= clear_distance):
+            raise ValueError("invalid approach distance")
+        self.approach_distance = approach_distance
         self.line_y, self.side = line_y, road_side
         self.clear_distance, self.clear_hold, self.max_age = (
             clear_distance, clear_hold, max_age
@@ -144,12 +148,14 @@ class PredictionSide:
         self.last_t = None
         self.worker_id = None
         self.clear_since = None
+        self.closest = None
 
     def update(self, worker_pos, timestamp, worker_id, now_ts, *,
                distance=None, will_enter_20cm=None, detected=True,
                predicted_distance=None, prediction_horizon=None):
         def invalid(reason):
             self.clear_since = None
+            self.closest = None
             return PredictionResult(None, False, False, True, reason)
 
         try:
@@ -187,19 +193,30 @@ class PredictionSide:
 
         if d <= 0:
             self.clear_since = None
+            self.closest = None
             return result(True, False, True, "line_crossed")
 
         # Use upstream distance and upstream boolean, without computing
         # distance from coordinates or extrapolating worker motion.
         inside = d <= CUTIN_DISTANCE + 1e-9
         request = inside or will_enter_20cm
-        if not request and d >= self.clear_distance - 1e-9:
+        # In the mode-2 adapters a predicted entry may start above 25 cm.
+        # A stopped worker at 27 cm has not moved back. Use the same
+        # hysteresis as 20 -> 25 cm, bounded by the approach zone.
+        clear_at = self.clear_distance
+        if self.approach_distance is not None and (request or self.closest is not None):
+            self.closest = d if self.closest is None else min(self.closest, d)
+            retreat = self.clear_distance - CUTIN_DISTANCE
+            clear_at = max(clear_at, min(self.approach_distance, self.closest + retreat))
+        if not request and d >= clear_at - 1e-9:
             if self.clear_since is None:
                 self.clear_since = t
         else:
             self.clear_since = None
         clear = (self.clear_since is not None
                  and t - self.clear_since >= self.clear_hold - 1e-9)
+        if clear:
+            self.closest = None
         reason = ("within_20cm" if inside else
                   "predicted_20cm_entry" if will_enter_20cm else "outside_20cm")
         return result(request, clear, False, reason)

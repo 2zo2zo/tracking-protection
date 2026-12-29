@@ -1,4 +1,4 @@
-"""Raspbot V2 predictive 20 cm cut-in: OFFLINE simulation only.
+"""Raspbot V2 predictive 20 cm cut-in: offline and team virtual simulation.
 
 Run beside config.py, prediction_side.py, cutin_side.py and target_position.py.
 All positions are model-scale metres; PWM is not a velocity.
@@ -6,6 +6,9 @@ Unmeasured geometry below is synthetic, not a hardware configuration.
 """
 import argparse
 import csv
+import math
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -439,8 +442,180 @@ def print_summary(rows):
     print("Boundary violation:", "YES" if any(r["boundary_violation"] for r in rows) else "NO")
 
 
+# Run the actual tracker core in a separate interpreter with simulation/
+# as cwd. Avoid the team's physical TeamSender and same-name config modules.
+_TEAM_SIM_TRACKER = r"""
+import time
+from config import load_config
+from bus import Publisher, Subscriber
+import messages
+from worker_tracker.core import WorkerTrackerCore
+cfg = load_config()
+core = WorkerTrackerCore(cfg)
+pub = Publisher(cfg, "worker_tracker")
+sub = Subscriber(cfg, ("odom", "line_state", "ultrasonic", "detections"))
+period = 1 / cfg["WORKER_TRACKER"]["HZ"]
+try:
+    due = time.monotonic()
+    while True:
+        due = max(due + period, time.monotonic())
+        while (left := due - time.monotonic()) > 0:
+            for channel, msg in sub.poll(left):
+                if not messages.validate(channel, msg):
+                    getattr(core, "on_" + channel)(msg, time.time())
+        out = core.update(time.time())
+        if out is not None:
+            pub.send("workers", out)
+except KeyboardInterrupt:
+    pass
+finally:
+    sub.close()
+    pub.close()
+"""
+
+
+def publish_sim_command(pub, messages, result):
+    """Forward virtual velocity, including the NORMAL lane-cruise command."""
+    vx, vy = result["speed"]
+    mode = result["mode"]
+    if mode in ("STOP", "HOLD", "RELEASE"):
+        vx = vy = 0.
+    activity = {"NORMAL": "idle", "CUT_IN": "intercept", "HOLD": "block",
+                "STOP": "stop", "RELEASE": "stop"}[mode]
+    direction = "backward" if vx < 0 else "forward"
+    if mode == "NORMAL" and vx != 0.:
+        # Older forks only understand the original 'idle' state for NORMAL.
+        # The robot model consumes the numeric cmd independently of the label.
+        try:
+            state = messages.make_state("patrol", direction, result["selected_id"])
+            if not messages.validate("state", state):
+                activity = "patrol"
+        except (KeyError, ValueError, TypeError, AssertionError):
+            pass
+    state = messages.make_state(activity, direction, result["selected_id"])
+    pub.send("cmd", messages.make_cmd(vx, vy, 0.0))
+    pub.send("state", state)
+
+
+def run_team_sim(args):
+    """Launch the team's simulator and connect our algorithms via its bus."""
+    import subprocess
+    import yaml
+    from guard import TeamSimulationGuard, VirtualOpenCVPreview
+    if not math.isfinite(args.team_sim_seconds) or args.team_sim_seconds < 0:
+        raise ValueError("--team-sim-seconds must be nonnegative")
+    sim_dir = Path(__file__).resolve().parents[2] / "simulation"
+    for file in ("config.yaml", "sim/__main__.py", "worker_tracker/core.py", "bus.py", "messages.py"):
+        if not (sim_dir / file).is_file():
+            raise FileNotFoundError(f"team simulator file missing: {sim_dir / file}")
+    settings = yaml.safe_load((sim_dir / "config.yaml").read_text(encoding="utf-8"))
+    # Refuse nonlocal destinations: this option is strictly simulation only.
+    if settings["HOST"] not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("team simulation requires a loopback HOST")
+    from simulation.bus import Publisher, Subscriber
+    from simulation import messages
+    guard = TeamSimulationGuard(settings)
+    channels = ("workers", "odom", "ultrasonic", "line_state")
+    pub = sub = None
+    preview = None
+    children = []
+    deadline = None
+    last = None
+    try:
+        if not args.team_sim_headless and not args.no_opencv:
+            preview = VirtualOpenCVPreview(settings, camera_provider=args.camera_provider)
+        # Reserve the command port before spawning anything, preventing two
+        # active behavior managers from silently competing for the robot.
+        pub = Publisher(settings, "behavior_manager")
+        sub = Subscriber(settings, channels)
+        cmd = [sys.executable, "-u", "-m", "sim", "--real",
+               "worker_tracker,behavior_manager", "--no-keyboard",
+               "--view", args.team_sim_view]
+        if args.team_sim_headless:
+            cmd += ["--headless"]
+        if args.team_sim_seconds:
+            cmd += ["--seconds", str(args.team_sim_seconds)]
+            deadline = time.monotonic()+args.team_sim_seconds+15
+        children.append(subprocess.Popen(cmd, cwd=sim_dir))
+        children.append(subprocess.Popen([sys.executable, "-u", "-c", _TEAM_SIM_TRACKER], cwd=sim_dir))
+        print("[team-sim] Virtual robot only | workers -> prediction -> cutin -> cmd/state", flush=True)
+        print("[team-sim] Wait for tracking. Ctrl+C or close simulator to stop.", flush=True)
+        print(f"[team-sim] lane={settings['WORK_LANE']} board={guard.board:.2f} m "
+              f"length={guard.length:.2f} m worker radius={guard.cut.radius:.2f} m", flush=True)
+        packets = {}
+        due = time.monotonic()
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if (code := children[0].poll()) is not None:
+                return int(code != 0)
+            if children[1].poll() is not None:
+                raise RuntimeError("simulation worker_tracker exited")
+            due = max(due+cfg.DT, time.monotonic())
+            while (left := due-time.monotonic()) > 0:
+                for channel, msg in sub.poll(left):
+                    if not messages.validate(channel, msg):
+                        packets[channel] = msg
+                    else:
+                        packets.pop(channel, None)
+            result = guard.step(packets, time.time())
+            vx, vy = result["speed"]
+            if abs(vy) > 1e-9:
+                result = guard.stop("non_longitudinal_command", latch=True)
+                vx = vy = 0.0
+            # The simulation bus has no dedicated LED field. Log the virtual
+            # LED phase instead of inventing a new state message schema.
+            led = guard_warning_led(result["mode"], time.time())
+            publish_sim_command(pub, messages, result)
+            if preview is not None and preview.show(packets, result, led):
+                print("[team-sim] OpenCV quit; stopping virtual command.", flush=True)
+                break
+            label = result["mode"], result["reason"], result["selected_id"], led, vx
+            if label != last:
+                d = result["distance"]
+                line = packets.get("line_state", {}).get("valid", False)
+                right = packets.get("ultrasonic", {}).get("right")
+                side = f"{100*right:.1f}cm" if type(right) in (int, float) else "--"
+                print(f"[team-sim] {label[0]} id={label[2]} line_d={d} right={side} "
+                      f"vx={vx:.3f} vy={vy:.3f} LED={'ON' if led else 'OFF'} line_valid={line} | {label[1]}", flush=True)
+                last = label
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if pub is not None:
+            try:
+                pub.send("cmd", messages.make_cmd(0., 0., 0.))
+                pub.send("state", messages.make_state("stop", "forward"))
+            except Exception:
+                pass
+        # Only children owned by this test are terminated.
+        for child in reversed(children):
+            if child.poll() is None:
+                child.terminate()
+        for child in reversed(children):
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        if preview is not None:
+            preview.close()
+        if sub is not None:
+            sub.close()
+        if pub is not None:
+            pub.close()
+    return 0
+
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--team-sim", action="store_true", help="Run team 3D simulator with virtual guard only")
+    parser.add_argument("--team-sim-view", choices=("2d", "3d"), default="3d")
+    parser.add_argument("--team-sim-headless", action="store_true")
+    parser.add_argument("--team-sim-seconds", type=float, default=0.)
+    parser.add_argument("--no-opencv", action="store_true", help="Disable live guard diagnostic window")
+    parser.add_argument("--camera-provider", help="Optional trusted module:function(packets) -> BGR front/rear frames")
     parser.add_argument("--case", choices=CASES, default="TC01")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--animate", action="store_true")
@@ -448,6 +623,16 @@ if __name__ == "__main__":
     parser.add_argument("--csv", type=Path, help="Optional CSV output")
     parser.add_argument("--no-plot", action="store_true")
     args = parser.parse_args()
+    if args.team_sim:
+        # The repo root must be importable for simulation.bus and any frame provider.
+        root = str(Path(__file__).resolve().parents[2])
+        if root not in sys.path:
+            sys.path.append(root)
+        try:
+            raise SystemExit(run_team_sim(args))
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            print("TEAM SIM STOP:", exc, file=sys.stderr, flush=True)
+            raise SystemExit(2)
     s, rows = run(args.case, args.seed)
     print_summary(rows)
     if args.csv:

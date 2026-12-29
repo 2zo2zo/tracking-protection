@@ -181,7 +181,7 @@ class Sim:
         if not self.cmd_alive:
             self.cmd = (0.0, 0.0, 0.0)
         if self.direct:
-            v = self.board.measured_velocity()
+            v = self.board.measured_velocity(dt)
         else:
             v = self.board.velocity() if self.parts_drive else self.cmd
         self.world.move_robot(*v, dt)

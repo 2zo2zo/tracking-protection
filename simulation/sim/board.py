@@ -38,6 +38,7 @@ class Board:
     def __init__(self, cfg):
         self.cfg, self.p = cfg, cfg["SIM"]["PARTS"]
         self.pwm = [0, 0, 0, 0]                                 # -255~255
+        self.spun = 0.0         # 멈춰 있다가 옆으로 돌기 시작한 뒤 지난 시간 (s)
         self.leds = [(0, 0, 0)] * cfg["BOARD"]["LED_COUNT"]
         self.beep = self.front_on = False
         self.servos = deque()   # 아직 반영하지 않은 (서보 번호, 각도)
@@ -127,19 +128,36 @@ class Board:
             raise ValueError(f"가상 부품에 없는 레지스터: {reg:#04x}")
         return [values.get(reg + i, 0) for i in range(n)]
 
-    def measured_velocity(self):
-        """팀 실측표(MOTOR_TABLE)로 구한 로봇의 (vx, vy, wz). 옆으로는 롤러가 미끄러져 앞보다 느리다."""
-        def speed(value, column):
-            u = abs(value)
-            rows = self.p["MOTOR_TABLE"]
-            low, high = next(((a, b) for a, b in zip(rows, rows[1:]) if u <= b[0]), rows[-2:])
-            v = low[column] + (u - low[0]) * (high[column] - low[column]) / (high[0] - low[0])
-            return math.copysign(v, value)
+    def measured_velocity(self, dt=None):
+        """팀 실측표(MOTOR_TABLE)로 구한 로봇의 (vx, vy, wz). dt를 주면 옆으로 출발할 때 헛도는 시간을 뺀다."""
         w = self.pwm
-        arm = (self.cfg["WHEELBASE"] + self.cfg["WHEEL_TRACK"]) / 2
-        return (speed((w[LF] + w[LB] + w[RF] + w[RB]) / 4, 1),
-                speed((-w[LF] + w[LB] + w[RF] - w[RB]) / 4, 2),
-                speed((-w[LF] - w[LB] + w[RF] + w[RB]) / 4, 1) / arm)
+        ahead, side = (w[LF] + w[LB] + w[RF] + w[RB]) / 4, (-w[LF] + w[LB] + w[RF] - w[RB]) / 4
+        vx, vy = self._speed("AHEAD", ahead), self._speed("SIDE", side)
+        if ahead and side:      # 대각선이면 두 표의 값보다 느리다. 정확히 45도일 때 어림값과 같아지게 줄인다
+            value, *want = self.p["MOTOR_DIAGONAL"]
+            slant = min(abs(ahead), abs(side)) / max(abs(ahead), abs(side))
+            vx *= 1 - slant * (1 - want[0] / self._speed("AHEAD", value / 2))
+            vy *= 1 - slant * (1 - want[1] / self._speed("SIDE", value / 2))
+        if dt:
+            vy *= self._side_moving(side, dt)
+        return vx, vy, self._speed("TURN", (-w[LF] - w[LB] + w[RF] + w[RB]) / 4)
+
+    def _speed(self, name, value):
+        u, rows = abs(value), self.p["MOTOR_TABLE"][name]
+        low, high = next(((a, b) for a, b in zip(rows, rows[1:]) if u <= b[0]), rows[-2:])
+        return math.copysign(low[1] + (u - low[0]) * (high[1] - low[1]) / (high[0] - low[0]), value)
+
+    def _side_moving(self, side, dt):
+        """이번 dt 가운데 실제로 옆으로 간 비율. 이미 굴러가던 중이면 헛돌지 않는다."""
+        delay = self.p["MOTOR_SIDE_DELAY"]
+        if not any(self.pwm):
+            self.spun = 0.0
+        elif not side:
+            self.spun = delay
+        else:
+            start, self.spun = self.spun, self.spun + dt
+            return max(0.0, self.spun - max(delay, start)) / dt
+        return 0.0
 
     def velocity(self):
         """바퀴 4개의 속도로 정해지는 로봇의 (vx, vy, wz). motor 프로그램이 돌릴 때 쓴다."""

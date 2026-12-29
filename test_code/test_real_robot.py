@@ -6,7 +6,8 @@ PC에서는 기존 무구동 사전 점검. --preflight는 항상 읽기 전용.
 명시적으로 VNC 실행: python3 test_code/test_real_robot.py --vnc
 전방 카메라만 쓰는 감독형 실차 시험: python3 test_code/test_real_robot.py --vnc --front-only
 --vnc는 별도 미리보기 없이 모델을 자동 선택하고 실측 설정 후 구동 경로로 진입합니다.
---cutin-drive는 manual/cutin 상태 머신을 전방 카메라와 연결합니다. 카메라 미리보기만이면 --camera를 사용하세요.
+--cutin-drive는 manual/cutin 동작 중 전방 방호에 필요한 부분만 이 파일에서 실행합니다.
+카메라 미리보기만이면 --camera를 사용하세요.
 SideGuard 펄스는 READY와 독립 X 입력, CutIn 펄스는 READY 확인 후 실행됩니다.
 Run from the repository root: python3 test_code/test_real_robot.py --preflight
 python3 test_code/test_real_robot.py --mq-guard-test --mq-seconds 30
@@ -34,6 +35,7 @@ motor authorization. The manager must own the drive, stop and watchdog.
 """
 import argparse
 from copy import copy
+from dataclasses import dataclass
 import importlib.util
 import signal
 import csv
@@ -854,6 +856,70 @@ def select_local_cutin_worker(workers, line_y, trigger_distance):
     return max(danger, key=lambda worker: (worker.y, -worker.id), default=None)
 
 
+@dataclass(frozen=True)
+class LocalCutInCommand:
+    target_x: float | None
+    target_y: float | None
+    speed: float
+
+
+class FrontOnlyCutIn:
+    """Minimal supervised front-camera CutIn controller; intentionally no reverse."""
+
+    def __init__(self, side_offset, longitudinal_clearance, speed, pulse_s):
+        self.side_offset = finite(side_offset)
+        self.longitudinal_clearance = finite(longitudinal_clearance)
+        self.speed = finite(speed)
+        self.pulse_s = finite(pulse_s)
+        if self.side_offset < 0 or self.longitudinal_clearance < 0:
+            raise ValueError("CutIn clearances must be non-negative")
+        if self.speed <= 0 or self.pulse_s <= 0:
+            raise ValueError("CutIn speed and pulse duration must be positive")
+        self.state = "IDLE"
+        self.target_id = None
+
+    @property
+    def active(self):
+        return self.state in ("CUTIN", "GUARD")
+
+    def update(self, selected, measured_workers, lane_y, robot_y, robot_length,
+               worker_radius):
+        if self.state == "STOP":
+            return None
+        if self.state == "IDLE":
+            if selected is None:
+                return None
+            self.target_id = selected.id
+            self.state = "CUTIN"
+
+        target = next(
+            (worker for worker in measured_workers
+             if worker.id == self.target_id and worker.src == "meas" and worker.in_lane),
+            None,
+        )
+        if target is None:
+            self.state = "STOP"
+            return None
+
+        robot_y = finite(robot_y)
+        target_line = max(finite(lane_y), finite(target.y) + self.side_offset)
+        if target_line - robot_y > 0.01:
+            self.state = "CUTIN"
+            return LocalCutInCommand(0.0, target_line, self.speed)
+
+        remaining = (
+            finite(target.x) - finite(robot_length) / 2
+            - finite(worker_radius) - self.longitudinal_clearance
+        )
+        self.state = "GUARD"
+        if remaining <= 0.005:
+            return LocalCutInCommand(None, robot_y, 0.0)
+        # Reduce the final pulses so the controller converges on, rather than
+        # crossing, the measured longitudinal standoff.
+        approach_speed = min(self.speed, remaining / (2 * self.pulse_s))
+        return LocalCutInCommand(remaining, robot_y, approach_speed)
+
+
 def worker_rectangle_clearance(worker_x, worker_y, robot_y, length, width, radius):
     qx = abs(finite(worker_x)) - finite(length) / 2
     qy = abs(finite(worker_y) - finite(robot_y)) - finite(width) / 2
@@ -901,14 +967,31 @@ def scale_cutin_pwm(values, limit=10):
     return tuple(round(value * scale) for value in values)
 
 
+def local_cutin_motor_values(command, robot_y, pulse_limit):
+    if command is None or command.speed <= 0 or command.target_y is None:
+        return (0, 0, 0, 0)
+    target_x = 0.30 if command.target_x is None else finite(command.target_x)
+    if target_x < 0:
+        raise ValueError("cutin_reverse_requires_rear_safety; no pulse")
+    lateral = finite(command.target_y) - finite(robot_y)
+    norm = math.hypot(target_x, lateral)
+    if norm <= 1e-9:
+        return (0, 0, 0, 0)
+    vx = command.speed * target_x / norm
+    vy = command.speed * lateral / norm
+    wheel_speeds = (vx - vy, vx + vy, vx + vy, vx - vy)
+    reference = finite(cfg.GUARD_SPEED_REFERENCE)
+    if reference <= 0:
+        raise ValueError("GUARD_SPEED_REFERENCE must be positive")
+    return scale_cutin_pwm(
+        tuple(value * pulse_limit / reference for value in wheel_speeds),
+        pulse_limit,
+    )
+
+
 def cutin_camera_drive(args):
-    """Run the local manual.cutin state machine through supervised short pulses."""
+    """Run a bounded, front-only CutIn controller through supervised short pulses."""
     import cv2
-    from manual.cutin import config as cutin_config
-    from manual.cutin import cutin as cutin_module
-    from manual.cutin import wheels as cutin_wheels
-    from manual.cutin.command import Command
-    from manual.cutin.cutin import CutIn
     from cutin_side import RightUltrasonicSensor
     from ultralytics import YOLO
 
@@ -946,28 +1029,9 @@ def cutin_camera_drive(args):
     processor = provider.CoordinateProcessor(H=H, img_size=size)
     print(f"CutIn model={weights} classes={model.names}; PWM<=10, pulse<={cfg.DT:.2f}s", flush=True)
 
-    saved = {
-        (module, name): getattr(module, name)
-        for module, names in (
-            (cutin_config, ("LOW_PWM", "FAST_PWM", "SIDE_PWM", "NORMAL_SPEED", "FAST_SPEED", "SIDE_OFFSET")),
-            (cutin_module, ("NORMAL_SPEED", "FAST_SPEED", "SIDE_OFFSET", "ARRIVE_TOL",
-                            "SIDE_LEAD", "PSI_GAIN", "LINE_PSI_GAIN")),
-            (cutin_wheels, ("LOW_PWM", "FAST_PWM", "SIDE_PWM", "NORMAL_SPEED", "FAST_SPEED")),
-        )
-        for name in names
-    }
     pulse_limit = min(10, cfg.MOTOR_COMMAND_LIMIT)
     clearance = 0.10 + cfg.MIN_MARGIN + cfg.PATH_ALLOWANCE
-    cutin_config.LOW_PWM = cutin_config.FAST_PWM = cutin_config.SIDE_PWM = pulse_limit
-    cutin_config.NORMAL_SPEED = cutin_config.FAST_SPEED = cfg.GUARD_SPEED_REFERENCE
-    cutin_config.SIDE_OFFSET = cfg.ROBOT_WIDTH / 2 + cfg.WORKER_RADIUS + clearance
-    cutin_module.NORMAL_SPEED = cutin_module.FAST_SPEED = cfg.GUARD_SPEED_REFERENCE
-    cutin_module.SIDE_OFFSET = cutin_config.SIDE_OFFSET
-    cutin_module.ARRIVE_TOL = cutin_module.SIDE_LEAD = 0.01
-    cutin_module.PSI_GAIN = cutin_module.LINE_PSI_GAIN = 0.0
-    cutin_wheels.LOW_PWM = cutin_wheels.FAST_PWM = cutin_wheels.SIDE_PWM = pulse_limit
-    cutin_wheels.NORMAL_SPEED = cutin_wheels.FAST_SPEED = cfg.GUARD_SPEED_REFERENCE
-
+    side_offset = cfg.ROBOT_WIDTH / 2 + cfg.WORKER_RADIUS + clearance
     motor = sensor = camera = guard = cut = None
     try:
         if input("Dummy only, verified wheel map/stopping distance, clear corridor and cutoff observer ready? Type READY: ").strip() != "READY":
@@ -975,7 +1039,9 @@ def cutin_camera_drive(args):
         motor = DirectMotor(args.motor_ids, args.wheel_signs)
         sensor = RightUltrasonicSensor()
         guard = SideGuard()
-        cut = CutIn(set_led=lambda on: motor.bot.Ctrl_WQ2812_ALL(int(on), 0))
+        cut = FrontOnlyCutIn(
+            side_offset, clearance, cfg.GUARD_SPEED_REFERENCE, cfg.DT
+        )
         camera = open_camera("front", args)
         tape_line_y = cfg.LEFT_TAPE_CENTER_Y
         max_heading = math.radians(min(2.0, cfg.COORDINATE_MAX_ALIGNMENT_DEG))
@@ -1031,21 +1097,14 @@ def cutin_camera_drive(args):
                 worker for worker in coordinate.workers
                 if all(math.isfinite(finite(value)) for value in (worker.x, worker.y))
             ]
-            safe = bool(measured) and all(
-                tape_line_y - worker.y > cfg.GUARD_TRIGGER_DISTANCE for worker in measured
-            )
-            was_active = cut.active
             command = cut.update(
-                None if selected is None else selected.x,
-                None if selected is None else selected.y,
-                plan_line_y, robot["y"], frame_t,
-                None if selected is None else selected.id,
-                side_cm / 100.0, safe=safe,
+                selected, measured, plan_line_y, robot["y"],
+                safety_cut.length, cfg.WORKER_RADIUS,
             )
 
-            if cut.state in ("RETURN", "BACK", "LINE") or (was_active and not cut.active):
+            if cut.state == "STOP":
                 motor.stop()
-                print(f"{cut.state}: risk handling ended; stopped without normal-drive handoff.", flush=True)
+                print("STOP: selected worker is no longer measured; no handoff.", flush=True)
                 break
             if command is not None and command.speed > 0 and command.target_y is not None:
                 if command.target_x is not None and command.target_x < 0:
@@ -1073,11 +1132,21 @@ def cutin_camera_drive(args):
                         motor.stop()
                         print("STOP: no safe lateral or 10 cm longitudinal standoff fits.", flush=True)
                         break
-                    command = Command(standoff, finite(robot["y"]), command.speed)
-                check_cutin_pulse(
-                    command, robot, all_tracked, safety_cut,
-                    cfg.WORKER_RADIUS, cfg.DT
-                )
+                    command = LocalCutInCommand(
+                        standoff, finite(robot["y"]),
+                        min(cfg.GUARD_SPEED_REFERENCE, standoff / (2 * cfg.DT)),
+                    )
+                try:
+                    check_cutin_pulse(
+                        command, robot, all_tracked, safety_cut,
+                        cfg.WORKER_RADIUS, cfg.DT
+                    )
+                except ValueError as exc:
+                    if str(exc) != "worker_clearance_below_10cm":
+                        raise
+                    motor.stop()
+                    print("STOP: next pulse would cross the 10 cm worker clearance.", flush=True)
+                    break
 
             visual = provider.draw_on_image(frame.copy(), coordinate.lane, processor.H,
                                             lane_debug=True)
@@ -1086,18 +1155,14 @@ def cutin_camera_drive(args):
                     visual, (int(detection.x1), int(detection.y1)),
                     (int(detection.x2), int(detection.y2)), (0, 255, 0), 2
                 )
-            cv2.imshow("manual.cutin supervised drive", visual)
+            cv2.imshow("front-only supervised CutIn", visual)
             if cv2.waitKey(1) & 255 in (ord("q"), 27):
                 motor.stop()
                 break
 
             pwm = (0, 0, 0, 0)
             if command is not None and cut.active:
-                psi = 0.0 if cut.straight else math.radians(finite(robot["psi_deg"]))
-                pwm = scale_cutin_pwm(
-                    cutin_wheels.motor_values(command, cut.robot_y, psi, cut.psi_gain),
-                    pulse_limit,
-                )
+                pwm = local_cutin_motor_values(command, robot["y"], pulse_limit)
                 if any(pwm):
                     if time.monotonic() - frame_t > cfg.MAX_AGE:
                         raise ValueError("expired camera frame; no CutIn pulse")
@@ -1118,16 +1183,13 @@ def cutin_camera_drive(args):
         try:
             if motor is not None:
                 motor.stop()
+                motor.bot.Ctrl_WQ2812_ALL(0, 0)
         finally:
-            if cut is not None:
-                cut.close()
             if sensor is not None:
                 sensor.close()
             if camera is not None:
                 close_camera(camera)
             cv2.destroyAllWindows()
-            for (module, name), value in saved.items():
-                setattr(module, name, value)
 
 
 def sideguard_camera_drive(args):
@@ -2274,7 +2336,7 @@ def main():
     group.add_argument('--camera-drive','--guard-drive',dest='camera_drive',action='store_true',
                        help='Actual supervised camera-based guard pulse with independently measured chassis X')
     group.add_argument('--cutin-drive',action='store_true',
-                       help='Run manual.cutin with locally tracked workers and short supervised pulses')
+                       help='Run the local front-only CutIn controller with supervised short pulses')
     group.add_argument('--ultrasonic-test',action='store_true',help='BCM 23/24 sensor warning diagnostic, no motor')
     group.add_argument('--mq-guard-test',action='store_true',help='Live stationary approach diagnostic, no motor')
     group.add_argument('--mq-guard-drive',action='store_true',help='Disabled until new tracking frame and synchronization are verified')

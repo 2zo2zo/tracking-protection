@@ -65,6 +65,70 @@ class LocalCutInTests(unittest.TestCase):
     def test_wheel_pulse_scaling_preserves_direction_and_cap(self):
         self.assertEqual(runner.scale_cutin_pwm((-20, 10, 0, 20)), (-10, 5, 0, 10))
 
+    def test_local_cutin_wheel_mapping_caps_each_supervised_pulse(self):
+        command = runner.LocalCutInCommand(0.30, 0.10, runner.cfg.GUARD_SPEED_REFERENCE)
+
+        pwm = runner.local_cutin_motor_values(command, 0.0, 10)
+
+        self.assertTrue(any(pwm))
+        self.assertLessEqual(max(abs(value) for value in pwm), 10)
+
+    def test_front_only_cutin_keeps_selected_id_and_approaches_stationary_worker(self):
+        controller = runner.FrontOnlyCutIn(
+            side_offset=0.22,
+            longitudinal_clearance=0.10,
+            speed=0.334,
+            pulse_s=0.1,
+        )
+        selected = SimpleNamespace(
+            id=7, x=0.60, y=0.0, src="meas", in_lane=True, vx=0.0, vy=0.0
+        )
+        other = SimpleNamespace(
+            id=8, x=0.40, y=0.08, src="meas", in_lane=True, vx=0.0, vy=0.0
+        )
+
+        lateral = controller.update(selected, [selected, other], 0.22, 0.0, 0.20, 0.04)
+        first_approach = controller.update(
+            other, [selected, other], 0.22, 0.22, 0.20, 0.04
+        )
+        second_approach = controller.update(
+            other, [selected, other], 0.22, 0.22, 0.20, 0.04
+        )
+
+        self.assertEqual((lateral.target_x, lateral.target_y), (0.0, 0.22))
+        self.assertEqual(controller.target_id, 7)
+        self.assertEqual(controller.state, "GUARD")
+        self.assertGreater(first_approach.speed, 0)
+        self.assertEqual(first_approach.target_x, second_approach.target_x)
+
+        selected.x = 0.24
+        standoff = controller.update(selected, [selected, other], 0.22, 0.22, 0.20, 0.04)
+        self.assertEqual(standoff.speed, 0.0)
+
+    def test_front_only_cutin_stops_if_fixed_target_is_lost(self):
+        controller = runner.FrontOnlyCutIn(
+            side_offset=0.22,
+            longitudinal_clearance=0.10,
+            speed=0.334,
+            pulse_s=0.1,
+        )
+        selected = SimpleNamespace(
+            id=7, x=0.60, y=0.0, src="meas", in_lane=True
+        )
+        controller.update(selected, [selected], 0.22, 0.0, 0.20, 0.04)
+
+        command = controller.update(
+            SimpleNamespace(id=8), [SimpleNamespace(
+                id=8, x=0.40, y=0.08, src="meas", in_lane=True
+            )],
+            0.22, 0.22, 0.20, 0.04,
+        )
+
+        self.assertIsNone(command)
+        self.assertEqual(controller.target_id, 7)
+        self.assertEqual(controller.state, "STOP")
+        self.assertFalse(controller.active)
+
 
 class VNCGuardLaunchTests(unittest.TestCase):
     def test_front_only_launch_enters_supervised_drive_without_preview(self):

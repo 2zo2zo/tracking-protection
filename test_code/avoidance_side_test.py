@@ -49,7 +49,6 @@ WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나�
     "waiting_for_right_clear": "오른쪽이 비었는지 초음파로 확인하는 중",
     "lane_boundary_clearance": "로봇이 테이프에 너무 가까움 (가운데로 옮기고 r)",
     "person_in_path": "가는 길에 사람이 있음",
-    "lateral_drift_stop": "로봇이 옆으로 밀려남 (r = 풀기)",
     "physical_guard_not_verified": "config.py의 값이 서로 안 맞음 (PATH_ALLOWANCE가 STOP_DISTANCE보다 작은지 확인)",
 }
 

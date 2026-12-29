@@ -336,10 +336,10 @@ class CutinSide:
         if self._still < 3 and self._waited < 20:
             return True
         self._slide_y = None
-        if self._slides >= 4:                            # 자리를 못 맞춤 → 작업자 뒤에 섬
+        if self._slides >= 4 and not self._fits(y):      # 자리를 못 맞춤 → 작업자 뒤에 섬
             self._longitudinal_standoff = True
         if self._fits(y):                                # 선 자리에 여유가 있으면 그 줄로 전진
-            self.guard_y, self._lateral_aligned = y, True
+            self.guard_y, self._lateral_aligned, self._slides = y, True, 0
         return False
 
     def _guard_geometry(self, worker, fixed_y=None, robot_x=0.0,
@@ -709,20 +709,21 @@ class CutinSide:
         y = float(robot_y)
         if not math.isfinite(y):
             return False
+        if self.pass_beside:                             # 옆으로 밀려도 멈추지 않음 (SideGuard)
+            self._expected_y = None
+            if self._lateral_aligned and _exceeds_lateral_tolerance(y, self.guard_y):
+                if self._fits(y):
+                    self.guard_y = y                     # 밀린 줄로 계속
+                else:
+                    self._lateral_aligned = False        # 작업자 옆을 지나갈 틈이 없는 줄 → 옆걸음으로 되돌아감
+            return True
         if self._expected_y is not None:
-            if self.pass_beside:
-                # 화면 간격이 일정하지 않아 한 번에 간 거리는 맞춰 볼 수 없음 → 반대쪽으로 밀렸는지만 봄
-                if (y - self._lateral_from) * (self._expected_y - self._lateral_from) < 0 \
-                        and _exceeds_lateral_tolerance(y, self._lateral_from):
-                    return False
-            elif _exceeds_lateral_tolerance(y, self._expected_y):
+            if _exceeds_lateral_tolerance(y, self._expected_y):
                 return False
             self._expected_y = None
         if (self._lateral_aligned and self.guard_y is not None
                 and _exceeds_lateral_tolerance(y, self.guard_y)):
-            if not self.pass_beside or self._longitudinal_standoff or not self._fits(y):
-                return False
-            self.guard_y = y                                 # 옆으로 밀렸지만 지나갈 틈이 남아 있음 → 그 줄로 계속
+            return False
         return True
 
 def test_right_ultrasonic():

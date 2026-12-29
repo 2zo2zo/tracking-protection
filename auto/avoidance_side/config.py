@@ -184,7 +184,6 @@ GUARD_WORKER_LOSS_GRACE = 0.15  # s, 선택된 작업자 감지의 짧은 끊김
 GUARD_WORKER_LOSS_MAX_TRAVEL = 0.02  # m, 감지 없이 허용할 최대 누적 이동거리
 GUARD_WORKER_REACQUIRE_RADIUS = 0.05  # m, 새 ID를 기존 대상으로 볼 최대 위치 오차
 # 막던 작업자가 가까워져 카메라에서 사라지면, 오른쪽 초음파에 잡힐 때까지 전진해서 옆에 섬 (SideGuard만 씀. 로봇에서 조정)
-GUARD_BLIND_X = 0.55  # m, 마지막으로 본 작업자가 로봇 중심에서 이보다 가까울 때만 전진. 더 멀리서 놓치면 worker_lost로 정지
 GUARD_BLIND_PASS = 0.20  # m, 작업자가 있던 곳을 이만큼 지나도 초음파에 안 잡히면 정지
 GUARD_SLIDE = 0.03  # m, 옆걸음을 목표보다 이만큼 앞에서 멈춤 (멈춘 뒤 미끄러지는 거리). 목표를 지나치면 올리고, 못 미치면 내림
 GUARD_SIDE_DETECT = 0.30  # m, 오른쪽 초음파가 이 거리 이내면 작업자가 옆에 있음

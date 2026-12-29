@@ -38,8 +38,8 @@ def test_run_files(name):
 
 
 def test_feature_config_changes_only_its_values():
-    before, cfg = load_config(), feature_config(load_config(), "line")
-    assert cfg["START_X"] == 0.3 and cfg["SIM"]["CROWD"]["START_COUNT"] == [0, 0]
+    before, cfg = load_config(), feature_config(load_config(), "follow")
+    assert cfg["START_X"] == 0.3 and cfg["LINE_MARGIN"] != before["LINE_MARGIN"]
     assert cfg["SIM"]["PARTS"]["PORT"] == before["SIM"]["PARTS"]["PORT"]
     assert cfg["SIM"]["CROWD"]["MAX_COUNT"] == before["SIM"]["CROWD"]["MAX_COUNT"]
     assert load_config() == before and feature_config(load_config(), "vehicle_risk") == before
@@ -91,3 +91,31 @@ def test_line_reads_the_right_side():
             "print(*(lane_robot(N(robot={'y': 0.1}, lane=lane), rear, None)['x_far'] for rear in (False, True)))" % ROOT)
     r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert r.stdout.split() == ["1.5", "0.7"], r.stderr
+
+
+def test_start_key_is_pressed_once():
+    """스페이스바로 출발하는 코드를 켜면 한 번만 대신 눌러 준다. 사람이 누른 키는 그대로 간다."""
+    code = ("import sys, os; sys.path.insert(0, 'sim/parts'); os.environ['START_KEY'] = ' '; import cv2, time\n"
+            "press = cv2.waitKey.__globals__['_press_once']; got = []\n"
+            "cv2.waitKey = lambda *a: got.pop(0) if got else -1\n"
+            "k = press(' ', 0.1); print(k(1)); time.sleep(0.15); got.append(ord('q')); print(k(1), k(1), k(1))")
+    r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    assert r.stdout.split() == ["-1", str(ord("q")), "32", "-1"], r.stderr
+
+
+@pytest.mark.parametrize("name", [None, *RUN])
+def test_starts_with_robot_only(name):
+    """어떤 실행 파일로 켜도 처음에는 작업자, 차량, 라바콘이 없다."""
+    from sim.crowd import Crowd
+    from sim.world import World
+    cfg = load_config() if name is None else feature_config(load_config(), name)
+    w = World(cfg)
+    crowd = Crowd(w)
+    crowd.spawn()
+    assert not w.workers and not w.vehicles and not w.cones
+    assert crowd.add() and len(w.workers) == 1      # "작업자 +" 버튼
+
+
+def test_vehicle_warning_lights_the_robot():
+    """경고 단계만 화면에 나오고 LED와 부저가 꺼져 있지 않게 alarm도 켠다."""
+    assert {"camera", "detector", "vehicle_risk", "alarm"} <= set(RUN["vehicle_risk"]["PROGRAMS"])

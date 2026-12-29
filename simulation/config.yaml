@@ -237,7 +237,11 @@ SIM:
   ULTRASONIC_BEAM_DEG: 15
   ULTRASONIC_MIN: 0.02
   ULTRASONIC_MAX: 4.0
-  WORKER_RADIUS: 0.04
+  WORKER_RADIUS: 0.04   # 작업자끼리, 로봇, 라바콘과 띄우는 간격에만 쓴다. 센서 계산은 아래 상자로 한다
+  WORKER_BOX:           # 작업자 모형: A4를 8등분해 2·1·2·1칸으로 접은 종이 상자. 앞뒷면에 사진을 붙인다
+    WIDTH: 0.07425        # 사진을 붙이는 면의 폭 (2칸 = 297 mm / 8 x 2). 도로를 가로지르는 방향
+    DEPTH: 0.037125       # 두께 (1칸 = 297 mm / 8). 도로 방향
+    HEIGHT: 0.21          # A4의 짧은 변
   WORKERS:              # CROWD: START_COUNT가 null일 때의 처음 위치 [x, y], 트랙 좌표. WORK_LANE이 1이면 y의 부호를 바꿔 쓴다
     - [0.52, -0.36]
     - [0.73, -0.50]
@@ -247,7 +251,7 @@ SIM:
     - [1.57, -0.50]
     - [1.74, -0.36]
   CROWD:                # 작업자의 랜덤 움직임 (sim/crowd.py)
-    START_COUNT: [3, 4]   # 켤 때 이 범위의 인원이 무작위 위치에 나온다. null이면 WORKERS 그대로
+    START_COUNT: [0, 0]   # 켤 때 나오는 인원의 범위. [0, 0] = 로봇만 (작업자는 버튼으로 넣는다), [3, 4] = 3~4명이 무작위 위치에. null이면 WORKERS 그대로
     MAX_COUNT: 7          # 버튼으로 늘릴 수 있는 최대 인원 (시연용 사진 7장)
     MOVE: true            # 켤 때부터 움직일지. 화면에서 스페이스바로 바꾼다
     SEED: null            # 숫자를 넣으면 매번 같은 인원, 위치, 순서로 행동한다
@@ -363,39 +367,40 @@ FEATURES:               # 기능 하나만 켜기 (tools/launch.py --feature 이
     RESET_AFTER: 1.5    # 초, 정지한 뒤 다시 시작할 때까지
     MOVE_MAX: 0.4       # 초, 새 판단이 없으면 이 시간 뒤에 바퀴를 멈춘다
     SETTLE: 0.1         # 초, 조금 움직이고 멈춘 뒤 새 영상을 기다리는 시간
-  RUN:                  # 이름: TITLE = 보여 줄 이름, CODE = 켤 파일, PROGRAMS = 켤 프로그램, CONFIG = 시뮬레이터 설정에서 바꿀 것
+  RUN:                  # 이름: TITLE = 보여 줄 이름, CODE = 켤 파일, START_KEY = 코드의 창에 처음 한 번 대신 눌러 줄 키, PROGRAMS = 켤 프로그램, CONFIG = 시뮬레이터 설정에서 바꿀 것
     follow:
       TITLE: 모드1 작업자 추종
       CODE: ../manual/driving/person_preview.py
       MODULE: true      # python -m 으로 켜는 코드
       OPTIONS: [--floor, coordinate/calib.npz, --show, --run-trial, --continuous, --auto-resume, --rearmost, --allow-reverse, --lane-yaw]
-      HELP: '"Person preview" 창을 누르고 스페이스바 = 출발, q = 끝내기. 앞 30~100 cm, 좌우 25 cm 안에 있는 가장 가까운 작업자를 따라갑니다.'
-      CONFIG: {START_X: 0.3}      # 앞의 라인이 길게 보이게 도로 뒤쪽에서 출발
+      START_KEY: ' '    # 이 코드는 스페이스바를 눌러야 출발한다
+      HELP: '작업자 없이 시작합니다. 시뮬레이터 창의 "작업자 +" 버튼으로 넣고 마우스로 로봇 앞 60 cm쯤에 끌어 놓으면 따라갑니다. 로봇 앞 30~100 cm, 좌우 25 cm 안의 가장 가까운 작업자만 따라가고, 없으면 서서 기다립니다. "Person preview" 창에서 q = 끝내기.'
+      CONFIG:
+        START_X: 0.3    # 앞의 라인이 길게 보이게 도로 뒤쪽에서 출발
+        LINE_MARGIN: 0.25       # 작업자가 일하는 쪽에서 출발
     cutin:
       TITLE: 모드1 작업자 방호
       CODE: ../test_code/cutin_test.py
-      HELP: '3초 뒤 시작합니다. 작업자가 라인 20 cm 안에 들어오면 끼어듭니다. "cutin_test" 창에서 q = 끝내기, r = 끼어들기 풀기.'
+      HELP: '작업자 없이 시작합니다. 시뮬레이터 창의 "작업자 +" 버튼으로 넣고 라인 20 cm 안으로 끌어 놓으면 로봇이 끼어듭니다. "cutin_test" 창에서 q = 끝내기, r = 끼어들기 풀기.'
       CONFIG: {START_X: 0.3}
     line:
       TITLE: 모드2 라인추종
       CODE: features/mode2_line.py
-      HELP: '바로 출발합니다. "mode2 line" 창에서 q = 끝내기. 작업자는 없이 시작합니다 (작업자가 라인을 가리면 멈춥니다).'
-      CONFIG:
-        START_X: 0.3
-        SIM: {CROWD: {START_COUNT: [0, 0]}}
+      HELP: '바로 출발합니다. "mode2 line" 창에서 q = 끝내기. 작업자가 라인을 가리면 멈춥니다.'
+      CONFIG: {START_X: 0.3}
     guard:
       TITLE: 모드2 작업자 방호
       CODE: features/mode2_guard.py
-      HELP: '작업자가 라인 45 cm 안에서 라인 쪽으로 오면 끼어듭니다. "mode2 guard" 창에서 q = 끝내기, r = 정지 풀기.'
+      HELP: '작업자 없이 시작합니다. 시뮬레이터 창의 "작업자 +" 버튼으로 넣고 라인 쪽으로 천천히 끌면(라인 45 cm 안) 로봇이 끼어듭니다. "mode2 guard" 창에서 q = 끝내기, r = 정지 풀기.'
       CONFIG: {START_X: 0.3}
     worker_tracker:
       TITLE: 모드1,2 공통 작업자 행동 예측
       PROGRAMS: [camera, detector, worker_tracker]
-      HELP: '방향키로 로봇을 움직입니다. 작업자의 번호, 위치, 예측 경로가 화면에 나옵니다.'
+      HELP: '작업자 없이 시작합니다. 시뮬레이터 창의 "작업자 +" 버튼으로 넣고 방향키로 로봇을 움직입니다. 작업자의 번호, 위치, 예측 경로가 화면에 나옵니다.'
     vehicle_risk:
       TITLE: 모드1,2 공통 후방 차량 감지
-      PROGRAMS: [camera, detector, vehicle_risk]
-      HELP: '방향키로 로봇을 움직입니다. V = 후방 차량 출발. 차량의 속도와 경고 단계가 화면에 나옵니다.'
+      PROGRAMS: [camera, detector, vehicle_risk, alarm]
+      HELP: '방향키로 로봇을 움직입니다. 시뮬레이터 창에서 V = 후방 차량 출발. 경고 단계가 화면에 나오고 로봇의 LED와 부저가 켜집니다 (1단계 노랑, 2단계 노랑 깜빡임, 3단계 빨강 깜빡임).'
 LAUNCH:                 # tools/launch.py
   PROGRAMS: [camera, detector, motor, sensors, line_follow, worker_tracker, vehicle_risk, alarm, behavior_manager]  # 만들어진 것만 켠다
   # 2D 화면일 때 창 위치 (화면 px)

@@ -81,16 +81,33 @@ def test_figure_walks_on_screen(view, monkeypatch):
     node.removeNode()
 
 
-def test_photo_stands_at_worker_position(view):
-    """사진은 바닥에 서 있고, 도로 방향으로 정면이며, 사람의 가운데가 작업자의 위치다."""
+def test_photos_on_both_sides_of_paper_box(view):
+    """접은 A4 상자(폭 2칸, 두께 1칸)의 앞뒷면에 사진이 붙어 바닥에 서 있고, 사람의 가운데가 작업자의 위치다."""
+    cell = 0.297 / 8
     photos = yaml.safe_load((PHOTOS / "photos.yaml").read_text(encoding="utf-8"))
     for o, node, p in zip(view.sim.world.workers, view.workers, photos):
         assert 0.22 < p["height"] < 0.30
-        lo, hi = node.getPythonTag("cards")[0].getTightBounds(view.render)
-        assert (lo.z, hi.z) == (pytest.approx(0, abs=1e-4), pytest.approx(p["height"], abs=1e-4))
-        assert (lo.x, hi.x) == (pytest.approx(o.x, abs=1e-4),) * 2
-        left, right = hi.y - p["person"][0] * p["width"], hi.y - p["person"][2] * p["width"]
-        assert (left + right) / 2 == pytest.approx(o.y, abs=1e-3)
+        lo, hi = node.getPythonTag("box").getTightBounds(view.render)
+        assert tuple(hi - lo) == pytest.approx((cell, 2 * cell, 0.21), abs=1e-3)
+        assert tuple((lo + hi) / 2) == pytest.approx((o.x, o.y, 0.105), abs=1e-3)
+        for side, card in zip((-1, 1), node.getPythonTag("cards"), strict=True):
+            lo, hi = card.getTightBounds(view.render)
+            assert (lo.z, hi.z) == (pytest.approx(0, abs=1e-4), pytest.approx(p["height"], abs=1e-4))
+            assert (lo.x, hi.x) == (pytest.approx(o.x + side * cell / 2, abs=1e-3),) * 2
+            left, right = hi.y - p["person"][0] * p["width"], hi.y - p["person"][2] * p["width"]
+            assert (left + right) / 2 == pytest.approx(o.y, abs=1e-3)
+
+
+def test_box_is_replaced_by_lying_photo_from_above(view):
+    """위에서 볼 때만 상자 대신 눕힌 사진. 로봇 카메라에는 늘 서 있는 상자만 보인다."""
+    main, robot = view.base.cam.node().getCameraMask(), view.pips["front"].getCamera().node().getCameraMask()
+    for name, above in (("위", True), ("전체", False)):
+        view.set_view(name)
+        view.draw()
+        for node in view.workers:
+            stand, lying = node.getPythonTag("views")
+            assert (stand.isHidden(main), lying.isHidden(main)) == (above, not above)
+            assert not stand.isHidden(robot) and lying.isHidden(robot)
 
 
 def test_space_and_button_toggle_movement(view):
@@ -176,6 +193,11 @@ def test_mark_and_beam_show_sensor_values(view):
     us = w.ultrasonic(0)
     assert view.beams["front"].getSx() == pytest.approx(us["front"])
     assert view.beams["right"].getSx() == pytest.approx(us["right"])
+    right = view.beam_texts["right"].node()
+    assert right.getText() == f"우측 {us['right'] * 100:.1f}cm"     # 로봇 옆에 거리가 숫자로 나온다
+    w.x = 0.2       # 오른쪽에 아무도 없는 곳
+    view.draw()
+    assert right.getText() == "우측 없음"
 
 
 def test_hidden_worker_has_orange_mark(view):

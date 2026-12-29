@@ -13,9 +13,9 @@ from direct.gui.DirectGui import DGG, DirectButton, OnscreenText  # noqa: E402
 from direct.showbase.ShowBase import ShowBase  # noqa: E402
 import numpy as np  # noqa: E402
 import yaml  # noqa: E402
-from panda3d.core import (AmbientLight, AntialiasAttrib, BitMask32, Camera, CardMaker, DirectionalLight,  # noqa: E402
+from panda3d.core import (AmbientLight, AntialiasAttrib, BitMask32, Camera, CardMaker, CullFaceAttrib, DirectionalLight,  # noqa: E402
                           Filename, FrameBufferProperties, GraphicsOutput, GraphicsPipe, KeyboardButton, LineSegs, PerspectiveLens, Plane, PlaneNode, Point3, SamplerState, TextNode,
-                          Texture, TransparencyAttrib, Vec3, WindowProperties)
+                          Texture, TextureStage, TransparencyAttrib, Vec3, WindowProperties)
 
 from config import blank_rows  # noqa: E402
 from sim import car_model, cone_model, robot_model, shapes  # noqa: E402
@@ -48,6 +48,8 @@ PANEL = (0.93, 0.94, 0.95, 1)
 BUTTON, BUTTON_OFF = (0.13, 0.32, 0.72, 0.92), (0.50, 0.53, 0.58, 0.92)
 HELMETS = ((1.0, 0.86, 0.10, 1), (0.95, 0.95, 0.95, 1), (0.15, 0.40, 0.85, 1), (0.85, 0.12, 0.12, 1),
            (0.15, 0.60, 0.30, 1), (0.50, 0.25, 0.65, 1), (0.25, 0.25, 0.28, 1))
+PAPER = (0.95, 0.95, 0.94, 1)       # 작업자 모형의 종이
+PAPER_SIDE = (0.84, 0.84, 0.83, 1)  # 상자의 모서리가 보이게 조금 어둡게
 PHOTOS = Path(__file__).resolve().parent / "workers"
 TURN_STEP = math.radians(5)     # 로봇을 잡고 휠 한 칸에 도는 각도
 FLAT_TILT = 65          # 이보다 위에서 내려다보면 사진을 눕혀서 보여준다
@@ -269,7 +271,7 @@ class View3D:
         return w
 
     def _photo_worker(self, p):
-        """시연에서 쓰는 것처럼 바닥에 세운 납작한 사진. 사람의 가운데가 작업자의 위치다."""
+        """시연에서 쓰는 것처럼 앞뒷면에 사진을 붙인 종이 상자. 사람의 가운데가 상자의 가운데고 작업자의 위치다."""
         w = self._worker_node(p["height"])
         texture = self.base.loader.loadTexture(Filename.fromOsSpecific(str(PHOTOS / p["file"])))
         texture.setMinfilter(SamplerState.FT_linear_mipmap_linear)
@@ -279,23 +281,50 @@ class View3D:
         left = -p["width"] * (p["person"][0] + p["person"][2]) / 2
         maker = CardMaker("photo")
         maker.setFrame(left, left + p["width"], 0, p["height"])
+        size = self.cfg["SIM"]["WORKER_BOX"]
+
+        def card(parent, stage=TextureStage.getDefault()):
+            node = parent.attachNewNode(maker.generate())
+            node.setTexture(stage, texture)
+            node.setTransparency(TransparencyAttrib.MDual)
+            node.setLightOff()
+            node.setShaderOff()
+            return node
+
+        stand = w.attachNewNode("stand")        # 상자와 앞뒤 사진: 도로 방향에서 정면으로 보이게 서 있다
+        box, d, half = stand.attachNewNode("box"), 0.0003, size["HEIGHT"] / 2
+        self._paint(shapes.box(size["DEPTH"], size["WIDTH"] - d, 2 * half - d), box, PAPER, (0, 0, half - d / 2))      # 앞뒷면
+        self._paint(shapes.box(size["DEPTH"] - d, size["WIDTH"], 2 * half), box, PAPER_SIDE, (0, 0, half))      # 옆면과 윗면
+        box.setLightOff()                       # 사진처럼 조명과 관계없는 색. 그늘지면 흰 종이로 보이지 않는다
+        box.setShaderOff()
+        blank = TextureStage("blank")           # 사진 종이의 안쪽 면: 모양은 같고 색은 흰 종이
+        blank.setColor(PAPER)
+        blank.setCombineRgb(TextureStage.CMReplace, TextureStage.CSConstant, TextureStage.COSrcColor)
+        blank.setCombineAlpha(TextureStage.CMReplace, TextureStage.CSTexture, TextureStage.COSrcAlpha)
         cards = []
-        for _ in range(3):
-            card = w.attachNewNode(maker.generate())
-            card.setTexture(texture)
-            card.setTransparency(TransparencyAttrib.MDual)
-            card.setTwoSided(True)              # 뒷면에는 좌우가 뒤집힌 같은 사진
-            card.setLightOff()
-            card.setShaderOff()
-            cards.append(card)
-        cards[0].setH(-90)                      # 로봇 카메라용: 도로 방향에서 정면으로 보이게 서 있다
-        cards[0].hide(MAIN | SHADOW)
-        cards[1].hide(ROBOT_CAM | SHADOW)       # 사용자 화면용: 늘 보는 쪽을 향한다
-        cards[2].setH(-90)                      # 그림자용: 투명한 곳은 그림자가 없다
-        cards[2].hide(MAIN | ROBOT_CAM)
-        cards[2].setTransparency(TransparencyAttrib.MBinary)
-        cards[2].clearShader()
+        for side in (-1, 1):                    # 뒷면에는 좌우가 뒤집힌 같은 사진
+            for photo in (True, False):
+                node = card(stand) if photo else card(stand, blank)
+                node.setPosHpr(side * (size["DEPTH"] / 2 + 0.0005), 0, 0, -90, 0, 0)
+                if photo == (side > 0):
+                    node.setAttrib(CullFaceAttrib.makeReverse())
+                node.hide(SHADOW)
+                if photo:
+                    cards.append(node)
+        lying = card(w)                         # 위에서 내려다볼 때 상자 대신 보여 주는 눕힌 사진 (사용자 화면만)
+        lying.setTwoSided(True)
+        lying.setBillboardPointEye()
+        lying.setZ(0.012)                       # 바닥의 센서 표시보다 위로
+        lying.hide(MAIN | ROBOT_CAM | SHADOW)
+        shade = card(w)                         # 그림자용: 투명한 곳은 그림자가 없다
+        shade.setTwoSided(True)
+        shade.setH(-90)
+        shade.hide(MAIN | ROBOT_CAM)
+        shade.setTransparency(TransparencyAttrib.MBinary)
+        shade.clearShader()
         w.setPythonTag("cards", cards)
+        w.setPythonTag("box", box)
+        w.setPythonTag("views", (stand, lying))
         return w
 
     def _face_viewer(self):
@@ -304,10 +333,10 @@ class View3D:
         if flat != self.flat:
             self.flat = flat
             for node in self.workers:
-                cards = node.getPythonTag("cards")
-                if cards:
-                    cards[1].setBillboardPointEye() if flat else cards[1].setBillboardAxis()
-                    cards[1].setZ(0.012 if flat else 0)     # 바닥의 센서 표시보다 위로
+                if node.getPythonTag("cards"):
+                    stand, lying = node.getPythonTag("views")
+                    (stand if flat else lying).hide(MAIN)
+                    (lying if flat else stand).show(MAIN)
 
     def _pose(self, o, node):
         """걸은 거리에 맞춰 팔다리를 흔든다. 멈추면 서서히 바로 선다."""
@@ -340,12 +369,19 @@ class View3D:
         fan.setH(180 + self.cfg.get("REAR_CAM_YAW_DEG", 0))
         self.front_fan = self.aimed = None      # 전방 카메라에 보이는 바닥. 카메라를 돌릴 때마다 다시 그린다
         half = math.radians(s["ULTRASONIC_BEAM_DEG"]) / 2
-        self.beams = {}
+        self.beams, self.beam_texts = {}, {}
         for name, x, y, h in (("front", c["FRONT_US_X"], 0, 0), ("right", c["RIGHT_US_X"], c["RIGHT_US_Y"], -90)):
             beam = self._overlay(shapes.sector(half), self.sensor_root, GRAY, 0.006)
             beam.setPos(x, y, 0.006)
             beam.setH(h)
             self.beams[name] = beam
+            text = self.beam_texts[name] = self._label(self.sensor_root)
+            text.setPos(x + (0.13 if name == "front" else 0), y - (0.13 if name == "right" else 0), 0.05)
+            text.node().setTextColor(1, 1, 1, 1)
+            text.node().setCardColor(0.12, 0.12, 0.15, 0.85)
+            text.setBin("fixed", 60)     # 사람 이름표보다도 위에
+            text.setScale(LABEL_SCALE * 2)
+            self._as_mark(text)
 
     def _fan(self, node, z):
         fan = self._overlay(node, self.sensor_root, (0.25, 0.50, 0.95, 0.20), z)
@@ -1049,11 +1085,17 @@ class View3D:
         self._show_cones()
         self._show_plan()
         self._show_tracks()
+        def cm(d):
+            return "없음" if d is None else f"{d * 100:.1f}cm"
         us = w.ultrasonic(0)
         for name, beam in self.beams.items():
             d = us[name]
             beam.setScale(self.v["BEAM_IDLE"] if d is None else d)
             beam.setColor(0.4, 0.4, 0.4, 0.25) if d is None else beam.setColor(1.0, 0.45, 0.0, 0.65)
+            text = self.beam_texts[name].node()
+            shown = ("앞 " if name == "front" else "우측 ") + cm(d)
+            if text.getText() != shown:
+                text.setText(shown)
 
         def num(v):
             return "없음" if v is None else f"{v:.3f}"
@@ -1068,7 +1110,7 @@ class View3D:
                 "cmd  vx {:+.2f}  vy {:+.2f}  wz {:+.2f}".format(*sim.cmd) if alive else "cmd  없음 (정지)",
                 f"위치  x {w.x:.3f}  y {w.y:+.3f}  yaw {w.yaw:+.3f}",
                 f"라인 offset  {num(line['offset'])}  ({'전방' if line['camera'] == 'front' else '후방'} 카메라)",
-                f"초음파  앞 {num(us['front'])}  우측 {num(us['right'])}",
+                f"초음파  앞 {cm(us['front'])}  우측 {cm(us['right'])}",
                 sim.mode_text() or "고리  초록 보임 · 주황 가려짐 · 회색 밖", parts, sim.risk_text("\n"))
         for text, row in zip(self.info, rows):
             text.setText(row)

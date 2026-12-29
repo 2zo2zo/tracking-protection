@@ -75,6 +75,12 @@ def work_strip(cfg):
     return (low, high) if lane_flip(cfg) == 1 else (-high, -low)
 
 
+def worker_box(cfg, w):
+    """작업자 모형(종이 상자)이 바닥을 차지하는 범위 (x 최소, x 최대, y 최소, y 최대). 사진 면이 늘 도로 방향을 본다."""
+    b = cfg["SIM"]["WORKER_BOX"]
+    return w.x - b["DEPTH"] / 2, w.x + b["DEPTH"] / 2, w.y - b["WIDTH"] / 2, w.y + b["WIDTH"] / 2
+
+
 def ray_circle(ox, oy, dx, dy, cx, cy, r):
     """광선이 원에 처음 닿는 거리. 안 닿으면 None, 안에서 시작하면 0."""
     fx, fy = ox - cx, oy - cy
@@ -268,9 +274,10 @@ class World:
         return ahead > 0 and math.atan2(abs(left), ahead) <= half
 
     def visible_workers(self, camera):
-        """카메라에 보이는(화각 안이고 가려지지 않은) 작업자의 로봇 좌표 [(x, y), ...]."""
-        least = self.cfg["SIM"]["MIN_VISIBLE"]
-        return [self.to_robot(w.x, w.y) for w, f in zip(self.workers, self.sight(camera))
+        """카메라에 보이는(화각 안이고 가려지지 않은) 작업자의 로봇 좌표 [(x, y), ...]. 카메라 쪽 사진 면의 가운데다."""
+        least, cx = self.cfg["SIM"]["MIN_VISIBLE"], self.to_track(*self.camera_pose(camera)[:2])[0]
+        boxes = [worker_box(self.cfg, w) for w in self.workers]
+        return [self.to_robot(min(b[1], max(b[0], cx)), w.y) for w, b, f in zip(self.workers, boxes, self.sight(camera))
                 if f is not None and f >= least]
 
     def vehicle_faces(self, camera):
@@ -286,21 +293,15 @@ class World:
 
     def _shown(self, camera):
         """작업자들, 그다음 차량들이 서로 가려지고 남은 폭의 비율."""
-        r = self.cfg["SIM"]["WORKER_RADIUS"]
-        spots = [self.to_robot(w.x, w.y) for w in self.workers]
+        # 화각 밖에 선 사람도 몸 일부가 화각 안을 가릴 수 있어 모두 넣는다
+        boxes = [worker_box(self.cfg, w) for w in self.workers] + [v.box for v in self.vehicles]
         if self.cfg["SIM"]["OCCLUSION"]:
-            things = []     # 화각 밖에 선 사람도 몸 일부가 화각 안을 가릴 수 있어 모두 넣는다
-            for x, y in spots:
-                ahead, left = self._from_camera(camera, x, y)
-                d = math.hypot(ahead, left)
-                things.append((math.atan2(left, ahead), math.asin(min(1.0, r / max(d, 1e-9))), d))
-            things += [self._vehicle_span(camera, v) for v in self.vehicles]
-            return visible_fractions(things)
-        return [1.0] * (len(spots) + len(self.vehicles))
+            return visible_fractions([self._span(camera, b) for b in boxes])
+        return [1.0] * len(boxes)
 
-    def _vehicle_span(self, camera, vehicle):
-        """카메라에서 본 차량의 (방향, 방향 폭의 절반, 가장 가까운 곳까지의 거리)."""
-        x1, x2, y1, y2 = vehicle.box
+    def _span(self, camera, box):
+        """카메라에서 본 상자(작업자, 차량)의 (방향, 방향 폭의 절반, 가장 가까운 곳까지의 거리)."""
+        x1, x2, y1, y2 = box
         corners = [self.to_robot(x, y) for x in (x1, x2) for y in (y1, y2)]
         angles = [math.atan2(*self._from_camera(camera, x, y)[::-1]) for x, y in corners]
         if max(angles) - min(angles) > math.pi:     # 카메라 바로 뒤에 걸쳐 있으면 화각 밖이다
@@ -346,7 +347,7 @@ class World:
         for i in range(self.BEAM_RAYS):
             a = self.yaw + angle - half + 2 * half * i / (self.BEAM_RAYS - 1)
             dx, dy = math.cos(a), math.sin(a)
-            hits += [ray_circle(ox, oy, dx, dy, w.x, w.y, s["WORKER_RADIUS"]) for w in self.workers]
+            hits += [ray_box((ox, oy), (dx, dy), worker_box(self.cfg, w)) for w in self.workers]
             hits += [ray_box((ox, oy), (dx, dy), v.box) for v in self.vehicles]
             if thick:
                 hits += [ray_circle(ox, oy, dx, dy, o.x, o.y, thick) for o in self.cones]

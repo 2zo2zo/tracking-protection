@@ -29,13 +29,14 @@ from manual.cutin.ultrasonic import Ultrasonic
 from manual.cutin.wheels import motor_values
 from manual.driving import receive
 from manual.driving.follow import Follow
-from pitch_calibration import StartupProbe
+from pitch_calibration import StartupProbe, TapeProbe
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
 CALIB = {"front": ROOT / "coordinate" / "calib_front.npz", "rear": ROOT / "coordinate" / "calib_rear.npz"}   # 카메라 보정 파일
 coord.BOARD_COLOR.update(s_max=100, v_min=80)      # 어두운 흰 바닥에서도 테이프를 찾게 (cutin_test.py와 같은 값)
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
+PITCH_WAIT = 5.0     # 시작할 때 전방 각도 보정을 기다리는 시간 [s]. 넘으면 매 화면 보정하며 바로 움직임 (그만큼 거리가 덜 정확할 수 있음)
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 MODES = ("STOP", "MANUAL", "AUTO")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
@@ -155,6 +156,7 @@ class View:
         self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
         self.proc = coord.CoordinateProcessor(str(CALIB[name]), mq=mq, rear=name == "rear")
         self.probe, self.shown = None, ("", 0.0)      # 전방만: 시작할 때 위아래 각도(Pitch) 보정, 마지막으로 출력한 상태와 시간
+        self.t_first = None                          # 첫 화면을 받은 시간 (보정을 얼마나 기다렸는지 셈)
         if name == "front":
             self.probe = self.proc.lane_det = StartupProbe(self.proc.lane_det.H0, self.proc.img_size)
 
@@ -172,6 +174,12 @@ class View:
 
     def update(self, frame, n, persons, cones, cone_t=0):
         """새 화면으로 다시 계산. n = 사람을 찾은 화면 번호 (새 결과일 때만 거리를 다시 계산)."""
+        now = time.monotonic()
+        if self.t_first is None:
+            self.t_first = now
+        if not self.ready and now - self.t_first > PITCH_WAIT:
+            print(f"[control] 전방 각도 보정이 {PITCH_WAIT:.0f}초 안에 안 끝남 ({self.probe.progress}) → 매 화면 보정하며 움직임", flush=True)
+            self.probe, self.proc.lane_det = None, TapeProbe(self.probe.H0, self.proc.img_size)
         waiting = not self.ready
         res = self.proc.process(hide_cones(frame, cones), [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
         if waiting:
@@ -224,7 +232,7 @@ class Control:
     def drive(self):
         """AUTO: 라인 추적, 위험하면 방호. MANUAL: PPC 추종 → cutin 끼어들기 → PPC 추종. STOP이면 바퀴를 움직이지 않음."""
         self.link.update()
-        cmd, front = self.cut.step(), self.views["front"]
+        cmd, front = self.cut.step(self.views["rear"].robot), self.views["front"]      # 후면 차선 값은 복귀할 때 테이프 끝까지 후진하는 데 씀
         if self.mode != "MANUAL" or self.cut.active:
             self.follow.reset()
         if self.mode != "AUTO":
@@ -239,7 +247,7 @@ class Control:
         elif not self.cut.active:      # 끼어드는 중이 아님 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))
         else:
-            self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi))
+            self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi if self.cut.psi is None else self.cut.psi))
 
     def read_side(self):
         """오른쪽 옆 초음파 거리 [m]. 못 읽으면 None."""

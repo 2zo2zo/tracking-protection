@@ -227,12 +227,13 @@ def swept_intersects(a, b, worker, half_x, half_y):
     return True
 
 
-def guard_warning_led(mode, now_ts, proximity=False):
+def guard_warning_led(mode, now_ts, proximity=False, *, worker_clear=False):
     """One-second blink cycle; no GPIO access. Use the caller's LED callback."""
     now = float(now_ts)
     if not math.isfinite(now):
         return False
-    return bool((proximity or mode in ("CUT_IN", "HOLD", "STOP"))
+    return bool((proximity or (mode in ("CUT_IN", "HOLD", "STOP")
+                               and not worker_clear))
                 and now % RIGHT_RED_LED_PERIOD_S < RIGHT_RED_LED_ON_S)
 
 
@@ -251,7 +252,8 @@ class CutinSide:
     ):
         values = (
             line_y, robot_length, robot_width, worker_radius,
-            margin, allowance, speed_reference, tolerance, dt
+            margin, allowance, speed_reference, tolerance, dt,
+            cfg.GUARD_LONGITUDINAL_CLEARANCE
         )
         if (
             road_side not in (-1, 1)
@@ -259,6 +261,7 @@ class CutinSide:
             or not all(map(math.isfinite, values))
             or min(robot_length, robot_width, speed_reference, tolerance, dt) <= 0
             or min(worker_radius, margin, allowance) < 0
+            or cfg.GUARD_LONGITUDINAL_CLEARANCE <= 0
             or not isinstance(command_limit, int)
             or not 1 <= command_limit <= cfg.MOTOR_COMMAND_LIMIT
         ):
@@ -271,6 +274,9 @@ class CutinSide:
         self.dt = dt
         self.active = self.fault = False
         self.guard_y = None
+        self._longitudinal_standoff = False
+        self._lateral_aligned = False
+        self._expected_y = None
         self.right_warning = RightProximityWarning()
 
     def update_right_warning(self, distance_cm, *, now_ts=None,
@@ -298,45 +304,85 @@ class CutinSide:
         """Explicit supervised reset only."""
         self.active = self.fault = False
         self.guard_y = None
+        self._longitudinal_standoff = False
+        self._lateral_aligned = False
+        self._expected_y = None
 
-    def _guard_geometry(self, worker, fixed_y):
-        """Fixed Y; only worker X becomes the target.
+    def _guard_geometry(self, worker, fixed_y=None, robot_x=0.0,
+                        fallback_y=None, direction=1):
+        """Choose a safe Y between the worker and line, keeping it fixed.
 
         Check both current clearance and the 20 cm design envelope if
         geometrically possible. If the hull cannot fit in 20 cm, use the
-        actual clearance and stop as soon as the fixed strip is unsafe.
-        Never create a lateral avoidance command.
+        actual clearance. If there is no lateral room, stop 10 cm short of
+        the worker along X at the current or previously selected Y.
         """
         x, y = map(float, worker)
-        fixed_y = float(fixed_y)
-        if not all(map(math.isfinite, (x, y, fixed_y))):
+        robot_x = float(robot_x)
+        if fixed_y is not None:
+            fixed_y = float(fixed_y)
+        if fallback_y is not None:
+            fallback_y = float(fallback_y)
+        values = (x, y, robot_x, fixed_y, fallback_y)
+        if (direction not in (-1, 1)
+                or not all(v is None or math.isfinite(v) for v in values)):
             raise ValueError("invalid worker or robot position")
-        depth = min(self.side * (self.line-y), CUTIN_DISTANCE)
-        projected = (x, self.line-self.side*depth)
-        target = calculate_target(
-            projected, self.line, self.side, self.width, self.radius,
-            self.margin, self.allowance, fixed_y=fixed_y)
-        if target is None:
-            # The 20cm envelope can be narrower than robot + worker radius.
-            # Current measured clearance remains mandatory.
+        if self._longitudinal_standoff:
+            target, projected = None, (x, y)
+        else:
+            depth = min(self.side * (self.line-y), CUTIN_DISTANCE)
+            projected = (x, self.line-self.side*depth)
             target = calculate_target(
-                (x, y), self.line, self.side, self.width, self.radius,
-                self.margin, self.allowance, fixed_y=fixed_y)
-            projected = (x, y)
+                projected, self.line, self.side, self.width, self.radius,
+                self.margin, self.allowance, fixed_y=fixed_y,
+                worker_clearance=cfg.GUARD_LONGITUDINAL_CLEARANCE)
+            if target is None:
+                # The 20cm envelope can be narrower than robot + worker radius.
+                # Current measured clearance remains mandatory.
+                target = calculate_target(
+                    (x, y), self.line, self.side, self.width, self.radius,
+                    self.margin, self.allowance, fixed_y=fixed_y,
+                    worker_clearance=cfg.GUARD_LONGITUDINAL_CLEARANCE)
+                projected = (x, y)
+        if target is None:
+            if self.active:
+                self._longitudinal_standoff = True
+            target_y = fixed_y if fixed_y is not None else fallback_y
+            if target_y is None:
+                return None, projected
+            longitudinal_gap = (
+                self.length / 2 + self.radius + self.margin + self.allowance
+                + cfg.GUARD_LONGITUDINAL_CLEARANCE + self.tolerance
+            )
+            target_x = x - direction * longitudinal_gap
+            if direction * (target_x - robot_x) < -1e-9:
+                return None, projected
+            target = (target_x, target_y)
         return target, projected
 
-    def _actions(self, axis):
-        """Measured fore/aft commands only. No Y or yaw action exists."""
-        if axis != 0:
+    def _actions(self, axis, direction=1):
+        """Measured fore/aft or lateral commands only. No yaw action exists."""
+        if axis == 1:
+            tables = ((1, cfg.LEFT_SPEED_CALIBRATION),
+                      (-1, cfg.RIGHT_SPEED_CALIBRATION))
+        elif axis == 0:
+            tables = (
+                (direction, cfg.FORWARD_SPEED_CALIBRATION
+                 if direction == 1 else cfg.BACKWARD_SPEED_CALIBRATION),
+                (-direction, cfg.BACKWARD_SPEED_CALIBRATION
+                 if direction == 1 else cfg.FORWARD_SPEED_CALIBRATION),
+            )
+        else:
             return []
         choices = []
-        for direction, table in ((1, cfg.FORWARD_SPEED_CALIBRATION),
-                                 (-1, cfg.BACKWARD_SPEED_CALIBRATION)):
+        for direction, table in tables:
             for pwm, speed in table:
                 if (0 < pwm <= self.limit
                         and 0 < speed <= self.speed_reference + 1e-9):
                     signed = direction * pwm
-                    choices.append(((signed, 0, 0), speed,
+                    command = ((0, signed, 0) if axis == 1
+                               else (signed, 0, 0))
+                    choices.append((command, speed,
                                     direction * speed * self.dt))
         return choices
 
@@ -350,17 +396,20 @@ class CutinSide:
             a, b, p, self.length / 2 + pad, self.width / 2 + pad
         ) for p in workers)
 
-    def _axis_route(self, start, target, axis, workers):
+    def _axis_route(self, start, target, axis, workers, direction=1):
         """Bounded shortest-step search on calibrated PWM increments.
 
         Each edge is a full dt command; do not snap onto the target.
         Returns (first command, nominal speed, step count, reached pose).
         """
         origin, goal = start[axis], target[axis]
-        eps = self.tolerance / math.sqrt(2)
+        tolerance = (cfg.GUARD_Y_TOLERANCE if axis == 1
+                     else self.tolerance)
+        eps = (tolerance if axis == 1
+               else tolerance / math.sqrt(2))
         if abs(goal - origin) <= eps:
             return None, 0., 0, tuple(start)
-        actions = self._actions(axis)
+        actions = self._actions(axis, direction)
         if not actions:
             return None
         max_step = max(abs(a[2]) for a in actions)
@@ -406,32 +455,52 @@ class CutinSide:
                                  first if first is not None else (cmd, speed)))
         return None
 
-    def _path(self, robot, target, worker, projected, other_workers=()):
-        """Check the calibrated X route along the actual fixed Y strip."""
-        if _exceeds_lateral_tolerance(robot[1], target[1]):
+    def _path(self, robot, target, worker, projected, other_workers=(),
+              direction=1):
+        """Plan a safe lateral alignment, then a longitudinal approach."""
+        workers = (worker, projected, *other_workers)
+        lateral = self._axis_route(robot, target, 1, workers, direction)
+        if lateral is None:
             return None
-        route = self._axis_route(robot, target, 0,
-                                 (worker, projected, *other_workers))
-        if route is None:
+        lateral_cmd, lateral_speed, lateral_steps, lateral_end = lateral
+        longitudinal = self._axis_route(
+            (robot[0], lateral_end[1]), target, 0, workers, direction
+        )
+        if longitudinal is None:
             return None
-        cmd, speed, steps, end = route
-        if not steps or abs(end[0]-target[0]) > self.tolerance + 1e-9:
+        longitudinal_cmd, longitudinal_speed, longitudinal_steps, end = longitudinal
+        if abs(end[0]-target[0]) > self.tolerance + 1e-9:
             return None
-        return cmd, speed, steps*self.dt
+        if abs(end[1]-target[1]) > cfg.GUARD_Y_TOLERANCE + 1e-9:
+            return None
+        if lateral_steps:
+            return lateral_cmd, lateral_speed, (
+                lateral_steps + longitudinal_steps
+            ) * self.dt
+        if longitudinal_steps:
+            return longitudinal_cmd, longitudinal_speed, (
+                lateral_steps + longitudinal_steps
+            ) * self.dt
+        return (None, 0.0, 0.0)
 
-    def _can_wait_for_forward_step(self, robot, target, worker, projected, other_workers=()):
-        """Do not overshoot an uncalibrated reverse axis during slow tracking.
+    def _can_wait_for_forward_step(self, robot, target, worker, projected,
+                                   other_workers=(), direction=1):
+        """Do not overshoot an uncalibrated longitudinal axis.
 
         A wait is CUT_IN, not HOLD; only permitted for small positive X error
         and an already clear lateral position.
         """
-        forward = [a[2] for a in self._actions(0) if a[2] > 0]
-        if not forward or _exceeds_lateral_tolerance(robot[1], target[1]):
+        forward = [
+            direction * a[2] for a in self._actions(0, direction)
+            if direction * a[2] > 0
+        ]
+        if (not forward or
+                _exceeds_lateral_tolerance(robot[1], target[1])):
             return False
-        return (0 < target[0] - robot[0] < min(forward)
+        return (0 < direction * (target[0] - robot[0]) < min(forward)
                 and self._segment_clear(robot, robot, (worker, projected, *other_workers)))
 
-    def estimate_nominal_eta(self, worker, robot):
+    def estimate_nominal_eta(self, worker, robot, direction=1):
         """Offline estimated time based on measured average speeds.
         Returns None if geometry or an axis route is invalid.
         Does not include acceleration, braking, drift or sensing delays.
@@ -441,7 +510,9 @@ class CutinSide:
             p = tuple(map(float, worker))
             if len(r) != 2 or len(p) != 2 or not all(map(math.isfinite, r + p)):
                 return None
-            target, projected = self._guard_geometry(p, r[1] if self.guard_y is None else self.guard_y)
+            target, projected = self._guard_geometry(
+                p, self.guard_y, r[0], fallback_y=r[1],
+                direction=direction)
             if target is None:
                 return None
             if self.side * (self.line - r[1]) < self.width / 2 + self.margin + self.allowance:
@@ -449,14 +520,17 @@ class CutinSide:
             pad = self.radius + self.margin + self.allowance
             if swept_intersects(r, r, p, self.length / 2 + pad, self.width / 2 + pad):
                 return None
-            if abs(r[0]-target[0]) <= self.tolerance:
+            if (abs(r[0]-target[0]) <= self.tolerance
+                    and abs(r[1]-target[1]) <= cfg.GUARD_Y_TOLERANCE):
                 return 0.0 if self._segment_clear(r, r, (p, projected)) else None
-            planned = self._path(r, target, p, projected)
+            planned = self._path(r, target, p, projected,
+                                 direction=direction)
             return None if planned is None else planned[2]
         except (TypeError, ValueError, OverflowError):
             return None
 
-    def update(self, prediction, robot, *, robot_valid, area_clear, other_workers=()):
+    def update(self, prediction, robot, *, robot_valid, area_clear,
+               other_workers=(), direction=1):
         def result(mode, reason, target=None, cmd=(0, 0, 0),
                    speed=0.0, eta=None):
             return CutinResult(mode, cmd, target,
@@ -469,6 +543,8 @@ class CutinSide:
 
         if self.fault:
             return result("STOP", "latched_stop")
+        if isinstance(direction, bool) or direction not in (-1, 1):
+            return stop("invalid_motion_direction")
 
         try:
             r = tuple(map(float, robot))
@@ -491,12 +567,23 @@ class CutinSide:
             return stop("other_worker_clearance_violation")
 
         if prediction.cutin_request and not self.active:
-            self.guard_y = r[1]  # lock the real initial strip for this risk episode
+            entry_target, _ = self._guard_geometry(
+                prediction.worker_position, robot_x=r[0], fallback_y=r[1],
+                direction=direction
+            )
+            self.guard_y = r[1] if entry_target is None else entry_target[1]
+            self._lateral_aligned = not _exceeds_lateral_tolerance(
+                r[1], self.guard_y
+            )
+            self._expected_y = None
             self.active = True
 
         if self.active and prediction.clear_confirmed and not prediction.cutin_request:
             self.active = False
             self.guard_y = None
+            self._longitudinal_standoff = False
+            self._lateral_aligned = False
+            self._expected_y = None
             return result("RELEASE", "risk_cleared_stop_no_return")
 
         if not self.active:
@@ -504,45 +591,73 @@ class CutinSide:
 
         if self.side * (self.line - r[1]) < self.width / 2 + self.margin + self.allowance:
             return stop("road_boundary_clearance")
-        if self.guard_y is None or _exceeds_lateral_tolerance(r[1], self.guard_y):
+        if self.guard_y is None or not self.lateral_pose_valid(r[1]):
             return stop("lateral_drift_stop")
+        if not _exceeds_lateral_tolerance(r[1], self.guard_y):
+            self._lateral_aligned = True
         try:
             p = prediction.worker_position
-            target, projected = self._guard_geometry(p, self.guard_y)
-            # Geometry must also be safe at the actual measured Y, not only
-            # at the captured reference, within the drift tolerance.
-            actual, _ = self._guard_geometry(p, r[1])
+            target, projected = self._guard_geometry(
+                p, self.guard_y, r[0], direction=direction)
         except (TypeError, ValueError, OverflowError):
             return stop("invalid_target")
         pad = self.radius + self.margin + self.allowance
         if swept_intersects(r, r, p, self.length / 2 + pad, self.width / 2 + pad):
             return stop("current_clearance_violation", target)
-        if target is None or actual is None:
+        if target is None:
             return stop("insufficient_guard_space")
 
-        if abs(r[0]-target[0]) <= self.tolerance:
+        if (abs(r[0]-target[0]) <= self.tolerance
+                and self._lateral_aligned):
             if not self._segment_clear(r, r, (p, projected, *other_workers)):
                 return stop("predicted_clearance_violation", target)
             return result("HOLD", "target_reached", target, eta=0.0)
 
-        if target[0] - r[0] < -self.tolerance / math.sqrt(2) and not cfg.BACKWARD_SPEED_CALIBRATION:
+        if (direction == 1
+                and target[0] - r[0] < -self.tolerance / math.sqrt(2)
+                and not cfg.BACKWARD_SPEED_CALIBRATION):
             # A small backward error (e.g. a discrete step or vision jitter)
             # must never cause an unmeasured reverse pulse. Wait in place
             # if it fits within one forward sample and the strip is clear.
-            steps = [a[2] for a in self._actions(0) if a[2] > 0]
-            if (steps and r[0]-target[0] <= min(steps)
+            steps = [a[2] for a in self._actions(0, direction) if a[2] > 0]
+            if (self._lateral_aligned and steps
+                    and r[0]-target[0] <= min(steps)
                     and self._segment_clear(r, r, (p, projected, *other_workers))):
                 return result("CUT_IN", "wait_reverse_unmeasured", target)
             return stop("backward_speed_unmeasured", target)
 
-        planned = self._path(r, target, p, projected, other_workers)
+        planned = self._path(
+            r, target, p, projected, other_workers, direction)
         if planned is None:
-            if self._can_wait_for_forward_step(r, target, p, projected, other_workers):
+            if self._can_wait_for_forward_step(
+                    r, target, p, projected, other_workers, direction):
                 return result("CUT_IN", "wait_for_calibrated_step", target)
             return stop("no_calibrated_clear_path", target)
 
         cmd, speed, eta = planned
+        if cmd is None:
+            if not self._segment_clear(r, r, (p, projected, *other_workers)):
+                return stop("predicted_clearance_violation", target)
+            return result("HOLD", "target_reached", target, eta=0.0)
+        if cmd[1]:
+            self._expected_y = (
+                r[1] + math.copysign(speed, cmd[1]) * self.dt
+            )
         return result("CUT_IN", "guard_move", target, cmd, speed, eta)
+
+    def lateral_pose_valid(self, robot_y):
+        """Check each commanded lateral step, then hold within the final tolerance."""
+        y = float(robot_y)
+        if not math.isfinite(y):
+            return False
+        if self._expected_y is not None:
+            if _exceeds_lateral_tolerance(y, self._expected_y):
+                return False
+            self._expected_y = None
+        if (self._lateral_aligned and self.guard_y is not None
+                and _exceeds_lateral_tolerance(y, self.guard_y)):
+            return False
+        return True
 
 def test_right_ultrasonic():
     """Standalone Raspberry Pi test: sensor + printed warnings, no motors/outputs."""

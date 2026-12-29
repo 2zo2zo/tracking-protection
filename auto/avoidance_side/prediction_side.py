@@ -55,10 +55,11 @@ class SelectedWorker:
 
 
 def select_most_dangerous(observations, *, now_ts, max_age=.25,
-                          snapshot_t=None):
+                          snapshot_t=None, danger_distance=CUTIN_DISTANCE):
     """Return selected worker plus validated batch; no risk input is inferred.
 
-    Rank: crossed line > within 20 cm > externally forecast entry > normal.
+    Rank: crossed line > within the configured danger distance >
+    externally forecast entry > normal.
     Within a tier, smaller signed supplied distance wins; exact ties use ID.
     An invalid/missing/stale observation invalidates the entire batch because
     it could belong to the most at-risk worker. Empty batch is not proof of
@@ -67,6 +68,14 @@ def select_most_dangerous(observations, *, now_ts, max_age=.25,
     now = float(now_ts)
     if not math.isfinite(now) or not math.isfinite(max_age) or max_age <= 0:
         raise ValueError("invalid_selection_time")
+    if isinstance(danger_distance, bool):
+        raise ValueError("invalid_danger_distance")
+    try:
+        danger_distance = float(danger_distance)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("invalid_danger_distance") from exc
+    if not math.isfinite(danger_distance) or danger_distance <= 0:
+        raise ValueError("invalid_danger_distance")
     if snapshot_t is not None and not math.isfinite(float(snapshot_t)):
         raise ValueError("invalid_selection_time")
     if observations is None or isinstance(observations, (dict, str, bytes)):
@@ -96,7 +105,7 @@ def select_most_dangerous(observations, *, now_ts, max_age=.25,
             raise ValueError("invalid_external_forecast")
         if d <= 0:
             rank, level = 0, "LINE_CROSSED"
-        elif d <= CUTIN_DISTANCE + 1e-9:
+        elif d <= danger_distance + 1e-9:
             rank, level = 1, "DANGER"
         elif forecast:
             rank, level = 2, "WARNING"
@@ -125,19 +134,23 @@ class PredictionResult:
 
 
 class PredictionSide:
-    """Guard activation and release, using upstream data without prediction."""
+    """Keep a selected risk active until measured retreat and clear hold pass."""
     def __init__(self, line_y, road_side, clear_distance=.25,
-                 clear_hold=.5, max_age=.25, *, approach_distance=None):
+                 clear_hold=.5, max_age=.25, *, approach_distance=None,
+                 activation_distance=CUTIN_DISTANCE):
         if (road_side not in (-1, 1)
                 or not all(map(math.isfinite, (line_y, clear_distance,
-                                               clear_hold, max_age)))
-                or clear_distance <= CUTIN_DISTANCE
+                                               clear_hold, max_age,
+                                               activation_distance)))
+                or activation_distance <= 0
+                or clear_distance <= activation_distance
                 or clear_hold < 0 or max_age <= 0):
             raise ValueError("invalid geometry or timing")
         if approach_distance is not None and (
                 not math.isfinite(approach_distance) or approach_distance <= clear_distance):
             raise ValueError("invalid approach distance")
         self.approach_distance = approach_distance
+        self.activation_distance = activation_distance
         self.line_y, self.side = line_y, road_side
         self.clear_distance, self.clear_hold, self.max_age = (
             clear_distance, clear_hold, max_age
@@ -149,6 +162,7 @@ class PredictionSide:
         self.worker_id = None
         self.clear_since = None
         self.closest = None
+        self.risk_latched = False
 
     def update(self, worker_pos, timestamp, worker_id, now_ts, *,
                distance=None, will_enter_20cm=None, detected=True,
@@ -194,21 +208,27 @@ class PredictionSide:
         if d <= 0:
             self.clear_since = None
             self.closest = None
+            self.risk_latched = True
             return result(True, False, True, "line_crossed")
 
         # Use upstream distance and upstream boolean, without computing
         # distance from coordinates or extrapolating worker motion.
-        inside = d <= CUTIN_DISTANCE + 1e-9
-        request = inside or will_enter_20cm
-        # In the mode-2 adapters a predicted entry may start above 25 cm.
-        # A stopped worker at 27 cm has not moved back. Use the same
-        # hysteresis as 20 -> 25 cm, bounded by the approach zone.
+        inside = d <= self.activation_distance + 1e-9
+        upstream_request = inside or will_enter_20cm
+        if upstream_request:
+            self.risk_latched = True
+        # A stopped worker has not moved back. Require retreat from the
+        # closest observed point, bounding the threshold only when that
+        # point lies inside the configured approach zone.
         clear_at = self.clear_distance
-        if self.approach_distance is not None and (request or self.closest is not None):
+        if upstream_request or self.risk_latched or self.closest is not None:
             self.closest = d if self.closest is None else min(self.closest, d)
-            retreat = self.clear_distance - CUTIN_DISTANCE
-            clear_at = max(clear_at, min(self.approach_distance, self.closest + retreat))
-        if not request and d >= clear_at - 1e-9:
+            retreat = self.clear_distance - self.activation_distance
+            clear_at = max(clear_at, self.closest + retreat)
+            if (self.approach_distance is not None
+                    and self.closest <= self.approach_distance):
+                clear_at = min(clear_at, self.approach_distance)
+        if not upstream_request and d >= clear_at - 1e-9:
             if self.clear_since is None:
                 self.clear_since = t
         else:
@@ -217,6 +237,10 @@ class PredictionSide:
                  and t - self.clear_since >= self.clear_hold - 1e-9)
         if clear:
             self.closest = None
-        reason = ("within_20cm" if inside else
+            self.risk_latched = False
+        request = upstream_request or (self.risk_latched and not clear)
+        inside_reason = ("within_20cm" if self.activation_distance == CUTIN_DISTANCE
+                         else "within_guard_distance")
+        reason = (inside_reason if inside else
                   "predicted_20cm_entry" if will_enter_20cm else "outside_20cm")
         return result(request, clear, False, reason)

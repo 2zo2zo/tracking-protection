@@ -2,9 +2,36 @@ import argparse
 import os
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_real_robot as runner
+
+
+class LaneMotionTests(unittest.TestCase):
+    def setUp(self):
+        self.cut = SimpleNamespace(
+            length=runner.cfg.ROBOT_LENGTH,
+            width=runner.cfg.ROBOT_WIDTH,
+            margin=0.005,
+            allowance=0.005,
+        )
+        self.robot = {
+            "ok": True,
+            "lane_mode": "both",
+            "lane_width": runner.cfg.LANE_WIDTH,
+            "psi_deg": 0.0,
+            "y": 0.0,
+        }
+
+    def test_allows_calibrated_lateral_pulse_inside_detected_lane(self):
+        runner.check_lane_motion(self.robot, self.cut, (0, 10, 0))
+
+    def test_rejects_lateral_pulse_that_would_cross_lane_boundary(self):
+        self.robot["y"] = 0.20
+
+        with self.assertRaisesRegex(ValueError, "next_step_outside_detected_lane"):
+            runner.check_lane_motion(self.robot, self.cut, (0, 10, 0))
 
 
 class VNCGuardLaunchTests(unittest.TestCase):

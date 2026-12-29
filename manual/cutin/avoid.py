@@ -1,9 +1,10 @@
 # 라바콘 피하기: 본 라바콘을 기억해 두고, 부딪힐 명령이면 비켜 가는 명령으로 바꿈
 #   오른쪽(작업구역)으로 먼저 피함 → 작업자와 가까우면 왼쪽(차선 너머) → 둘 다 안 되면 정지
+#   복귀하며 테이프를 따라 후진할 때는 back(): 오른쪽 → 뒤로 → 왼쪽으로 한 번씩 움직여 비켜 간 뒤 계속 후진
 #   작업자 바로 옆 막는 자리에 라바콘이 있으면 그 앞에서 정지
 
 from .command import Command, valid
-from .config import (ARRIVE_TOL, CONE_AHEAD, CONE_BEHIND, CONE_HIT, CONE_HIT_SIDE, CONE_KEEP, CONE_LEFT, CONE_LEFT_MAX,
+from .config import (ARRIVE_TOL, CONE_AHEAD, CONE_BACK, CONE_BEHIND, CONE_BODY, CONE_DODGE_MAX, CONE_HIT, CONE_HIT_SIDE, CONE_KEEP, CONE_LEFT, CONE_LEFT_MAX,
                      CONE_RIGHT, CONE_RIGHT_MAX, CONE_SAME, CONE_SIDE, CONE_SPOT, CONE_VIEW, LOOKAHEAD, NORMAL_SPEED)
 
 STOP = Command(None, None, 0.0)
@@ -18,9 +19,15 @@ class ConeAvoider:
     def __init__(self):
         self._cones = []        # [x (끼어들기 시작 위치 기준), y (차선 기준), 마지막으로 본 시간, 본 횟수]
         self._left = None       # 피하는 중인 쪽 (True = 왼쪽, None = 안 피하는 중). 도중에 쪽을 바꾸지 않게
+        self.start_back()
 
     def clear(self):
         self._cones, self._left = [], None
+        self.start_back()
+
+    def start_back(self):
+        self._aside = None      # 후진하며 라바콘을 피하는 줄 y (None = 안 피하는 중)
+        self.dodging = ""       # 피하는 중 지금 움직이는 쪽 (화면용)
 
     def see(self, cones, ox, now):
         """이번에 본 라바콘 [(앞 x, 차선 기준 y)]을 기억에 더함. None = 새 값 없음."""
@@ -41,6 +48,34 @@ class ConeAvoider:
 
     def _near(self, ox):
         return [(c[0] - ox, c[1]) for c in self._cones if c[3] >= 2]      # 두 번 이상 본 것만 (잘못 찾은 것 거르기)
+
+    def back(self, cmd, ox, y, lane_y, busy):
+        """테이프를 따라 후진하는 명령 cmd → 라바콘이 뒤에 있으면 ① 오른쪽 ② 뒤로 (다 지나갈 때까지) ③ 왼쪽, 그다음 다시 cmd.
+        busy = 오른쪽에 사람이 있는지 (있으면 오른쪽으로 가지 않고 기다림)."""
+        self.dodging = ""
+        if cmd.speed == 0:
+            return cmd
+        line, cones = cmd.target_y, self._near(ox)
+        while True:                                      # 지금 갈 줄에 라바콘이 있으면 그 오른쪽으로 (옮긴 줄에 또 있으면 더 오른쪽으로)
+            to = line if self._aside is None else self._aside
+            hit = [cy for x, cy in cones if -CONE_BACK <= x < 0 and abs(cy - to) < CONE_HIT]
+            if not hit:
+                break
+            self._aside = min(hit) - CONE_RIGHT
+        if self._aside is None:
+            return cmd
+        if any(-CONE_BACK <= x < CONE_BEHIND and to < cy < line + CONE_HIT for x, cy in cones):
+            if y - to <= ARRIVE_TOL:
+                self.dodging = "뒤로"
+                return Command(-LOOKAHEAD, to, NORMAL_SPEED)
+            self.dodging = "오른쪽으로"
+            beside = any(-CONE_BODY < x < CONE_AHEAD and to - CONE_HIT < cy < y for x, cy in cones)
+            return STOP if busy or beside or lane_y - to > CONE_DODGE_MAX else Command(0.0, to, NORMAL_SPEED)
+        if line - y > ARRIVE_TOL:
+            self.dodging = "왼쪽으로"
+            return Command(0.0, line, NORMAL_SPEED)
+        self._aside = None
+        return cmd
 
     def plan(self, cmd, ox, y, lane_y, goal=None, worker=None, forward=True):
         """cmd가 라바콘에 부딪히면 피하는 명령으로 바꿈. 아니면 그대로.

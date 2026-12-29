@@ -96,7 +96,9 @@ RIGHT_SPEED_CALIBRATION = (
     (14, 0.158),
 )
 
-BACKWARD_SPEED_CALIBRATION = ()  # 미측정
+BACKWARD_SPEED_CALIBRATION = (
+    (10, 0.19),
+)  # 사용자 제공 종방향 후진 측정값
 # 기존 실측(다른 시험 조건), 새 제어에서는 미사용
 LEGACY_FORWARD_SPEED_CALIBRATION = (
     (50, 0.335 / 1.004),
@@ -112,7 +114,7 @@ ROTATION_SPEED_CALIBRATION = (
 
 # 측정한 PWM을 넘지 않는 명령 범위. 실제 운용 검증값 아님.
 MOTOR_COMMAND_LIMIT = 20
-GUARD_SPEED_REFERENCE = 0.15  # 초기 비교 기준 m/s
+GUARD_SPEED_REFERENCE = 0.19  # 사용자 제공 종방향 PWM 10 속도 기준 m/s
 # 검증된 최대 주행 속도/정지 성능은 아직 미확정
 VX_MAX = None
 VY_MAX = None
@@ -141,13 +143,14 @@ REAR_CAMERA_HEIGHT = 0.101
 REAR_CAMERA_LED_INSET = 0.015
 REAR_CAMERA_OFFSET_Y = 0.0
 # User confirmed LED bar end is NOT the robot rear outer edge.
-REAR_CAMERA_OFFSET_X = None  # measure from chassis centre; do not infer from length
+REAR_CAMERA_OFFSET_X = None  # signed chassis X; measure (negative for a rear camera)
 REAR_CAMERA_PITCH_DEG = -8.0  # downward, approximate
 REAR_CAMERA_YAW_DEG = 180.0
 REAR_CAMERA_ROLL_DEG = 0.0  # approximate after upright-image correction
 REAR_IMAGE_ROTATION_DEG = 180
-# Latest shared rear NPZ differs from the original raw calibration.
-# Confirm the orientation of THIS calibration; None blocks rear projection.
+# The current rear camera pipeline rotates frames by 180 degrees before
+# CoordinateProcessor. Confirm the NPZ was calibrated in that same orientation.
+# None blocks rear guard use until this is verified.
 REAR_CALIBRATION_USES_ROTATED_IMAGE = None
 REAR_GROUND_EDGE_PX = 4  # GroundH.box cutoff
 REAR_ORIGIN_OFFSET_LANE = None
@@ -166,7 +169,7 @@ ULTRASONIC_MODEL = None
 ULTRASONIC_SIDE = "right"
 ULTRASONIC_TRIG_GPIO = 23  # BCM
 ULTRASONIC_ECHO_GPIO = 24  # BCM
-ULTRASONIC_ALERT_DISTANCE_CM = 5.0
+ULTRASONIC_ALERT_DISTANCE_CM = 5.0  # Stop threshold; missing/invalid echoes are not clear.
 ULTRASONIC_STOP_DISTANCE = None
 ULTRASONIC_TIMEOUT = None
 
@@ -174,14 +177,21 @@ ULTRASONIC_TIMEOUT = None
 # CUTIN_DISTANCE = 0.20은 prediction_side.py에서만 정의한다.
 # 아래 값은 오프라인 초기 설정이며 실물 검증 필요.
 DT = 0.1
+GUARD_TRIGGER_DISTANCE = 0.30  # m, 방호 시작 거리; 정지 작업자도 이 안이면 방호
+GUARD_CLEAR_DISTANCE = 0.35  # m, 방호 해제 및 작업자 경고 LED 해제 거리
+GUARD_LONGITUDINAL_CLEARANCE = 0.10  # m, 작업자와 로봇 외곽 사이 최소 안전 간격
+GUARD_WORKER_LOSS_GRACE = 0.15  # s, 선택된 작업자 감지의 짧은 끊김만 허용
+GUARD_WORKER_LOSS_MAX_TRAVEL = 0.02  # m, 감지 없이 허용할 최대 누적 이동거리
+GUARD_WORKER_REACQUIRE_RADIUS = 0.05  # m, 새 ID를 기존 대상으로 볼 최대 위치 오차
 APPROACH_DISTANCE = 0.45
 APPROACH_MIN_SPEED = 0.01  # provisional fallback m/s; validate on camera
 CLEAR_DISTANCE = 0.25
 CLEAR_HOLD = 0.5
 MAX_AGE = 0.25
 MAX_TRACKING_ERROR = 0.005
-# 방호 중 종방향 X만 제어. 횡방향 오차가 허용치를 넘으면 정지.
-GUARD_Y_TOLERANCE = 0.010  # m, 방호 시작 위치 기준 좌우 10 mm까지 허용. 실물 적용 전 검증 필요
+# 방호 중 선택된 작업자 ID를 유지하고 작업자-차선 사이 안전 위치로 횡이동 후 접근.
+# 목표 횡위치에서 10 mm를 초과해 벗어나면 정지.
+GUARD_Y_TOLERANCE = 0.010  # m, 목표 횡위치 허용 오차. 실물 적용 전 검증 필요
 # 오프라인 소형 작업자 모형 시험에서만 사용할 초기 차선 깊이.
 SIM_GUARD_DEPTH = 0.095  # m; 실물 위치 자동 설정 아님
 

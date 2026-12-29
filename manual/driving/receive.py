@@ -1,14 +1,29 @@
 # coordinate 값(WORKERS, LANE)을 받아 가장 위험한 작업자를 cutin에 보내기(TARGET)
 # 쓰는 법 : link = RiskLink(MQ(TOPICS))  →  매 프레임 link.update()
+#     끼어드는 중에도 계속 부를 것 (0.3초 넘게 끊기면 cutin은 위험한 작업자가 없는 것으로 봄)
 import time
 
-from communication.interface import recv
-from communication.topics import LANE, WORKERS
+from communication.interface import recv, send
+from communication.topics import LANE, TARGET, WORKERS
 from manual.cutin.config import LANE_MARGIN, LANE_OUT, PERSON_FAR
 from .risk_selector import RiskSelector
-from .target_sender import send_none, send_target
 
 TOPICS = (WORKERS, LANE)
+LEFT_LINE = 0.295     # 차선 가운데에서 왼쪽 테이프까지 [m]. coordinate.py의 LANE_WIDTH / 2와 같아야 함
+
+
+def send_target(mq, best):
+    """best = RiskSelector.update()의 결과. 차선 20cm 이내(block)일 때만 보냄. 보냈으면 True."""
+    if best is None or best.zone != "block":          # approach(20cm 밖에서 다가오는 중)를 보내면 너무 일찍 끼어듦
+        return False
+    return send(mq, TARGET, target_id=best.id, target_x=best.x,
+                target_y=LEFT_LINE + best.worker_y,   # 왼쪽 테이프 기준 → 차선 가운데 기준
+                target_vx=None, target_vy=None, target_src="meas")
+
+
+def send_none(mq):
+    """지금 막을 작업자가 없다고 보냄 (모든 값 None)."""
+    return send(mq, TARGET, target_id=None, target_x=None, target_y=None, target_vx=None, target_vy=None, target_src=None)
 
 
 class RiskLink:

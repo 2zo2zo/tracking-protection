@@ -22,10 +22,10 @@ import time
 from .avoid import ConeAvoider
 from .back_line import BackLine
 from .command import Command, valid
-from .config import (LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SLOW_X, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_OFFSET, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
+from .config import (LANE_INSIDE, LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
+                     ARRIVE_TOL, SLOW_X, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
                      SIDE_AWAY, BESIDE_X, BACK_TIME,
-                     LOST_TIME, LOST_BACK, SAFE_TIME, KEEP_TIME, CHASE_MAX, WAIT_FRAMES, LOOKAHEAD, LINE_PSI_GAIN, PSI_GAIN, REAR_TOL, REAR_MARGIN, KF_CAM_R_FWD, KF_Q_ACC)
+                     LOST_TIME, LOST_BACK, SAFE_TIME, KEEP_TIME, CHASE_MAX, WAIT_FRAMES, LOOKAHEAD, LINE_PSI_GAIN, PSI_GAIN, REAR_TOL, KF_CAM_R_FWD, KF_Q_ACC)
 from .kalman import Kalman1D
 from .rear import RearWatch
 from .receive import TOPICS, Receiver
@@ -164,7 +164,7 @@ class CutIn:
             self._forget()
             self._start_cutin(robot_y)
             return None
-        on_line = abs(robot_y - self._lane_y) <= ARRIVE_TOL
+        on_line = abs(robot_y - (self._lane_y - LANE_INSIDE)) <= ARRIVE_TOL
         if beside and not side_out and (self.state == "RETURN" or self.state == "SEARCH" and on_line):
             self._forget()
             self.state = "GUARD"                     # 카메라에 안 보이는 옆에 위험한 작업자
@@ -322,11 +322,11 @@ class CutIn:
                                 forward=self.state != "GUARD" or cmd.target_x != 0)
 
     def _go_straight(self, t, cam):
-        """끼어들다 차선을 놓친 프레임: 바로 직진. 작업자와 부딪힐 줄이면 비킬 만큼만 옆으로 더 간 뒤 직진.
+        """끼어들다 차선을 놓친 프레임: 바로 직진. 작업자와 부딪힐 줄이면 옆으로 더 간 뒤 직진 (차선 안쪽까지만).
         기억한 작업자 옆까지 왔거나, 작업자가 카메라에서 사라진 뒤 오른쪽 초음파에 25cm 이내로 잡히면 정지. 끼어드는 중이 아니면 None."""
         if self.state != "CUTIN" or self.lane_stop or None in (self._t, self.robot_y, self._last_wx) or not valid(t) or t < self._t:
             return None
-        self.straight, c, clear = True, self._cmd, self._last_wy + STRAIGHT_CLEAR
+        self.straight, c, clear = True, self._cmd, min(self._last_wy + STRAIGHT_CLEAR, self._lane_y - LANE_INSIDE)
         if c is not None and c.speed:                # 그동안 옆으로 간 거리
             dy, ahead = c.target_y - self.robot_y, LOOKAHEAD if c.target_x is None else c.target_x
             step = c.speed * min(t - self._t, 0.5) * abs(dy) / max(math.hypot(ahead, dy), 1e-6)
@@ -424,8 +424,8 @@ class CutIn:
             self._last_wy, self._behind = worker_y, worker_x < 0
         elif self.state == "GUARD" and beside:
             self._last_wx, self._last_wy = 0.0, side_y
-        # 막는 줄: 차선. 작업자가 차선에 너무 가까우면 차선 너머로 (작업자를 모르면 차선)
-        line = self._lane_y if self._last_wy is None else max(self._lane_y, self._last_wy + SIDE_OFFSET + (REAR_MARGIN if self._behind else 0.0))
+        # 막는 줄: 로봇 몸이 차선을 넘지 않는 가장 왼쪽 줄 (작업자가 차선에 가까워도 더 가지 않음)
+        line = self._lane_y - LANE_INSIDE
         # 바로 앞까지 다가갔었음 (근접 구간 전진·넘겨받기 조건)
         near = self._near()
         # 끼어드는 중 안 보임 → 작업자가 걷던 속도로 계속 간다고 보고 옆에 닿을 때까지 따라감 (안전한 사람만 보이면 안 따라감)

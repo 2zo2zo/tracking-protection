@@ -39,6 +39,9 @@ coord.BOARD_COLOR.update(s_max=100, v_min=80)      # 어두운 흰 바닥에서�
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
 PITCH_WAIT = 5.0     # 시작할 때 전방 각도 보정을 기다리는 시간 [s]. 넘으면 매 화면 보정하며 바로 움직임 (그만큼 거리가 덜 정확할 수 있음)
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
+RED, YELLOW = 0, 3   # Raspbot_Lib의 LED 색 번호
+WARN_HZ, DANGER_HZ = 2, 5            # 차량 경고 LED가 1초에 깜빡이는 횟수: 2단계, 3단계 (simulation/alarm과 같은 값)
+BEEP_EVERY, BEEP_TIME = 0.5, 0.12    # 차량 경고 2단계 부저: 이 간격으로, 이만큼 울림 [s]
 MODES = ("STOP", "MANUAL", "AUTO")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
 REAR_SENSOR = (2304, 1296)      # 후방 센서를 읽는 방식. 화각 전체를 씀 (안 정하면 가운데만 읽어 확대될 수 있고, 그러면 calib_rear.npz와 안 맞아 거리가 틀림)
@@ -213,11 +216,12 @@ class Control:
                                   WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)), {}
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
         self.cut_mq = MQ(CutIn.TOPICS)
-        self.cut = CutIn(self.cut_mq, use_rear=True)                 # 끼어들기
+        self.want = {"cutin": False, "guard": False, "beep": False}  # LED·부저를 켜 달라는 요청. 실제로 켜는 것은 alarm()
+        self.lit = (None, False)                                     # 지금 켜져 있는 (LED 색, 부저)
+        self.cut = CutIn(self.cut_mq, set_led=lambda on: self.want.update(cutin=on), use_rear=True)      # 끼어들기
         self.follow = Follow()                                       # 작업자 추종
         self.auto = AutoDrive()                                      # 라인 추적
-        self.guard = SideGuard(lambda on: bot.Ctrl_WQ2812_ALL(int(on), 0),      # AUTO 방호 (빨간 LED, 부저)
-                               lambda on: bot.Ctrl_BEEP_Switch(int(on)))
+        self.guard = SideGuard(lambda on: self.want.update(guard=on), lambda on: self.want.update(beep=on))      # AUTO 방호
         self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
         self.scenes = {name: None for name in self.cams}     # 카메라: (번호, 화면, 사람, 라바콘). 화면이 없으면 None
         self.next_send = 0.0
@@ -251,6 +255,23 @@ class Control:
         else:
             self.wheels(motor_values(cmd, self.cut.robot_y, 0.0 if self.cut.straight else front.psi if self.cut.psi is None else self.cut.psi))
 
+    def alarm(self):
+        """LED와 부저를 켜고 끄는 유일한 곳. 차량 경고(VEHICLE_RISK)가 먼저이고, 없으면 끼어들기·방호의 요청대로 (빨강, 부저)."""
+        now, level = time.monotonic(), (self.vehicle_risk or {}).get("level") or 0
+        if level >= 3:                               # 위험: 빨강 빠르게 깜빡임, 부저 계속
+            led, beep = RED if now * DANGER_HZ % 1 < 0.5 else None, True
+        elif level == 2:                             # 경고: 노랑 깜빡임, 부저 짧게 반복
+            led, beep = YELLOW if now * WARN_HZ % 1 < 0.5 else None, now % BEEP_EVERY < BEEP_TIME
+        elif level == 1:                             # 주의: 노랑 켜짐
+            led, beep = YELLOW, False
+        else:
+            led, beep = RED if self.want["cutin"] or self.want["guard"] else None, self.want["beep"]
+        if led != self.lit[0]:                       # 바뀔 때만 보냄
+            self.bot.Ctrl_WQ2812_ALL(int(led is not None), led or 0)
+        if beep != self.lit[1]:
+            self.bot.Ctrl_BEEP_Switch(int(beep))
+        self.lit = led, beep
+
     def read_side(self):
         """오른쪽 옆 초음파 거리 [m]. 못 읽으면 None."""
         return None if self.side is None else self.side.read()
@@ -265,7 +286,7 @@ class Control:
         self.ultrasonics = recv(self.mq, self.cache, ULTRASONICS)
         self.target = recv(self.mq, self.cache, TARGET)
         self.got_mode = recv(self.mq, self.cache, MODE)
-        # 임시: simulation의 vehicle_risk, worker_tracker가 보내는 값. 화면에 보여 주기만 함 (작업자 번호는 WORKERS와 다름)
+        # 임시: simulation의 vehicle_risk, worker_tracker가 보내는 값. 화면에 보여 주고, vehicle_risk는 alarm()도 씀 (작업자 번호는 WORKERS와 다름)
         self.vehicle_risk = recv(self.mq, self.cache, VEHICLE_RISK)
         self.worker_position = recv(self.mq, self.cache, WORKER_POSITION)
         self.worker_visible = recv(self.mq, self.cache, WORKER_VISIBLE)
@@ -300,7 +321,7 @@ class Control:
             w.start()
 
     def step(self):
-        """한 바퀴: 값 받기 → 초음파·모드 보내기 → 바퀴 → 좌표 계산."""
+        """한 바퀴: 값 받기 → 초음파·모드 보내기 → 바퀴 → LED·부저 → 좌표 계산."""
         self.receive()
         now = time.monotonic()
         if now >= self.next_send:
@@ -308,6 +329,7 @@ class Control:
             send(self.mq, ULTRASONICS, side_f=None, side_d=self.side_d)
             send(self.mq, MODE, mode=self.mode if self.views["front"].ready else "STOP")      # 각도 보정 중에는 모두 정지
         self.drive()
+        self.alarm()
         self.look()
 
     def close(self):
@@ -315,7 +337,9 @@ class Control:
         for w in (self.person, *reversed(self.cams.values())):       # 물체 찾기를 먼저 끄고 카메라를 닫음
             w.stop()
         self.cut.close()
-        self.guard.reset()                           # LED, 부저 끄기
+        self.guard.reset()
+        self.vehicle_risk = None
+        self.alarm()                                 # 요청이 모두 꺼졌으므로 LED, 부저도 꺼짐
         if self.side is not None:
             self.side.close()
         for mq in (self.mq, self.link.mq, self.cut_mq):

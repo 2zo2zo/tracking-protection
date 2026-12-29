@@ -1,11 +1,11 @@
 # 라바콘 피하기: 본 라바콘을 기억해 두고, 부딪힐 명령이면 비켜 가는 명령으로 바꿈
-#   오른쪽(작업구역)으로 먼저 피함 → 작업자와 가까우면 왼쪽(차선 너머) → 둘 다 안 되면 정지
+#   오른쪽(작업구역)으로 먼저 피함 → 작업자와 가까우면 왼쪽(차선 안쪽까지만) → 둘 다 안 되면 정지
 #   복귀하며 테이프를 따라 후진할 때는 back(): 오른쪽 → 뒤로 → 왼쪽으로 한 번씩 움직여 비켜 간 뒤 계속 후진
 #   작업자 바로 옆 막는 자리에 라바콘이 있으면 그 앞에서 정지
 
 from .command import Command, valid
-from .config import (ARRIVE_TOL, CONE_AHEAD, CONE_BACK, CONE_BEHIND, CONE_BODY, CONE_DODGE_MAX, CONE_HIT, CONE_HIT_SIDE, CONE_KEEP, CONE_LEFT, CONE_LEFT_MAX,
-                     CONE_RIGHT, CONE_RIGHT_MAX, CONE_SAME, CONE_SIDE, CONE_SPOT, CONE_VIEW, LOOKAHEAD, NORMAL_SPEED)
+from .config import (ARRIVE_TOL, CONE_AHEAD, CONE_BACK, CONE_BEHIND, CONE_BODY, CONE_DODGE_MAX, CONE_HIT, CONE_HIT_SIDE, CONE_KEEP, CONE_LEFT,
+                     CONE_RIGHT, CONE_RIGHT_MAX, CONE_SAME, CONE_SIDE, CONE_SPOT, CONE_VIEW, LANE_INSIDE, LOOKAHEAD, NORMAL_SPEED)
 
 STOP = Command(None, None, 0.0)
 
@@ -114,7 +114,7 @@ class ConeAvoider:
             return to >= lane_y - CONE_RIGHT_MAX and not (worker is not None and -CONE_BEHIND < worker[0] < until)
         stay = [y] if ok(y, 0.03) else []                # 지금 줄 그대로 앞으로
         rights = [c for c in stay + [cy - CONE_RIGHT for _, cy in cones] if c <= line and ok(c) and right_ok(c)]
-        lefts = [c for c in stay + [cy + CONE_LEFT for _, cy in cones] if c > line and ok(c) and c <= lane_y + CONE_LEFT_MAX]
+        lefts = [c for c in stay + [cy + CONE_LEFT for _, cy in cones] if c > line and ok(c) and c <= lane_y - LANE_INSIDE]
         if not rights and not lefts:
             return STOP
         self._left = not rights or bool(self._left and lefts)

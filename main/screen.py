@@ -2,19 +2,15 @@
 
 # 12.24 최초 생성
 
-# main.py가 부름. 창에서 버튼을 누르거나 1 = STOP, 2 = MODE 1 (MANUAL), 3 = MODE 2 (AUTO), q = 종료
-# 그리기와 버튼만 함. 카메라, 좌표 계산, 주행은 control.py
+# button.py가 부름. 그리기만 함. 버튼·키 입력과 실행 반복은 button.py, 카메라, 좌표 계산, 주행은 control.py
 # 화면 표시: 초록 네모 = 사람 (위 숫자 = 카메라까지 바닥 거리), 주황 네모 = 라바콘
 #   분홍 선 = 찾은 테이프, 빨간 선 = 차선 가운데 (coordinate.py), 사람 아래 숫자 = 위험한 차선(로봇 왼쪽 테이프)까지 거리
-import os
-import time
-
 import cv2
 import numpy as np
 
 from control import MODES, coord
 
-VIEW_W, VIEW_H, PANEL_H = 560, 420, 110      # 카메라 한 칸 크기, 아래 칸 높이 [px]
+VIEW_W, VIEW_H, PANEL_H = 560, 420, 130      # 카메라 한 칸 크기, 아래 칸 높이 [px]
 LABEL = {"STOP": "STOP", "MANUAL": "MODE 1", "AUTO": "MODE 2"}      # 화면에 보이는 이름 (보내는 값은 그대로 MANUAL, AUTO)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
@@ -48,14 +44,8 @@ class Screen:
         w = 2 * VIEW_W
         self.buttons = {m: (w - 480 + i * 160, VIEW_H + 20, w - 340 + i * 160, VIEW_H + 90) for i, m in enumerate(MODES)}
 
-    def click(self, event, x, y, *_):
-        if event == cv2.EVENT_LBUTTONDOWN:
-            for m, (x1, y1, x2, y2) in self.buttons.items():
-                if x1 <= x <= x2 and y1 <= y <= y2:
-                    self.control.set_mode(m)
-
     def received_text(self):
-        """받은 값 두 줄. 위치는 앞쪽/옆 [cm], LANE = 로봇에서 왼쪽 테이프까지. 안 들어온 값은 --."""
+        """받은 값 세 줄. 위치는 앞쪽/옆 [cm], LANE = 로봇에서 왼쪽 테이프까지. 안 들어온 값은 --."""
         c, cm = self.control, lambda v: "--" if v is None else f"{v * 100:.0f}"
         lane, car, target = c.lane or {}, c.car or {}, c.target or {}
         people, behind = ("--" if m is None else " ".join(
@@ -65,7 +55,22 @@ class Screen:
             f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
         mode = "MODE --" if c.got_mode is None else LABEL.get(c.got_mode["mode"], c.got_mode["mode"])
         return (f"LANE {cm(lane.get('robot_d') if lane.get('lane_detected') else None)}  WORKERS {people}  REAR {behind}",
-                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  {mode}  CUTIN {c.cut.state}  PPC {c.follow.why or '--'}  AUTO {c.auto.tracker.state} {c.guard.why}")
+                f"CAR {cm(car.get('car_d'))}  CONES {cones}  TARGET {who}  {mode}  CUTIN {c.cut.state}  PPC {c.follow.why or '--'}  AUTO {c.auto.tracker.state} {c.guard.why}",
+                self.sim_text())
+
+    def sim_text(self):
+        """임시: simulation의 vehicle_risk(뒤차 위험 단계, 닿기까지 시간, 거리)와 worker_tracker(위치, 라인까지 거리와 시간, 가려졌는지)."""
+        c, cm, sec = self.control, lambda v: "--" if v is None else f"{v * 100:.0f}", lambda v: "--" if v is None else f"{v:.1f}s"
+        risk = "--" if c.vehicle_risk is None else \
+            f"{c.vehicle_risk['level']} {sec(c.vehicle_risk['ttc'])} {cm(c.vehicle_risk['distance'])}cm"
+        if c.worker_position is None:
+            return f"RISK {risk}  TRACK --"
+        visible, line, left = ({w["id"]: w[key] for w in (m or {"workers": []})["workers"]} for m, key in (
+            (c.worker_visible, "visible"), (c.worker_line_distance, "dist_to_line"), (c.worker_line_time, "time_to_line")))
+        people = c.worker_position["workers"]
+        return f"RISK {risk}  TRACK " + " ".join([str(len(people))] + [
+            f"#{w['id']} {cm(w['x'])}/{cm(w['y'])} LINE {cm(line.get(w['id']))}cm {sec(left.get(w['id']))}"
+            + (" HIDDEN" if visible.get(w["id"]) is False else "") for w in people[:3]])
 
     @staticmethod
     def fit(img):
@@ -97,38 +102,10 @@ class Screen:
         for i, line in enumerate(self.received_text()):
             cv2.putText(img, line, (16, VIEW_H + 58 + 20 * i), FONT, 0.5, (255, 255, 255), 1)
         off = [text for bad, text in ((self.control.person.error, "PERSON AI OFF"), (self.control.cones is None, "NO CONE DATA")) if bad]
-        cv2.putText(img, "  ".join(off), (16, VIEW_H + 102), FONT, 0.6, (0, 0, 255), 2)
+        cv2.putText(img, "  ".join(off), (16, VIEW_H + 122), FONT, 0.6, (0, 0, 255), 2)
         for m, (x1, y1, x2, y2) in self.buttons.items():
             on = (0, 0, 200) if m == "STOP" else (0, 150, 0)
             cv2.rectangle(img, (x1, y1), (x2, y2), on if m == self.control.mode else (110, 110, 110), -1)
             tw = cv2.getTextSize(LABEL[m], FONT, 0.9, 2)[0][0]
             cv2.putText(img, LABEL[m], ((x1 + x2 - tw) // 2, y1 + 45), FONT, 0.9, (255, 255, 255), 2)
         return img
-
-    def run(self):
-        """창을 닫거나 q를 누를 때까지 돌음."""
-        window = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-        if not window:
-            print("[screen] 연결된 모니터(데스크톱)가 없음 → 화면 없이 초음파·모드만 보냄 (Ctrl+C로 종료)", flush=True)
-        title = "main"
-        try:
-            self.control.set_mode("STOP")
-            if window:
-                self.control.start()
-                cv2.namedWindow(title)
-                cv2.setMouseCallback(title, self.click)
-            while True:
-                self.control.step()
-                if not window:
-                    time.sleep(0.02)
-                    continue
-                cv2.imshow(title, self.render())
-                key = cv2.waitKey(15) & 0xFF
-                if key == ord("q") or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
-                    break
-                if chr(key) in "123":
-                    self.control.set_mode(MODES[int(chr(key)) - 1])
-        finally:
-            self.control.close()
-            if window:
-                cv2.destroyAllWindows()

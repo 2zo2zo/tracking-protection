@@ -2,6 +2,7 @@
 
 import unittest
 import math
+import time
 
 import config as cfg
 from prediction_side import PredictionSide, CUTIN_DISTANCE, select_most_dangerous
@@ -112,13 +113,35 @@ class TestPrediction(unittest.TestCase):
             r = p.update(worker(.50), t, 1, t, distance=.50,
                          will_enter_20cm=True)
             self.assertFalse(r.clear_confirmed)
-        for k in range(8, 14):
+        for k in range(8, 13):
             t = k*DT
             r = p.update(worker(.50), t, 1, t, distance=.50,
                          will_enter_20cm=False)
-            if k < 13:
-                self.assertFalse(r.clear_confirmed)
+            self.assertFalse(r.clear_confirmed)
+            self.assertTrue(r.cutin_request)
+        for k in range(13, 19):
+            t = k*DT
+            r = p.update(worker(.55), t, 1, t, distance=.55,
+                         will_enter_20cm=False)
         self.assertTrue(r.clear_confirmed)
+        self.assertFalse(r.cutin_request)
+
+    def test_risk_remains_latched_when_selected_worker_stops(self):
+        p = new_prediction(approach_distance=cfg.APPROACH_DISTANCE)
+        r = p.update(worker(.35), 0., 1, 0., distance=.35,
+                     will_enter_20cm=True)
+        self.assertTrue(r.cutin_request)
+        r = p.update(worker(.35), .1, 1, .1, distance=.35,
+                     will_enter_20cm=False)
+        self.assertTrue(r.cutin_request)
+        self.assertFalse(r.clear_confirmed)
+
+        for k in range(2, 8):
+            t = k * DT
+            r = p.update(worker(.40), t, 1, t, distance=.40,
+                         will_enter_20cm=False)
+        self.assertTrue(r.clear_confirmed)
+        self.assertFalse(r.cutin_request)
 
     def test_id_handoff_requires_reset(self):
         p = new_prediction()
@@ -195,6 +218,29 @@ class TestTargetAndCutin(unittest.TestCase):
         self.assertAlmostEqual(r.nominal_eta, expected_eta)
         self.assertTrue(r.takeover)
         self.assertTrue(r.alarm)
+
+    def test_stationary_worker_keeps_longitudinal_guard_target(self):
+        pred = new_prediction(approach_distance=cfg.APPROACH_DISTANCE)
+        cut = new_cutin()
+        position = worker(.35, x=.90)
+        robot = (.45, self.robot[1])
+
+        q = pred.update(position, 0., 1, 0., distance=.35,
+                        will_enter_20cm=True)
+        first = cut.update(q, robot, robot_valid=True, area_clear=True)
+        self.assertEqual(first.mode, "CUT_IN")
+        self.assertGreater(first.cmd[0], 0)
+
+        q = pred.update(position, DT, 1, DT, distance=.35,
+                        will_enter_20cm=False)
+        stopped = cut.update(q, robot, robot_valid=True, area_clear=True)
+        self.assertEqual(stopped.mode, "CUT_IN")
+        self.assertEqual(stopped.target, first.target)
+        self.assertGreater(stopped.cmd[0], 0)
+
+        reached = cut.update(q, first.target, robot_valid=True, area_clear=True)
+        self.assertEqual(reached.mode, "HOLD")
+        self.assertEqual(reached.cmd, ZERO)
 
     def test_lateral_alignment_required_stop(self):
         # A robot in the wrong strip cannot move sideways into position.
@@ -349,6 +395,52 @@ class TestMostDangerousSelection(unittest.TestCase):
             with self.subTest(batch=batch):
                 with self.assertRaises(ValueError):
                     select_most_dangerous(batch, now_ts=1.)
+
+
+class TestSideGuardTargetLock(unittest.TestCase):
+    def test_selected_id_is_kept_when_another_worker_becomes_riskier(self):
+        from unittest.mock import patch
+        from guard import SideGuard
+
+        verification = dict(
+            HARDWARE_CONTROL_ENABLED=True,
+            COORDINATE_FRAME_VERIFIED=True,
+            COORDINATE_ORIGIN_VERIFIED=True,
+            ROAD_SIDE=1,
+            ROAD_LINE=cfg.LEFT_TAPE_OUTER_Y,
+            WORKER_RADIUS=.04,
+            MIN_MARGIN=.01,
+            PATH_ALLOWANCE=.002,
+            STOP_DELAY=.1,
+            STOP_DISTANCE=.001,
+        )
+        guard = SideGuard()
+
+        def frame(t, workers):
+            return dict(
+                t=t,
+                robot=dict(ok=True, y=cfg.LEFT_TAPE_OUTER_Y-.095, psi_deg=0.),
+                workers=workers,
+            )
+
+        first_t = time.monotonic()
+        first = frame(first_t, [
+            dict(id=11, x=.496, y=0., vy=.15, src="meas", in_lane=True),
+            dict(id=22, x=1.50, y=-.20, vy=0., src="meas", in_lane=True),
+        ])
+        with patch.multiple(cfg, **verification):
+            first_cmd = guard.step(first, None, 1, .10)
+            self.assertEqual(guard._target_worker_id, 11)
+            self.assertGreater(first_cmd[0][0], 0)
+
+            stopped_t = time.monotonic()
+            stopped = frame(stopped_t, [
+                dict(id=11, x=.496, y=0., vy=0., src="meas", in_lane=True),
+                dict(id=22, x=1.50, y=.11, vy=0., src="meas", in_lane=True),
+            ])
+            next_cmd = guard.step(stopped, None, 1, .10)
+            self.assertEqual(guard._target_worker_id, 11)
+            self.assertGreater(next_cmd[0][0], 0)
 
 
 class TestCoordinateBridge(unittest.TestCase):
@@ -996,6 +1088,25 @@ class TestVirtualGuardAdapter(unittest.TestCase):
             workers=dict(t=t,workers=[dict(id=5,visible=True,x=.80,
                 y=-distance+.123,dist_to_line=distance,zone="approach",
                 move=move,time_to_line=2. if move=="to_line" else None)]))
+
+    def test_active_target_id_survives_another_worker_becoming_riskier(self):
+        first = self.packets(distance=.35)
+        first["workers"]["workers"][0].update(id=11)
+        result = self.guard.step(first, 1.)
+        self.assertEqual(result["mode"], "CUT_IN")
+        self.assertEqual(result["selected_id"], 11)
+
+        next_frame = self.packets(distance=.35, t=1.1, move="stationary")
+        target = next_frame["workers"]["workers"][0]
+        target.update(id=11, time_to_line=None)
+        other = dict(target, id=22, x=2.0, dist_to_line=.19,
+                     y=-.19+.123, zone="block", move="stationary")
+        next_frame["workers"]["workers"].append(other)
+
+        result = self.guard.step(next_frame, 1.1)
+        self.assertEqual(result["mode"], "CUT_IN")
+        self.assertEqual(result["selected_id"], 11)
+        self.assertGreater(result["speed"][0], 0.)
 
     def test_wait_then_predictive_forward_virtual(self):
         r=self.guard.step(self.packets(.49,move="still"),1.)

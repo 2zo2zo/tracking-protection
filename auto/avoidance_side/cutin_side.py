@@ -300,12 +300,13 @@ class CutinSide:
         self.guard_y = None
 
     def _guard_geometry(self, worker, fixed_y):
-        """Fixed Y; only worker X becomes the target.
+        """Fixed Y; use the selected worker's measured X as the target.
 
         Check both current clearance and the 20 cm design envelope if
         geometrically possible. If the hull cannot fit in 20 cm, use the
         actual clearance and stop as soon as the fixed strip is unsafe.
-        Never create a lateral avoidance command.
+        Never create a lateral avoidance command. If the worker stops, its
+        measured X remains the longitudinal target until risk is cleared.
         """
         x, y = map(float, worker)
         fixed_y = float(fixed_y)

@@ -27,6 +27,13 @@ def to_message(camera, found, ground, t):
     return messages.make_detections(camera, objects, t)
 
 
+def choosable(cfg, net):
+    """시뮬레이터 창에서 고른 모델로 찾게 한다. 신뢰도 기준은 모델이 달라도 같다."""
+    from sim.models import CONE, Chosen
+    names = {**yolo.COCO, CONE: "cone"}
+    return Chosen(cfg, yolo, net, names, yolo.limits(cfg["DETECTOR"], names), [yolo.GROUPS.get(n, 2) for n in names.values()], "detector")
+
+
 def run(cfg, going=lambda: True):
     virtual = bool(os.environ.get("VIRTUAL_CAMERA"))      # 시뮬레이터의 실행 파일로 켜면 있다 (sim/board.py)
     size = cfg["CAMERA"]["WIDTH"], cfg["CAMERA"]["HEIGHT"]
@@ -36,6 +43,8 @@ def run(cfg, going=lambda: True):
         print(f"[detector] {label} 바닥 위치: " + ("가상 카메라 값 (config.yaml)" if virtual else f"실물 보정값 ({calib})" if calib
                                              else "config.yaml의 카메라 값 (보정 파일을 쓰지 않음)"), flush=True)
     net, on_pc = yolo.load(cfg["DETECTOR"])
+    if virtual and on_pc:
+        net = choosable(cfg, net)
     pub, sub = Publisher(cfg, "detector"), Subscriber(cfg, ("frame_front", "frame_rear"))
     # PC는 칩보다 빠르거나 늦지 않게, 정해 둔 Pi의 처리량과 지연에 맞춘다
     period = 1 / cfg["PI"]["DETECTOR_FPS"] if on_pc else 0.0

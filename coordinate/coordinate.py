@@ -293,7 +293,7 @@ class LaneDetector:
         # 같은 최대값이 여러 칸이면 그 가운데를 쓴다 (테이프보다 넓게 보일 때 대비)
         best = s[np.arange(h), j]
         eq = s >= best[:, None] - 1e-6
-        jc = np.array([np.flatnonzero(r).mean() if r.any() else 0 for r in eq])
+        jc = eq @ np.arange(eq.shape[1]) / eq.sum(1)
         col = np.clip(np.round(cpred + offs[0] + jc).astype(int), 0, w - 1)
         ok = (best >= config.TAPE_COLOR["min_cover"]) & self.valid[np.arange(h), col]
         return self.col_x[col[ok]], self.row_y[ok]

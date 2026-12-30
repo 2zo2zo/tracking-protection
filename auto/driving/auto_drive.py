@@ -4,6 +4,7 @@ import time
 from . import driving
 from .driving import LineTracker, to_pwm
 
+CAM_INSIDE = 0.10      # 카메라가 찍어서 넘겨줄 때까지 늦는 시간 [s] (가정, 미측정)
 REAR_BACK, REAR_RIGHT = 0.048, 0.018      # 후방 보정의 0점에서 로봇 뒤끝까지, 좌우 가운데까지 (영상의 오른쪽) [m]. 렌즈까지 3.0 cm + 렌즈에서 뒤끝 1.8 cm
 STALE = 0.2      # 진행 방향 카메라의 새 화면이 이 시간 동안 없으면 정지 [s]
 if driving.PWM_MIN == 0:      # driving.py를 아직 측정하지 않음 → manual/driving/motor_command.py의 실측(모터값 50 = 앞 0.37, 옆 0.26 m/s)을 씀
@@ -14,6 +15,14 @@ def lane_robot(res, rear, cone=None):
     """coordinate 결과(CoordinateResult) → driving.py 입력. x_far = 따라가는 왼쪽 테이프가 보이는 가장 먼 거리 [m]."""
     pts = res.lane.pts_right if rear else res.lane.pts_left      # 뒤를 보면 왼쪽 테이프가 오른쪽에 보임
     return {**res.robot, "t": res.t, "cone": cone, "x_far": float(pts[:, 1].max()) if pts is not None and len(pts) else None}
+
+
+def with_late(robot, now):
+    """찍은 시각(shot)이 있으면 지금까지 늦은 시간(late)을 넣는다. 라바콘은 따로 찍힌 화면에서 찾은 것이라 따로 센다."""
+    if not robot or not robot.get("shot"):
+        return robot
+    c = robot["cone"]
+    return {**robot, "late": now - robot["shot"] + CAM_INSIDE, "cone": c and {**c, "late": now - c.get("shot", robot["shot"]) + CAM_INSIDE}}
 
 
 def from_rear_end(robot):
@@ -36,8 +45,9 @@ class AutoDrive:
     def step(self, front, rear, guard=None):
         """front, rear = lane_robot() 결과. 모터값 4개 (좌전, 좌후, 우전, 우후)를 돌려줌.
         guard = 방호 중이면 (모터값, (앞 속도, 왼쪽 속도)). 그동안 라인 추적은 쉬고, None이 되면 원래 간격으로 복귀."""
-        rear = from_rear_end(rear)
-        now, robot = time.monotonic(), front if self.tracker.direction > 0 else rear
+        now = time.monotonic()
+        front, rear = (with_late(r, now) for r in (front, from_rear_end(rear)))
+        robot = front if self.tracker.direction > 0 else rear
         new = robot is not None and robot["t"] != self.t and now - robot["t"] < STALE
         if new or now - self.last >= STALE:              # 새 화면마다 한 번. 끊기면 차선을 놓친 것으로 → 정지
             cmd, _ = self.tracker.update(*((front, rear) if new else (None, None)), takeover=guard is not None,

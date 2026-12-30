@@ -159,6 +159,12 @@ class Finder(Worker):
         n, t, boxes, _ = self.found[name]
         return (n, [b for b in boxes if b[0] == "cone"]) if time.monotonic() - t < BOX_TIME else (0, [])
 
+    def stamp(self, robot, name, shot):
+        """AUTO에 넘길 값에 찍은 시각을 넣음. 늦게 보이는 만큼 더 간 것을 driving.py가 계산에 넣게."""
+        robot["shot"] = shot
+        if robot["cone"]:
+            robot["cone"]["shot"] = self.found[name][3]
+
 
 def find_cones(yolo, frame):
     """화면 하나의 라바콘 [("cone", 점수, 네모)]. 모델은 640x480을 받으므로 후방(1280x720)은 줄이고 위아래를 60줄씩 채움."""
@@ -357,9 +363,10 @@ class Control:
             (pn, persons), (cn, cones) = self.person.boxes(name), self.person.cones(name)
             if not self.views[name].ready and self.scenes[name] is not None and n == self.scenes[name][0][0]:
                 continue                             # 각도 보정 중에는 같은 화면을 두 번 세지 않음
-            key = (n, pn, cn, len(persons), len(cones))
+            key = (n, pn, len(persons))              # 라바콘만 새로 찾은 것은 다음 화면에서 함께 (같은 화면을 두 번 계산하면 그만큼 늦어짐)
             if self.scenes[name] is None or key != self.scenes[name][0]:
                 self.views[name].update(frame, pn, persons, cones, cn)
+                self.person.stamp(self.views[name].robot, name, cam.when(n))
                 if self.scenes[name] is None or n != self.scenes[name][0][0]:      # 새 화면일 때만
                     send(self.mq, LANE_POSE, t=cam.when(n), camera=name, **self.views[name].pose)
                 self.scenes[name] = key, frame, persons, cones

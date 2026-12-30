@@ -25,8 +25,9 @@ class Robot(MeasuredRobot):
     """test_logic 의 가짜 로봇에 후방 카메라와 실차에서 본 쏠림을 더한 것. 차선은 x = 0 ~ LEN."""
     ROT = (*MeasuredRobot.ROT, (20, 2.12), (50, 2.67))       # 팀 속도표 (simulation/config.yaml MOTOR_TABLE)
 
-    def __init__(self, seed, cones=(), frame=0.07, every=2, lean=3.5, spin=(-2.7, 1.9), pace=1.0, x=0.5, hide=0.35, rear_cone=True, start=(0.0, 0.0), guard=(), **kw):
-        super().__init__(*start, seed=seed, step=frame, **kw)
+    def __init__(self, seed, cones=(), frame=0.07, every=2, lean=3.5, spin=(-2.7, 1.9), pace=1.0, x=0.5, hide=0.35, rear_cone=True, start=(0.0, 0.0), guard=(), twist=-0.85, **kw):
+        super().__init__(*start, seed=seed, step=frame, twist=twist, **kw)       # 왼쪽으로 가면 오른쪽으로 돎 (12-29, 30 기록: 1 m 에 0.85 rad 쯤)
+        self.held = 0.0                                      # 멈춘 채로 밀고 있은 시간 [s]
         self.x, self.cones, self.every, self.k = x, cones, every, 0          # every: 라바콘은 몇 화면에 한 번 찾는지
         self.lean, self.spin, self.pace, self.hide, self.rear_cone = math.radians(lean), spin, pace, hide, rear_cone
         self.guard = guard                                   # 방호가 끼어드는 (시작, 끝) 시각들. 그동안 오른쪽으로 비킴
@@ -42,6 +43,16 @@ class Robot(MeasuredRobot):
             self.wander = self.rng.gauss(0, 1.0)
         self.drift = -abs(self.v[0]) * d * self.lean, math.radians((self.spin[0] if d > 0 else self.spin[1] if d else 0) + (self.wander if d else 0))
         psi, x = self.psi, self.x
+        cmd = self.pwm
+        if cmd[0] == 0 and (cmd[1] or cmd[2]):               # 멈춘 바퀴는 약하게 밀면 늦게 움직이기 시작함 (12-30 기록: 횡 12 로 0.13초면 73% 가 안 움직임)
+            need = 0.08 + 0.04 * (15 - abs(cmd[1])) if cmd[1] else 0.005 * (40 - abs(cmd[2]))
+            wait = min(sec, max(0.0, need - self.held)) if abs(self.v[1]) + 0.1 * abs(self.v[2]) < 0.03 else 0.0
+            self.held += wait
+            self.pwm = (0, 0, 0)
+            super().sleep(wait)
+            self.pwm, sec = cmd, sec - wait
+        else:
+            self.held = 0.0
         super().sleep(sec)
         self.x = x + (self.x - x) * self.pace
         self.touch = min([self.touch, *(sim_cone.gap(self.x, self.y, self.psi, c) for c in self.cones)])
@@ -61,7 +72,8 @@ class Robot(MeasuredRobot):
         side, back = (0.0, 0.0) if d > 0 else (auto_drive.REAR_RIGHT, auto_drive.REAR_BACK)
         cone = cone and {"dist": None if cone["dist"] is None else cone["dist"] + back, "dy": cone["dy"] - side}
         return {**out, "ok": True, "y": d * y + side + self.rng.gauss(0, 0.004), "psi_deg": max(-10.0, min(10.0, math.degrees(psi) + self.rng.gauss(0, 0.4))),
-                "lane_width": 0.58, "lane_mode": "left_only", "x_far": far + back + self.rng.gauss(0, 0.02), "cone": cone}
+                "lane_width": 0.58, "lane_mode": "left_only", "x_far": far + back + self.rng.gauss(0, 0.02), "cone": cone,
+                "shot": max(1e-9, self.t - self.delay + auto_drive.CAM_INSIDE)}      # 카메라 안에서 늦은 것은 잴 수 없음
 
 
 def trip(job):
@@ -95,15 +107,30 @@ CASES = [("라바콘 없음", {}), ("라바콘 1개", dict(cones=((1.5, 0.20),))
          ("1개, 실제로 15% 빠름", dict(cones=((1.5, 0.20),), pace=1.3)), ("1개, 실제로 10% 느림", dict(cones=((1.5, 0.20),), pace=1.03)),
          ("1개, 초당 10번", dict(cones=((1.5, 0.20),), frame=0.10, every=1)), ("1개, 초당 7번", dict(cones=((1.5, 0.20),), frame=0.14, every=1)),
          ("비켜서 출발", dict(start=(0.06, 8.0), cones=((1.5, 0.20),))), ("방호가 끼어듦", dict(guard=((3, 4), (30, 31)))),
-         ("1개, 카메라 지연 0.25초", dict(cones=((1.5, 0.20),), delay=0.25)), ("1개, 후방에서 못 찾음", dict(cones=((1.5, 0.20),), rear_cone=False))]
+         ("1개, 카메라 지연 0.25초", dict(cones=((1.5, 0.20),), delay=0.25)),
+         ("1개, 12-30 실차처럼 0.45초", dict(cones=((1.5, 0.20),), delay=0.45, frame=0.14, every=1, start=(0.08, 1.0))), ("1개, 후방에서 못 찾음", dict(cones=((1.5, 0.20),), rear_cone=False))]
 # MeasuredRobot 은 12-23 속도표를 쓰고 driving.py 는 다시 잰 1.14배를 믿으므로, 따로 적지 않은 조건은 1.14배로 맞춘다
 
 
 def random_trip(i):
     r = random.Random(i)
     return i, 60, dict(cones=((r.uniform(1.2, 1.8), r.uniform(0.16, 0.25)),), pace=1.14 * r.uniform(0.9, 1.1), lean=r.uniform(0, 5),
-                       spin=(r.uniform(-4, 1), r.uniform(-1, 3)), delay=r.uniform(0.08, 0.25), tau=r.uniform(0.05, 0.12), side=r.uniform(0.85, 1.15),
+                       spin=(r.uniform(-4, 1), r.uniform(-1, 3)), delay=r.uniform(0.08, 0.25), tau=r.uniform(0.05, 0.12), side=r.uniform(0.85, 1.15), twist=r.uniform(-1.4, -0.3),
                        frame=r.uniform(0.06, 0.12), every=r.choice((1, 2, 3)), start=(r.uniform(-0.04, 0.05), r.uniform(-7, 7)))
+
+
+def start_trip(job):
+    """출발해서 12초 동안 가장 왼쪽으로 간 y [m] (몸이 틀어진 것 포함)"""
+    y, psi, side, twist, seed = job
+    r = Robot(seed, start=(HOME - y, psi), side=side, twist=twist, pace=1.14, delay=0.45, frame=0.14, every=1)
+    auto_drive.time = type("Clock", (), {"monotonic": staticmethod(lambda: r.t)})
+    auto, left = auto_drive.AutoDrive(), r.y
+    while r.t < 12:
+        r.sleep(r.step)
+        r.k += 1
+        r.send(auto.step(r.look(+1), r.look(-1)))
+        left = max(left, r.y + 0.105 * abs(math.sin(r.psi)))
+    return left
 
 
 def main(n=6, sec=90):
@@ -125,6 +152,13 @@ def main(n=6, sec=90):
     hit, stuck = [i for i, o in enumerate(out) if o[0] <= 0], [i for i, o in enumerate(out) if o[3] >= 6 or len(o[1]) < 2]
     print(f"무작위 로봇 {RANDOM}대 (속도 ±10%, 쏠림, 지연, 라바콘 위치): 닿음 {len(hit)}대 {hit}, 멈춰 버림 {len(stuck)}대 {stuck}, "
           f"가장 좁은 틈 {min(o[0] for o in out) * 100:.1f} cm, 양방향 회피 {sum(o[5] == {1, -1} for o in out)}대")
+    # 화면이 0.45초 늦어도 출발할 때 왼쪽 바퀴가 선(판 끝)을 넘지 않음 (12-30 실차: 6 cm 에서 출발해 23 cm 까지 가서 빠짐)
+    with ProcessPoolExecutor() as pool:
+        left = list(pool.map(start_trip, [(y, psi, side, tw, s) for y in (0.06, 0.14, 0.20) for psi in (-5, 1, 5) for side in (0.85, 1.15, 1.5) for tw in (-1.4, -0.4) for s in (1, 2)]))
+    over = sum(v > 0.295 - 0.083 for v in left)
+    print(f"화면이 0.45초 늦을 때 출발: 가장 왼쪽 {max(left) * 100:.0f} cm, 왼쪽 바퀴가 선을 넘음 {over}/{len(left)}")
+    if over:
+        bad.append("출발")
     # 카메라가 끊기면 0.5초 안에 바퀴가 멈추고, 다시 나오면 이어서 감
     r = Robot(1, cones=((1.5, 0.20),), pace=1.14)
     auto_drive.time = type("Clock", (), {"monotonic": staticmethod(lambda: r.t)})

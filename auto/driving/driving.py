@@ -43,6 +43,8 @@ FOLLOW_SIDE = +1                     # +1 왼쪽 라인, -1 오른쪽 라인
 D0 = 0.15                            # 따라가는 라인(테이프 중심선)과의 목표 간격 [m]
 SPEED = 0.2166                       # 종방향 속도 [m/s] = 전진 PWM 10 의 실제 속도 (속도표 0.19 x 1.14)
 A_D, B_D = 0.045, 0.01               # 거리 보정 시작 / 끝 [m]
+B_D_RUN = 0.025                      # LineTracker 의 끝 [m]. 남은 것은 달리면서 맞춤 (실차: 마지막 1~2 cm 를 서서 맞추느라 1~2초씩 멈춤)
+B_D_CONE = 0.015                     # 비키기를 끝내는 기준 [m]. 더 좁히면 마지막 1 cm 를 서서 맞추느라 몇 초씩 걸림 (실차)
 A_D_CONE = 0.03                      # 라바콘을 피하는 동안의 거리 보정 시작 [m]
 A_PSI, B_PSI = math.radians(7), math.radians(3.5)   # 헤딩 보정 시작 / 끝. 제자리 회전은 한 번에 5~6도 돌아서 더 좁히면 좌우로 왔다 갔다 함 (실차)
 K_Y, K_PSI = 1.5, 2.0                # P 게인: 횡 [1/s], 요 [1/s]
@@ -67,6 +69,7 @@ AVOID_DIST = 0.30                    # 카메라에서 라바콘까지 이 거�
 CONE_GAP = 0.03                      # 지나갈 때 로봇과 라바콘 사이 틈 [m]
 CONE_HALF = 0.057                    # 라바콘 바닥판 8x8 cm 가 비스듬히 놓였을 때의 반폭 [m]
 ROBOT_HALF_W, ROBOT_HALF_L = 0.083, 0.105   # 로봇 폭, 길이의 절반 [m] (카메라는 앞뒤 끝에 있다고 봄)
+GAP_LATE = 0.10                      # 화면이 0.2초보다 늦으면, 더 늦은 1초당 틈을 이만큼 (지나가는 거리는 그 두 배) 넓힘 [m/s]. 옆을 지나며 흔들리는 것을 늦게 알아챔
 PATH_MARGIN = 0.015                   # 로봇 폭보다 이만큼 더 넓은 길 안의 라바콘만 피함. CONE_GAP 보다 작아야 함 [m]
 BLIND_X = ROBOT_HALF_L + CONE_HALF + AVOID_DIST      # 이보다 멀면 카메라에 보인다고 봄. 로봇 중심 기준 [m]
 PASS_EXTRA = -0.02                   # 다 지나갔다고 보기 전에 더 가는 거리 [m]. 라바콘 대각선 반폭으로 셈하므로 2 cm 일러도 바닥판(반폭 4 cm)은 지남
@@ -92,6 +95,8 @@ SPEED_X = ((0, 0), (4.9, 0), (5, .128), (7, .15), (10, .19), (14, .225), (20, .2
 FASTER = 1.14                        # 자로 다시 잰 속도(PWM 17 에 0.28 m/s) / 위의 표
 V_Y, V_SIDE = 0.15, 0.083            # 이어서 / 끊어서 횡이동할 때의 속도 [m/s]
 SPEED_W = ((0, 0), (10, 1.47), (14, 1.80), (20, 2.12), (50, 2.67))    # 제자리 회전 PWM → [rad/s]. 14 까지 실차 실측, 그 위는 팀 속도표 (실차에서 40 으로 50 ms 에 5~6도)
+PWM_Y_KICK, SIDE_MIN = 16, 0.20      # 옆으로 가기 시작할 때와 끊어 갈 때의 PWM, 이어서 갈 때 최소한 미는 시간 [s]. 12 로 0.13초 밀면 73% 는 안 움직임 (실차 기록)
+SIDE_TWIST = 2.3                     # 왼쪽으로 가면 오른쪽으로 (오른쪽이면 왼쪽으로) 초당 7도쯤 도는 것을 미리 막는 회전 PWM (12-29, 30 실차 기록)
 FAST = 0.075                         # 횡속도 명령이 이보다 크면(약 5 cm 넘게 남음) 끊지 않고 이어서 옆으로 감 [m/s]
 TRIM = 6                             # 달리면서 바퀴별로 줄 수 있는 최대 PWM 보정
 TRIM_Y, TRIM_W, RUN_W = 80.0, 16.0, 30.0            # 1 m/s 당 횡 보정, 1 rad/s 당 회전 보정 PWM (옆으로 갈 때, 달릴 때)
@@ -169,7 +174,8 @@ class LineCore:
         self.side = follow_side
         self.d0 = d0
         self.speed = speed
-        self.a_d, self.b_psi = A_D, B_PSI    # 거리 보정을 시작하는 기준 [m], 헤딩 보정을 끝내는 기준 [rad]
+        self.a_d, self.b_d, self.b_psi = A_D, B_D, B_PSI     # 거리 보정을 시작 / 끝내는 기준 [m], 헤딩 보정을 끝내는 기준 [rad]
+        self.gap = CONE_GAP
         self.state = "DRIVE"
         self.direction = +1          # +1 전진, -1 후진
         self.alarm = False           # 복귀 실패로 멈췄을 때 True (차선 다시 보이면 해제)
@@ -315,7 +321,7 @@ class LineCore:
 
         # ④ 상태 바꾸기 (시작은 A, 끝은 B 로 나눠 경계에서 떨지 않게)
         if self._avoiding:
-            close = abs(e) < B_D and abs(psi) < self.b_psi
+            close = abs(e) < B_D_CONE and abs(psi) < self.b_psi
             far = abs(e) > self.a_d or abs(psi) > A_PSI
             self.state = "PASS" if close or (self.state == "PASS" and not far) else "AVOID"
         elif self.state in ("DRIVE", "HOLD", "AVOID", "PASS"):
@@ -330,7 +336,7 @@ class LineCore:
         elif self.state == "ALIGN_LAT":
             if abs(psi) > A_PSI:
                 self.state = "ALIGN_YAW"
-            elif abs(e) < B_D:
+            elif abs(e) < self.b_d:
                 self.state = "DRIVE"
 
         # ⑤ 상태별 명령
@@ -367,12 +373,12 @@ class LineCore:
         if self._avoiding:
             if off < side_gap + CONE_GAP + 0.05 and (dist or 0) < 2 * AVOID_DIST:     # 비킨 뒤에도 보이면 위치를 고침
                 self._cone_x = self.direction * (max(self.direction * self._cone_x, edge) if dist is None else edge + dist)
-            if self.direction * self._cone_x < -(edge + (PASS_EXTRA if self.direction > 0 else PASS_BACK)):
+            if self.direction * self._cone_x < -(edge + (PASS_EXTRA if self.direction > 0 else PASS_BACK) + 2 * (self.gap - CONE_GAP)):
                 self._avoiding = False                  # 다 지나감
         if off > side_gap + PATH_MARGIN or (dist or 0) > AVOID_DIST:
             return                                      # 못 봤거나, 지나갈 길 밖이거나, 아직 멂
         # 라인 안쪽을 - 로 놓고 계산 (왼쪽 라인이면 오른쪽으로 비킴)
-        goal = self.side * (y + cone["dy"]) - (side_gap + CONE_GAP)
+        goal = self.side * (y + cone["dy"]) - (side_gap + self.gap)
         limit = -(W / 2 - ROBOT_HALF_W - LINE_GAP)
         if goal < limit - PATH_MARGIN:                  # 틈을 조금 줄여도 비킬 자리가 없음
             self._blocked, self._avoiding = BLOCK_SEC, False
@@ -458,14 +464,19 @@ class LineTracker(LineCore):
 
     def __init__(self, follow_side=FOLLOW_SIDE, d0=D0, speed=SPEED):
         super().__init__(follow_side, d0, speed)
+        self.b_d = B_D_RUN
         self._v = {1: speed, -1: FASTER * _table(SPEED_X, PWM_BACK)}     # 실제로 보낸 평균 PWM 의 속도 [m/s] (전진, 후진)
         # 바퀴
         self._way, self._kick = 0, 0.0       # 달리는 방향(0 = 멈춤), 밀어 줄 남은 시간 [s]
         self._pulse, self._rest = None, 0.0  # 끊어 움직이는 중인 [바퀴 PWM, 남은 시간, 횡속도], 쉴 남은 시간 [s]
+        self._run = 0.0                      # 이어서 옆으로 간 시간, 방향이 부호 [s]
         self._turning = False                # 마지막으로 끊어 움직인 것이 회전인지
         self._debt, self._carry = [0.0, 0.0], [0.0, 0.0]     # 아직 못 움직인 양 [m, rad], 정수 PWM 으로 못 낸 나머지 (횡, 회전)
         self._spin, self._spun = None, None  # 지금 쓰는 회전 PWM, 직전에 회전을 시작할 때의 헤딩 [도]
         self._vy, self._mark, self._push = 0.0, None, 0      # 지금 내보내는 횡속도 [m/s], 멈췄는지 보는 기준 [위치, 시간], 올린 횡 PWM
+        self._clock, self._odo, self._late = 0.0, 0.0, CAM_DELAY       # 시각 [s], 앞뒤로 간 양의 합 [m], 화면이 늦은 시간 [s]
+        self._timed = False                  # 늦은 시간을 한 번이라도 쟀는지
+        self._path = [(0.0, 0.0, 0.0)]       # 최근의 (시각, _odo, _moved)
         # 라인
         self._moved = 0.0                    # 옆으로 움직인 양의 합, 왼쪽 + [m]
         self._base = []                      # 최근 5번 라인을 봤을 때의 (옆 위치 - _moved)
@@ -490,6 +501,8 @@ class LineTracker(LineCore):
         k = math.exp(-dt / MOTOR_LAG)
         self._advance(v * dt + (self._vx - v) * MOTOR_LAG * (1 - k))
         self._vx = v + (self._vx - v) * k
+        self._clock += dt
+        self._path = [p for p in self._path if p[0] > self._clock - 2.0] + [(self._clock, self._odo, self._moved)]
         self.b_psi = min(0.9 * A_PSI, max(B_PSI, 0.6 * 1.34 * min(dt, 0.3)))      # 화면이 느리면 한 번에 더 많이 돌므로 그만큼 일찍 끝냄
         cmd, st = super().update(front, rear, takeover, resume, guard_cmd, dt)
         self._hold = self._hold + dt if self.state == "HOLD" else 0.0
@@ -505,12 +518,39 @@ class LineTracker(LineCore):
         self._x_pwm = sum(pwm.values()) / 4
         return DriveCommand(cmd.vx, cmd.vy, cmd.wz, pwm), st
 
+    def _fix_side(self, robot):
+        """화면이 찍힌 뒤 움직인 만큼을 넣어 지금 위치로 고친다. 안 그러면 늦게 보이는 만큼 지나친다 (실차: 출발할 때 왼쪽 바퀴가 선 밖으로 빠짐)."""
+        robot = super()._fix_side(robot)
+        if not robot or not robot.get("ok") or robot.get("y") is None:
+            return robot
+        late = min(1.0, robot.get("late", CAM_DELAY))
+        self._late += (0.2 if self._timed else 1.0) * (late - self._late)      # 화면마다 들쭉날쭉해서 고르게. 처음에는 잰 값 그대로
+        self._timed = True
+        self.gap = CONE_GAP + GAP_LATE * max(0.0, self._late - 0.2)
+        dx, dy = self._since(self._late)
+        self._y, far, cone = robot["y"] + dy, robot.get("x_far"), robot.get("cone")
+        if cone:                             # 라바콘은 라인보다 먼저 찍힌 화면에서 찾은 것일 수 있음
+            cx, cy = self._since(min(1.0, cone.get("late", self._late)))
+            cone = {**cone, "dist": None if cone["dist"] is None else max(0.0, cone["dist"] - self.direction * cx), "dy": cone["dy"] - cy}
+        return {**robot, "y": self._y, "cone": cone, "x_far": None if far is None else far - self.direction * dx}
+
+    def _since(self, late):
+        """late 초 전부터 지금까지 움직인 양 (앞뒤, 옆) [m]."""
+        out = []
+        for i, t in ((1, self._clock - late), (2, self._clock - late - MOTOR_LAG)):       # 앞뒤(_odo)에는 모터가 늦는 것이 이미 들어 있음
+            a = max((p for p in self._path if p[0] <= t), default=self._path[0])
+            b = min((p for p in self._path if p[0] > t), default=a)
+            k = min(1.0, max(0.0, (t - a[0]) / (b[0] - a[0]))) if b[0] > a[0] else 0.0
+            out.append(self._path[-1][i] - a[i] - k * (b[i] - a[i]))
+        return out
+
     def _move(self, dx, dy):                 # 앞뒤는 명령이 아니라 실제로 보낸 PWM 으로 셈 (_advance)
         super()._move(0.0, dy)
 
     def _advance(self, dx):
         super()._move(dx, 0.0)
         self._pos += dx
+        self._odo += dx
         self._gone[0] += abs(dx)
 
     def _decide(self, robot, takeover, resume, guard_cmd, dt):
@@ -533,9 +573,9 @@ class LineTracker(LineCore):
         if ok:
             self._notice(robot)
             use = self._steer(robot, dt)
-            cone, late = robot.get("cone"), abs(self._vx) * CAM_DELAY
-            if use.get("x_far") is not None:             # 화면이 찍힌 뒤 더 간 만큼 끝이 가까움
-                use["x_far"] = None if self._hides(cone, robot["x_far"]) else robot["x_far"] - late
+            cone = robot.get("cone")
+            if use.get("x_far") is not None and self._hides(cone, robot["x_far"]):
+                use["x_far"] = None
             self._ends = (self._ends + [use.get("x_far") or 9.0])[-3:]
             if not cone and not was and self.direction < 0:
                 memo = self._ahead_cone()
@@ -585,7 +625,7 @@ class LineTracker(LineCore):
         y = sorted(self._base)[len(self._base) // 2] + self._moved
         e, cone = self._home(robot) - y, None
         if was or self._back:
-            if self._gone[0] >= GONE_X or self._gone[1] >= GONE_Y or not (was or abs(e) > B_D):
+            if self._gone[0] >= GONE_X or self._gone[1] >= GONE_Y or not (was or abs(e) > self.b_d):
                 return robot, None
             if was and self.state == "PASS":
                 y = self._goal               # 지나가는 동안은 배워 둔 쏠림 보정만으로 똑바로
@@ -618,7 +658,7 @@ class LineTracker(LineCore):
             return
         self._rear_eye |= self.direction < 0
         dist = cone["dist"]
-        spot = self._pos - self._vx * CAM_DELAY + self.direction * (self.EDGE + (0.25 if dist is None else dist)), robot["y"] + cone["dy"]
+        spot = self._pos + self.direction * (self.EDGE + (0.25 if dist is None else dist)), robot["y"] + cone["dy"]
         if dist is not None or self._near is None:
             self._near, self._near_age = spot, 0.0
         if dist is None:
@@ -657,7 +697,10 @@ class LineTracker(LineCore):
 
     # ---- 바퀴 ---------------------------------------------------------
     def _stand(self):
-        self._way, self._pulse, self._vy, self._debt, self._carry = 0, None, 0.0, [0.0, 0.0], [0.0, 0.0]
+        self._way, self._pulse, self._vy, self._run, self._debt, self._carry = 0, None, 0.0, 0.0, [0.0, 0.0], [0.0, 0.0]
+
+    def _wait(self, dt):                     # 회전한 것이 화면에 다 보일 때까지. 짧게 돌면 도는 양이 들쭉날쭉해서 계산으로 넣지 않음
+        return max(REST, self._late + MOTOR_LAG) + 1.5 * dt
 
     def _wheels(self, cmd, dt):
         """명령 → 바퀴 PWM. 다음 프레임까지 그대로 나간다고 보고 정한다."""
@@ -667,7 +710,7 @@ class LineTracker(LineCore):
             return zero
         if abs(cmd.vx) > SPEED / 2:
             if self._way == 0 and self._turning and (self._pulse or self._rest > 0):       # 회전이 화면에 다 보일 때까지 서 있음. 바로 출발하면 넘어간 것을 늦게 알아 좌우로 흔들림
-                self._rest, self._pulse = REST + 1.5 * dt if self._pulse else self._rest - dt, None
+                self._rest, self._pulse = self._wait(dt) if self._pulse else self._rest - dt, None
                 return zero
             way = 1 if cmd.vx > 0 else -1
             self._spun = None
@@ -684,16 +727,24 @@ class LineTracker(LineCore):
             self._pulse[1] -= dt
             if self._pulse[1] > dt / 2:
                 return self._pulse[0]
-            self._pulse, self._vy, self._rest = None, 0.0, REST + (1.5 * dt if self._turning else 0.0)     # 화면이 느리면 돈 것도 늦게 보임
+            slow = self._turning or self.side * self._vy > 0           # 선 쪽으로 간 것도 화면에 다 보일 때까지 기다림. 어림보다 빨리 갔으면 다음에 선을 넘음
+            self._pulse, self._vy, self._rest = None, 0.0, self._wait(dt) if slow else REST
         elif self._rest > 0:
             self._rest -= dt
-        self._vy = 0.0
-        if abs(cmd.vy) > FAST and abs(cmd.wz) < K_PSI * math.radians(7):
-            self._debt, self._rest, self._turning = [0.0, 0.0], REST, False        # 멈춘 뒤 한 번 쉬며 화면이 따라오게 함
+        self._vy, run = 0.0, self._run if self._run * cmd.vy > 0 else 0.0
+        self._run = 0.0
+        if (abs(cmd.vy) > FAST or 0 < abs(run) < SIDE_MIN - dt / 2) and abs(cmd.wz) < K_PSI * math.radians(7):
+            self._run = run + math.copysign(dt, cmd.vy)
+            self._debt, self._turning = [0.0, 0.0], False
+            self._rest = self._wait(dt) if self.side * cmd.vy > 0 else REST        # 멈춘 뒤 한 번 쉬며 화면이 따라오게 함
             self._vy = math.copysign(V_Y, cmd.vy)
-            w = round(_clamp(2 * cmd.wz * TRIM_W, 4.0))      # 옆으로 가면 몸체가 돌아가서 세게 잡음
-            return self._mix(0, math.copysign(PWM_Y + self._push + abs(w), cmd.vy), w)   # 약한 바퀴도 PWM_Y 아래로 내려가지 않게
+            return self._side((PWM_Y_KICK if abs(run) < KICK_SEC else PWM_Y) + self._push, cmd.vy, _clamp(2 * cmd.wz * TRIM_W, 4.0))
         return self._align(cmd, dt) or zero
+
+    def _side(self, pwm, way, w=0.0):
+        """옆으로 가는 바퀴 PWM. 몸이 도는 것을 미리 막고, 약한 바퀴도 pwm 아래로 내려가지 않게 한다."""
+        w = round(w + math.copysign(SIDE_TWIST, way))
+        return self._mix(0, math.copysign(pwm + abs(w), way), w)
 
     @staticmethod
     def _mix(x, y, w):
@@ -738,7 +789,7 @@ class LineTracker(LineCore):
         elif abs(y) / V_Y >= PULSE:          # 조금씩 여러 번 가면 느려서 남은 거리의 70% 를 한 번에 감
             self._turning = False
             sec = max(min(abs(y) / V_Y, PULSE_MAX), min(SIDE_MAX, 0.7 * abs(cmd.vy) / K_Y / V_Y))
-            self._pulse, self._vy = [self._mix(0, math.copysign(PWM_Y + self._push, y), 0), sec], math.copysign(V_SIDE, y)
+            self._pulse, self._vy = [self._side(PWM_Y_KICK + self._push, y), sec], math.copysign(V_SIDE, y)
         else:
             return None
         self._debt = [0.0, 0.0]
@@ -747,7 +798,7 @@ class LineTracker(LineCore):
     def _spin_pwm(self, dt):
         """직전 회전에서 거의 안 돌았으면 세게, 반대로 넘어갔으면 약하게."""
         if self._spin is None:
-            self._spin = PWM_W if dt < 0.08 else 20
+            self._spin = PWM_W if dt < 0.08 else 25      # 20 으로는 절반이 안 돎 (12-30 실차 기록)
         elif self._spun is not None and self._psi is not None:
             if abs(self._psi - self._spun) < 1.5:
                 self._spin = min(PWM_W, self._spin + 5)

@@ -20,6 +20,7 @@ import control  # noqa: E402
 
 LOGS = os.path.expanduser("~/line_tracking_logs")
 WAIT = 40.0          # 카메라와 AI 칩이 켜지기를 기다리는 시간 [s]
+OTHER = 0.4          # 가지 않는 쪽 화면을 계산하는 간격 [s]. 매번 하면 가는 쪽이 늦어짐 (실차: 0.5초 늦어 선 밖으로 나감)
 OUT_Y = 0.26         # 로봇 가운데가 차선 가운데에서 이보다 멀면 (바퀴가 테이프 밖) 정지 [m]
 WHERE = {1: "front", -1: "rear"}
 
@@ -37,8 +38,8 @@ class Runner:
                      "rear": control.Cam("후방 카메라", control.open_rear, control.SIZE["rear"])}
         self.finder = control.Finder("라바콘 찾기", load_cone, self.cams)
         self.views = {name: control.View(name) for name in self.cams}
-        self.done = {name: None for name in self.cams}        # 카메라: 마지막으로 계산한 (화면 번호, 라바콘 화면 번호)
-        self.auto = control.AutoDrive()
+        self.done = {name: None for name in self.cams}        # 카메라: 마지막으로 계산한 화면 번호
+        self.auto, self.when = control.AutoDrive(), {name: 0.0 for name in self.cams}      # when = 마지막으로 계산한 시각
 
     def wheels(self, values):
         if self.bot:
@@ -46,15 +47,19 @@ class Runner:
                 self.bot.Ctrl_Muto(m, v)
 
     def look(self):
-        """새 화면이나 새 라바콘 결과가 있으면 다시 계산 (control.py 의 look 과 같음)."""
-        for name, cam in self.cams.items():
+        """새 화면이 있으면 다시 계산. 가는 쪽을 먼저, 반대쪽은 가끔 (차선 끝 가까이에서는 둘 다 매번)."""
+        tr, now = self.auto.tracker, time.monotonic()
+        for name in ("front", "rear")[::tr.direction]:
+            if name != WHERE[tr.direction] and tr._left is None and now - self.when[name] < OTHER:
+                continue
+            cam = self.cams[name]
             n, frame = cam.read()
             cn, cones = self.finder.cones(name)
-            key = n, cn
-            if frame is None or key == self.done[name] or (not self.views[name].ready and self.done[name] and n == self.done[name][0]):
+            if frame is None or n == self.done[name]:
                 continue
             self.views[name].update(frame, 0, [], cones, cn)
-            self.done[name] = key
+            self.finder.stamp(self.views[name].robot, name, cam.when(n))
+            self.done[name], self.when[name] = n, now
 
     def broken(self):
         """멈춰야 하는 고장이면 그 이유. 카메라나 라바콘 찾기가 1초 넘게 끊긴 것."""
@@ -106,7 +111,7 @@ class Runner:
         t0, last, was, way, out, turns = time.monotonic(), None, None, 1, 0, 0
         with open(path, "w", newline="") as f:
             log = csv.writer(f)
-            log.writerow("t state dir ok y psi_deg x_far cone_dist cone_dy fl rl fr rr".split())
+            log.writerow("t state dir ok y psi_deg x_far cone_dist cone_dy fl rl fr rr late".split())
             try:
                 while time.monotonic() - t0 < sec:
                     self.look()
@@ -124,7 +129,7 @@ class Runner:
                     last, r = self.auto.last, views[way < 0]
                     c = r["cone"] or {}
                     log.writerow([round(last - t0, 3), tr.state, tr.direction, int(r["ok"]), *(None if v is None else round(v, 4) for v in (
-                        r["y"], r["psi_deg"], r["x_far"], c.get("dist"), c.get("dy"))), *values])
+                        r["y"], r["psi_deg"], r["x_far"], c.get("dist"), c.get("dy"))), *values, round(tr._late, 3)])
                     if tr.direction != way:
                         way, turns = tr.direction, turns + 1
                         print(f"  {last - t0:5.1f}초  {'앞으로' if way > 0 else '뒤로'} 방향 전환", flush=True)

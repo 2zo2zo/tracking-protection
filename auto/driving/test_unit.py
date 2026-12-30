@@ -22,8 +22,8 @@ LOST = {"ok": False, "y": None, "psi_deg": None}
 
 
 def see(y=HOME, psi=0.0, cone=None, x_far=1.8, mode="both"):
-    """차선이 보이는 카메라 입력. cone = (거리, 옆 거리)"""
-    return {"ok": True, "y": y, "psi_deg": psi, "lane_width": W, "lane_mode": mode, "x_far": x_far,
+    """차선이 보이는 카메라 입력. cone = (거리, 옆 거리). 늦지 않은 화면"""
+    return {"ok": True, "late": 0.0, "y": y, "psi_deg": psi, "lane_width": W, "lane_mode": mode, "x_far": x_far,
             "cone": cone and {"dist": cone[0], "dy": cone[1]}}
 
 
@@ -141,7 +141,7 @@ class End(Case):
         """전방이 라인을 놓쳐도 후방 카메라로 맞추며, 끝에서 END_STOP 남은 곳까지 간 뒤 방향을 바꿈"""
         self.approach()
         self.t._scale = 1.0                                              # 명령한 만큼 가는 로봇
-        self.assertAlmostEqual(self.go_blind(LOST, see(-HOME)), 0.70 - driving.END_STOP - driving.SPEED * driving.CAM_DELAY, delta=0.02)   # 화면이 늦는 만큼 더 간 것으로 봄
+        self.assertAlmostEqual(self.go_blind(LOST, see(-HOME)), 0.70 - driving.END_STOP, delta=0.02)
 
     def test_06(self):
         """후방 카메라로 맞출 때도 좌우가 맞음 (라인에 너무 가까우면 오른쪽으로)"""

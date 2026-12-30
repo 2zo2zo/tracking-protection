@@ -402,112 +402,11 @@ class ConeShuttle(Shuttle, ConeTracker):
         return tuple(sorted(v)[len(self.spots) // 2] for v in zip(*self.spots))
 
 
-def sided_detector():
-    """테이프가 하나만 보일 때 흰 판이 어느 쪽에 있는지로 왼쪽/오른쪽 테이프를 가리는 LaneDetector.
-    원래 것은 둘을 구분하지 못해, 왼쪽 테이프를 오른쪽으로 착각하면 (오차 +58 cm) 왼쪽으로 달려 판 밖으로 나갔다 (12-29 실차)."""
-    import coordinate
-    import cv2
-    import numpy as np
-    W, REACH = coordinate.LANE_WIDTH, 0.80   # REACH: 차선 가운데에서 이만큼 벗어나도 찾음 [m] (판 밖으로 나간 경우)
-
-    class Sided(coordinate.LaneDetector):
-        def features(self, frame):
-            bev, m, score = super().features(frame)
-            hsv, c = cv2.cvtColor(bev, cv2.COLOR_BGR2HSV), coordinate.BOARD_COLOR
-            white = ((hsv[..., 1] <= c["s_max"]) & (hsv[..., 2] >= c["v_min"])).astype(np.float32)
-            n = int(round(0.05 / self.r))    # 테이프에서 1.5~6.5 cm 떨어진 곳의 흰색 비율, 오른쪽 - 왼쪽
-            mean, off = cv2.blur(white, (n, 3), borderType=cv2.BORDER_CONSTANT), int(round(0.04 / self.r))
-            pad = np.pad(mean, ((0, 0), (off, off)))
-            self.white = pad[:, 2 * off:] - pad[:, :-2 * off]
-            return bev, m, score
-
-        def _init_guess(self, mask):
-            rr, cc = np.nonzero(mask)
-            if len(rr) < 10:
-                return super()._init_guess(mask)
-            xs, ys, side, nb = self.col_x[cc], self.row_y[rr], self.white[rr, cc], len(self.col_x)
-            shifts, best = np.arange(-REACH, REACH + 1e-9, self.r), (-1.0, 0.0, 0.0)
-            kmax = np.tan(np.radians(coordinate.LANE_FIT["psi_max_deg"] + 3))
-            for k in np.arange(-kmax, kmax + 1e-9, 0.01):
-                col = np.round((xs - k * ys - self.b["x_min"]) / self.r).astype(int)
-                sc = -0.01 * np.abs(shifts)                              # 비기면 차선 가운데에 가까운 쪽
-                for x0, use in ((-W / 2, side > -0.5), (W / 2, side < 0.5)):     # 왼쪽 테이프는 오른쪽이, 오른쪽 테이프는 왼쪽이 흼
-                    ok = use & (col >= 0) & (col < nb)
-                    hist = np.convolve(np.bincount(col[ok], minlength=nb), np.ones(self.kw + 2), "same")
-                    i = np.round((x0 + shifts - self.b["x_min"]) / self.r).astype(int)
-                    sc = sc + np.where((i >= 0) & (i < nb), hist[np.clip(i, 0, nb - 1)], 0)
-                j = int(np.argmax(sc))
-                if sc[j] > best[0]:
-                    best = (sc[j], k, shifts[j])
-            return [np.array([best[1], x0 + best[2]]) for x0 in (-W / 2, W / 2)]
-
-        def _wrong(self, res):
-            if not res.ok or res.mode == "both":
-                return False
-            left = res.mode == "left_only"
-            p = res.pts_left if left else res.pts_right
-            c = np.clip(np.round((p[:, 0] - self.b["x_min"]) / self.r).astype(int), 0, self.white.shape[1] - 1)
-            rows = np.clip(np.round((self.b["y_max"] - p[:, 1]) / self.r).astype(int), 0, self.white.shape[0] - 1)
-            v = self.white[rows, c] * (1 if left else -1)
-            return np.mean(v < -0.5) > 0.5
-
-        def detect(self, frame):
-            res = super().detect(frame)
-            if self._wrong(res):             # 이어서 추적하던 것이 반대쪽 테이프였음: 처음부터 다시 찾음
-                self.prev = None
-                res = super().detect(frame)
-                if self._wrong(res):
-                    self.prev, res = None, coordinate.LaneResult(bev=res.bev, mask=res.mask)
-            return res
-
-    return Sided
-
-
-def near_detector():
-    """가까운 바닥(15 cm 앞)부터 보고 0.15 m 만 이어져도 라인으로 인정하는 LaneDetector.
-    라바콘이 라인 옆에 있으면 그 너머가 가려져 원래 조건(35 cm 앞부터 0.3 m)으로는 놓친다 (12-28 실차 사진)."""
-    import coordinate
-    import numpy as np
-    f = coordinate.LANE_FIT
-
-    class Near(sided_detector()):
-        def __init__(self, H, img_size):
-            super().__init__(H, img_size, {**coordinate.BEV, "y_min": 0.15})
-
-        def _fit(self, xs, ys):              # 원본과 같은 직선 맞추기. 길이 0.3 → 0.15 m, 점 40 → 25 개만 다름
-            near = ys <= f["fit_y_max"]
-            if near.sum() >= 25:             # 가까운 쪽이 모자라면 (비켜 있어 멀리만 보일 때) 먼 쪽까지 씀
-                xs, ys = xs[near], ys[near]
-            if xs.size < 25 or np.ptp(ys) < 0.15:
-                # 라바콘에 가려 짧게만 남으면 기울기는 못 믿으므로, 직전 기울기를 0 으로 줄여 가며 옆 위치만 잼. 보던 라인을 이어서 볼 때만
-                if self.prev is None or not self.prev.ok or xs.size < 10 or ys.mean() > 0.7:
-                    return None
-                k = 0.8 * self.prev.center[0]
-                return np.array([k, np.median(xs - k * ys)])
-            poly = np.polyfit(ys, xs, 1)
-            res = np.abs(np.polyval(poly, ys) - xs)
-            keep = res < max(0.015, 2.5 * np.median(res))
-            if keep.sum() >= 25:
-                xs, ys = xs[keep], ys[keep]
-                poly = np.polyfit(ys, xs, 1)
-            k = np.tan(np.radians(f["psi_max_deg"]))
-            if abs(poly[0]) > k:
-                k = np.copysign(k, poly[0])
-                poly = np.array([k, np.median(xs - k * ys)])
-            return poly
-
-    return Near
-
-
 def use_x_far():
-    """CoordinateProcessor 가 선 끝까지의 거리 x_far 도 주고, 더 가까운 바닥(10 cm 부터)까지 보게 한다."""
+    """CoordinateProcessor 가 선 끝까지의 거리 x_far 도 주게 한다."""
     import coordinate
 
     class WithEnd(coordinate.CoordinateProcessor):
-        def __init__(self, *a, **kw):
-            super().__init__(*a, **kw)
-            self.lane_det = sided_detector()(self.lane_det.H0, self.img_size, {**coordinate.BEV, "y_min": 0.10})
-
         def process(self, frame, *_):
             res = super().process(frame, None)
             ys = [p[:, 1].max() for p in (res.lane.pts_left, res.lane.pts_right) if p is not None and len(p)]
@@ -553,14 +452,9 @@ def use_cone():
     import coordinate
     from coneleng import ConeLength                      # 로봇에만 있음 (hailo_yolo). main, 브로커는 필요 없음
     yolo = ConeLength()
-    Near = near_detector()
 
     class WithCone(coordinate.CoordinateProcessor):
         lost, boxes, missed = 0, [], 0
-
-        def __init__(self, *a, **kw):
-            super().__init__(*a, **kw)
-            self.lane_det = Near(self.lane_det.H0, self.img_size)
 
         def process(self, frame, *_):
             dets = yolo.boxes(frame)

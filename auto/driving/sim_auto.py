@@ -1,7 +1,7 @@
 # 김주형 : AUTO 모드 주행 시험 (PC용, 카메라·모터 없음)
 
 # sim_auto.py — main/control.py 의 AUTO 가 쓰는 auto_drive.AutoDrive 를 그대로, 실측한 속도로 움직이는 가짜 로봇에 이어 왕복시킨다.
-#   전방·후방 카메라 모두 라인을 보고, 라바콘은 전방에서만 찾는다 (지금 control.py 와 같음).
+#   전방·후방 카메라 모두 라인과 라바콘을 본다 (control.py 와 같음). 후방 값은 보정의 0점 기준으로 준다.
 #
 # 실행:  python3 auto/driving/sim_auto.py      → 조건별 왕복 결과, 마지막에 OK
 
@@ -25,7 +25,7 @@ class Robot(MeasuredRobot):
     """test_logic 의 가짜 로봇에 후방 카메라와 실차에서 본 쏠림을 더한 것. 차선은 x = 0 ~ LEN."""
     ROT = (*MeasuredRobot.ROT, (20, 2.12), (50, 2.67))       # 팀 속도표 (simulation/config.yaml MOTOR_TABLE)
 
-    def __init__(self, seed, cones=(), frame=0.07, every=2, lean=3.5, spin=(-2.7, 1.9), pace=1.0, x=0.5, hide=0.35, rear_cone=False, start=(0.0, 0.0), guard=(), **kw):
+    def __init__(self, seed, cones=(), frame=0.07, every=2, lean=3.5, spin=(-2.7, 1.9), pace=1.0, x=0.5, hide=0.35, rear_cone=True, start=(0.0, 0.0), guard=(), **kw):
         super().__init__(*start, seed=seed, step=frame, **kw)
         self.x, self.cones, self.every, self.k = x, cones, every, 0          # every: 라바콘은 몇 화면에 한 번 찾는지
         self.lean, self.spin, self.pace, self.hide, self.rear_cone = math.radians(lean), spin, pace, hide, rear_cone
@@ -58,8 +58,10 @@ class Robot(MeasuredRobot):
         if left < SEE or any(0 < a < self.hide for a in ahead):
             return out
         far = min([left, 1.8, *(a + 0.1 for a in ahead if a > 0)])           # 라바콘이 그 너머의 라인을 가림
-        return {**out, "ok": True, "y": d * y + self.rng.gauss(0, 0.004), "psi_deg": max(-10.0, min(10.0, math.degrees(psi) + self.rng.gauss(0, 0.4))),
-                "lane_width": 0.58, "lane_mode": "left_only", "x_far": far + self.rng.gauss(0, 0.02), "cone": cone}
+        side, back = (0.0, 0.0) if d > 0 else (auto_drive.REAR_RIGHT, auto_drive.REAR_BACK)
+        cone = cone and {"dist": None if cone["dist"] is None else cone["dist"] + back, "dy": cone["dy"] - side}
+        return {**out, "ok": True, "y": d * y + side + self.rng.gauss(0, 0.004), "psi_deg": max(-10.0, min(10.0, math.degrees(psi) + self.rng.gauss(0, 0.4))),
+                "lane_width": 0.58, "lane_mode": "left_only", "x_far": far + back + self.rng.gauss(0, 0.02), "cone": cone}
 
 
 def trip(job):
@@ -93,7 +95,7 @@ CASES = [("라바콘 없음", {}), ("라바콘 1개", dict(cones=((1.5, 0.20),))
          ("1개, 실제로 15% 빠름", dict(cones=((1.5, 0.20),), pace=1.3)), ("1개, 실제로 10% 느림", dict(cones=((1.5, 0.20),), pace=1.03)),
          ("1개, 초당 10번", dict(cones=((1.5, 0.20),), frame=0.10, every=1)), ("1개, 초당 7번", dict(cones=((1.5, 0.20),), frame=0.14, every=1)),
          ("비켜서 출발", dict(start=(0.06, 8.0), cones=((1.5, 0.20),))), ("방호가 끼어듦", dict(guard=((3, 4), (30, 31)))),
-         ("1개, 카메라 지연 0.25초", dict(cones=((1.5, 0.20),), delay=0.25)), ("1개, 후방에서도 찾음", dict(cones=((1.5, 0.20),), rear_cone=True))]
+         ("1개, 카메라 지연 0.25초", dict(cones=((1.5, 0.20),), delay=0.25)), ("1개, 후방에서 못 찾음", dict(cones=((1.5, 0.20),), rear_cone=False))]
 # MeasuredRobot 은 12-23 속도표를 쓰고 driving.py 는 다시 잰 1.14배를 믿으므로, 따로 적지 않은 조건은 1.14배로 맞춘다
 
 
@@ -101,7 +103,7 @@ def random_trip(i):
     r = random.Random(i)
     return i, 60, dict(cones=((r.uniform(1.2, 1.8), r.uniform(0.16, 0.25)),), pace=1.14 * r.uniform(0.9, 1.1), lean=r.uniform(0, 5),
                        spin=(r.uniform(-4, 1), r.uniform(-1, 3)), delay=r.uniform(0.08, 0.25), tau=r.uniform(0.05, 0.12), side=r.uniform(0.85, 1.15),
-                       frame=r.uniform(0.06, 0.12), every=r.choice((1, 2)), start=(r.uniform(-0.04, 0.05), r.uniform(-7, 7)))
+                       frame=r.uniform(0.06, 0.12), every=r.choice((1, 2, 3)), start=(r.uniform(-0.04, 0.05), r.uniform(-7, 7)))
 
 
 def main(n=6, sec=90):
@@ -138,7 +140,7 @@ def main(n=6, sec=90):
         ran.append((r.t, any(values)))
     assert not any(on for t, on in ran if 4.5 < t < 7) and any(on for t, on in ran if t > 7.5), "카메라 끊김"
     print("카메라 끊김: 0.5초 안에 멈추고 다시 이어 감")
-    if len(hit) > RANDOM // 100 or stuck:                    # 나쁜 조건이 겹치면 드물게 닿음 (1000대 중 7대, 12-29). 1% 를 넘으면 실패
+    if len(hit) > RANDOM // 100 or stuck:                    # 나쁜 조건이 겹치면 드물게 닿음 (1000대 중 4대, 12-30). 1% 를 넘으면 실패
         bad.append("무작위 로봇")
     print("실패:", bad or "없음")
     assert not bad

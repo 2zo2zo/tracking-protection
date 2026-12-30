@@ -4,7 +4,7 @@
 
 # main.py가 만들어 button.py에 넘김. 그리기는 screen.py, 버튼은 button.py
 # 받는 값 (recv): topics.py의 모든 토픽
-# AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복하고, 작업자가 위험하면 방호(auto/avoidance_side)가 끼어들거나 정지
+# AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복하며 라바콘을 피하고(전방·후방 화면에서 직접 찾음), 작업자가 위험하면 방호(auto/avoidance_side)가 끼어들거나 정지
 # MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
 # 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
 #     simulation/team_input이 받는 값 (simulation/docs/main_requests.md): perception.detections (사람·차량 네모칸),
@@ -25,7 +25,7 @@ from auto.driving.auto_drive import AutoDrive, lane_robot
 from auto.driving.cone import find_cone, hide_cones
 from communication.interface import recv, send
 from communication.MQ import MQ
-from communication.topics import (CAR, CONES, DETECTIONS, LANE, LANE_POSE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, VEHICLE_RISK, WHEELS,
+from communication.topics import (CAR, DETECTIONS, LANE, LANE_POSE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, VEHICLE_RISK, WHEELS,
                                   WORKER_LINE_DISTANCE, WORKER_LINE_TIME, WORKER_POSITION, WORKER_VISIBLE, WORKERS)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
@@ -154,11 +154,20 @@ class Finder(Worker):
         n, t, boxes, _ = self.found[name]
         return n, [b for b in boxes if b[0] == "person"] if time.monotonic() - t < BOX_TIME else []
 
+    def cones(self, name):
+        """(화면 번호, 라바콘 네모들). 오래됐으면 (0, 빈 목록)."""
+        n, t, boxes, _ = self.found[name]
+        return (n, [b for b in boxes if b[0] == "cone"]) if time.monotonic() - t < BOX_TIME else (0, [])
 
-def load_person():
-    from hailo_yolo import HailoYolo                 # 키트의 YOLOv8 (AI 칩)
-    yolo = HailoYolo()
-    return lambda f: [d for d in yolo.detect(f) if d[0] in KINDS], yolo.close
+
+def find_cones(yolo, frame):
+    """화면 하나의 라바콘 [("cone", 점수, 네모)]. 모델은 640x480을 받으므로 후방(1280x720)은 줄이고 위아래를 60줄씩 채움."""
+    h, w = frame.shape[:2]
+    if (w, h) == SIZE["front"]:
+        return yolo.boxes(frame)
+    k = w / 640
+    small = cv2.copyMakeBorder(cv2.resize(frame, (640, 360)), 60, 60, 0, 0, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+    return [(name, p, (x1 * k, max(0, y1 - 60) * k, x2 * k, min(360, y2 - 60) * k)) for name, p, (x1, y1, x2, y2) in yolo.boxes(small)]
 
 
 class View:
@@ -167,7 +176,8 @@ class View:
     def __init__(self, name, mq=None):
         self.name, self.seen, self.feet, self.dist = name, 0, {}, {}     # feet = 차선까지, dist = 카메라까지 (발 위치별)
         self.lane = None                             # 찾은 차선 (화면에 그릴 때 씀)
-        self.robot, self.cone_t = None, 0            # AUTO에 넘길 차선 값, 마지막으로 쓴 라바콘 값의 시간
+        self.robot, self.cone_t = None, 0            # AUTO에 넘길 차선 값, 마지막으로 쓴 라바콘 화면의 번호
+        self.hidden, self.missed = [], 0             # 차선을 찾을 때 가릴 라바콘, 라바콘을 연속으로 못 찾은 횟수
         self.data = None                             # 사람을 새로 찾은 화면의 좌표 결과 (PPC에 넘김)
         self.pose = dict(ok=False, y=None, psi_deg=None)      # 마지막 화면의 로봇 자세 (LANE_POSE로 보냄)
         self.psi = 0.0                               # 로봇이 차선에서 왼쪽으로 틀어진 각도 [rad] (차선을 놓치면 마지막 값)
@@ -190,7 +200,11 @@ class View:
             print(f"[control] 전방 각도 보정: {text}" + ("" if self.ready else " (정지 상태로 양쪽 빨간 테이프가 보여야 함)"), flush=True)
 
     def update(self, frame, n, persons, cones, cone_t=0):
-        """새 화면으로 다시 계산. n = 사람을 찾은 화면 번호 (새 결과일 때만 거리를 다시 계산)."""
+        """새 화면으로 다시 계산. n = 사람을 찾은 화면 번호 (새 결과일 때만 거리를 다시 계산), cone_t = 라바콘을 찾은 화면 번호 (0 = 안 찾음)."""
+        if cone_t != self.cone_t:                    # 잠깐 놓치면 직전 자리를 가림. 안 가리면 빨간 라바콘을 테이프로 착각함
+            self.missed = 0 if cones else self.missed + 1
+            if cones or self.missed > 3 or not cone_t:
+                self.hidden = cones
         now = time.monotonic()
         if self.t_first is None:
             self.t_first = now
@@ -198,7 +212,7 @@ class View:
             print(f"[control] 전방 각도 보정이 {PITCH_WAIT:.0f}초 안에 안 끝남 ({self.probe.progress}) → 매 화면 보정하며 움직임", flush=True)
             self.probe, self.proc.lane_det = None, TapeProbe(self.probe.H0, self.proc.img_size)
         waiting = not self.ready
-        res = self.proc.process(hide_cones(frame, cones), [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
+        res = self.proc.process(hide_cones(frame, self.hidden), [(*b, s) for _, s, b in persons] if n != self.seen else None, time.monotonic())
         if waiting:
             self.show_progress()
         cone = find_cone(cones, self.proc.H, res.lane, frame.shape, self.proc.img_size) if cone_t != self.cone_t else None
@@ -226,8 +240,8 @@ class Control:
             print(f"[control] 옆 초음파: {e}", flush=True)
             self.side = None
         self.cams = {"front": Cam("전방 카메라", open_front, SIZE["front"]), "rear": Cam("후방 카메라", open_rear, SIZE["rear"])}
-        self.person = Finder("사람 찾기", load_person, self.cams)
-        self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE, VEHICLE_RISK,
+        self.person, self.cone_off = Finder("사람·라바콘 찾기", self.load_yolo, self.cams), False
+        self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, ULTRASONICS, TARGET, MODE, VEHICLE_RISK,
                                   WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)), {}
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
         self.cut_mq = MQ(CutIn.TOPICS)
@@ -241,6 +255,27 @@ class Control:
         self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
         self.scenes = {name: None for name in self.cams}     # 카메라: (번호, 화면, 사람, 라바콘). 화면이 없으면 None
         self.next_send = 0.0
+
+    def load_yolo(self):
+        """사람과 라바콘을 찾는 AI 칩 모델 두 개. 라바콘은 AUTO일 때만 찾고, 켜지 못해도 사람은 계속 찾음."""
+        from hailo_yolo import HailoYolo             # 키트의 YOLOv8 (AI 칩)
+        yolo, cone = HailoYolo(), None
+        try:
+            from dataset.coneleng import ConeLength
+            cone = ConeLength()
+        except Exception as e:
+            print(f"[control] 라바콘 찾기를 못 켬 → AUTO에서 라바콘을 피하지 못함: {e}", flush=True)
+        self.cone_off = cone is None
+
+        def detect(frame):
+            found = [d for d in yolo.detect(frame) if d[0] in KINDS]
+            return found + find_cones(cone, frame) if cone and self.mode == "AUTO" else found
+
+        def close():
+            yolo.close()
+            if cone:
+                cone.close()
+        return detect, close
 
     def set_mode(self, mode):
         self.mode = mode
@@ -302,7 +337,6 @@ class Control:
         self.rear_workers = recv(self.mq, self.cache, REAR_WORKERS)
         self.lane = recv(self.mq, self.cache, LANE)
         self.car = recv(self.mq, self.cache, CAR)
-        self.cones = recv(self.mq, self.cache, CONES)
         self.ultrasonics = recv(self.mq, self.cache, ULTRASONICS)
         self.target = recv(self.mq, self.cache, TARGET)
         self.got_mode = recv(self.mq, self.cache, MODE)
@@ -313,13 +347,6 @@ class Control:
         self.worker_line_distance = recv(self.mq, self.cache, WORKER_LINE_DISTANCE)
         self.worker_line_time = recv(self.mq, self.cache, WORKER_LINE_TIME)
 
-    def cone_boxes(self, name):
-        """받은 라바콘을 (받은 시간, [(이름, 점수, 네모)])로. 전방 카메라 값만 들어옴."""
-        if name != "front" or self.cones is None:
-            return 0, []
-        return self.cache[CONES]["timestamp"], [
-            ("cone" if c["d"] is None else f"cone {c['d'] * 100:.0f}cm", c["score"], c["bbox"]) for c in self.cones["cones"]]
-
     def look(self):
         """카메라 화면이나 네모칸이 바뀐 때만 좌표를 다시 계산."""
         for name, cam in self.cams.items():
@@ -327,7 +354,7 @@ class Control:
             if frame is None:
                 self.scenes[name] = None
                 continue
-            (pn, persons), (cn, cones) = self.person.boxes(name), self.cone_boxes(name)
+            (pn, persons), (cn, cones) = self.person.boxes(name), self.person.cones(name)
             if not self.views[name].ready and self.scenes[name] is not None and n == self.scenes[name][0][0]:
                 continue                             # 각도 보정 중에는 같은 화면을 두 번 세지 않음
             key = (n, pn, cn, len(persons), len(cones))
@@ -345,7 +372,7 @@ class Control:
             if n != self.sent[name]:
                 self.sent[name] = n
                 send(self.mq, DETECTIONS, t=shot, camera=name,
-                     boxes=[dict(label=k, score=float(p), bbox=[float(v) for v in b]) for k, p, b in boxes])
+                     boxes=[dict(label=k, score=float(p), bbox=[float(v) for v in b]) for k, p, b in boxes if k in KINDS])
 
     def start(self):
         """카메라 읽기와 사람 찾기를 시작."""

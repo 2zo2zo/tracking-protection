@@ -11,7 +11,7 @@ _running = []
 
 
 def _python():
-    """simulation/.venv가 있으면 그 파이썬, 없으면 main을 켠 파이썬."""
+    """세 프로그램을 실행할 python 파일의 경로 (켜는 조건이 아님. 켜는 것은 언제나 main). 패키지가 설치된 simulation/.venv가 있으면 그것, 없으면 main과 같은 python."""
     venv = FOLDER / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     return str(venv) if venv.exists() else sys.executable
 

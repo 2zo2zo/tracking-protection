@@ -1,6 +1,7 @@
 # 모드 2 방호(auto/avoidance_side) 후진 테스트 — main 없이 후방 카메라 좌표와 guard.py만 연결해서 실행 (전진은 avoidance_side_test.py)
 #
-# 동작: 가만히 서 있다가, 뒤에 왼쪽 테이프에 가까운 작업자가 있으면 처음 있던 줄로 곧장 후진해서 그 옆에 섬 (라인 추적은 안 함)
+# 동작: 시작하면 처음 있던 줄로 곧장 후진하다가, 뒤에 왼쪽 테이프에 가까운 작업자가 있으면 그 옆에 서서 막음. 작업자가 멀어지면 다시 후진
+#   후방 카메라로 테이프를 보며 방향을 바로잡고, 테이프가 안 보이면 멈춤
 #
 # 실행: 이 파일을 열고 F5 (또는 python3 test_code/avoidance_side_rear_test.py)
 #   로봇(Raspbot_Lib 있음)이면 3초 뒤 실제로 후진하고, PC면 가상 로봇과 가상 작업자로 실행함
@@ -76,6 +77,21 @@ class Robot(base.Robot):
         return img
 
 
+def back_up():
+    """막을 작업자가 없을 때의 후진 명령. 처음 본 줄(차선에서의 y)을 따라 곧장 뒤로 감. 테이프가 안 보이면 None (서 있기)."""
+    pwm, speed = cfg.BACKWARD_SPEED_CALIBRATION[0]
+    line = None
+
+    def step(data):
+        nonlocal line
+        if not data or data["robot"]["ok"] is not True:
+            return None
+        if line is None:
+            line = -data["robot"]["y"]                   # 뒤를 보므로 y의 좌우가 반대
+        return base.side_guard.SideGuard._straighten(([-pwm] * 4, (-speed, 0.0)), data, line, -1)
+    return step
+
+
 def fit_preview(dev, window=True):
     """Show rear lane-fit diagnostics without invoking the guard or driving."""
     last_print = 0.0
@@ -144,7 +160,7 @@ def main():
     window = not a.no_window and (os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")))
     if a.sim or importlib.util.find_spec("Raspbot_Lib") is None:
         print("가상 실행 (바퀴 안 움직임)")
-        print("상태 순서:", " → ".join(base.run(Virtual(), window, -1)))
+        print("상태 순서:", " → ".join(base.run(Virtual(), window, -1, back_up())))
         return 0
     for name in ("SIGTERM", "SIGHUP"):                    # 터미널 창을 닫아도 정지하게
         if hasattr(signal, name):
@@ -157,7 +173,7 @@ def main():
         else:
             print("실제 로봇: 3초 뒤 시작. 뒤로 움직임 (정지: Ctrl+C)", flush=True)
             time.sleep(3)
-            base.run(dev, window, -1)
+            base.run(dev, window, -1, back_up())
     except KeyboardInterrupt:
         print("정지")
     return 0

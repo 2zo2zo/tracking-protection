@@ -12,6 +12,7 @@ from sim.board import Board
 from sim.cones import Cones
 from sim.crowd import Crowd
 from sim.traffic import Traffic, kmh
+from sim.weather import Weather
 from sim.world import World
 
 PROGRAMS = ("detector", "line_follow", "sensors", "motor")
@@ -32,6 +33,7 @@ class Sim:
         self.crowd = Crowd(self.world)
         self.cones = Cones(self.crowd)
         self.traffic = Traffic(self.world)
+        self.weather = Weather(self.world)
         self.pubs = {}
         try:
             for p in (*PROGRAMS, *(["vehicle_risk"] if self.risk_test else [])):
@@ -70,6 +72,22 @@ class Sim:
     @property
     def cmd_alive(self):
         return time.monotonic() - self.cmd_time <= self.cfg["CMD_TIMEOUT"]
+
+    def reset(self):
+        """장면을 켰을 때로 되돌린다. 다른 프로그램(main, worker_tracker 등)의 상태는 그대로다."""
+        if self.movable:
+            self.world.home_robot()
+        self.world.home_camera()
+        if self.board:
+            self.board.servos.clear()       # 아직 반영하지 않은 카메라 각도
+        self.world.cones.clear()
+        self.traffic.reset()
+        self.crowd.reset()
+        self.weather.reset()
+        self.risk_level = 0
+        self.poses.clear()
+        self.delayed.clear()        # 되돌리기 전에 찍은 탐지
+        self.shown.clear()
 
     def _receive(self):
         for channel, msg in self.sub.poll():
@@ -184,12 +202,15 @@ class Sim:
             v = self.board.measured_velocity(dt)
         else:
             v = self.board.velocity() if self.parts_drive else self.cmd
-        self.world.move_robot(*v, dt)
+        self.world.move_robot(*self.weather.drive(v, dt), dt)
         while self.board and self.board.servos:
             self.world.set_servo(*self.board.servos.popleft())
         self.world.move_camera(dt)
         self.crowd.step(dt)
         self.traffic.step(dt)
+        self.weather.step(dt)
+        if self.weather.tornado:
+            self.cones.blow(self.weather.pull, dt)
         t, w = time.monotonic(), self.world
         self.poses.append((t, w.x, w.y, w.yaw))
         if self.board:

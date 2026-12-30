@@ -22,6 +22,7 @@ from sim import car_model, cone_model, robot_model, shapes  # noqa: E402
 from sim.sound import Buzzer  # noqa: E402
 from sim.teleop import drive, screen_to_robot  # noqa: E402
 from sim.traffic import kmh  # noqa: E402
+from sim.weather_view import WeatherView  # noqa: E402
 from sim.world import Vehicle, line_strips, ray_box, work_strip  # noqa: E402
 
 FONTS = ("C:/Windows/Fonts/malgun.ttf", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
@@ -42,7 +43,7 @@ VIEWS = {   # 이름: (보는 방향, 내려보는 각도, 거리, 로봇을 따
 }
 MIN_TILT, MAX_TILT, MIN_DIST, MAX_DIST = 6, 89.5, 0.35, 6.0
 DRAG_MARGIN = 0.2       # 작업자를 트랙 밖으로 끌 수 있는 거리
-SIDE, BOTTOM = 0.25, 0.17      # 오른쪽 칸(로봇 카메라·값)과 아래 칸(버튼)이 창에서 차지하는 비율
+SIDE, BOTTOM = 0.25, 0.225     # 오른쪽 칸(로봇 카메라·값)과 아래 칸(버튼)이 창에서 차지하는 비율
 WINDOW_RATIO = 1280 / 760
 PANEL = (0.93, 0.94, 0.95, 1)
 BUTTON, BUTTON_OFF = (0.13, 0.32, 0.72, 0.92), (0.50, 0.53, 0.58, 0.92)
@@ -126,9 +127,14 @@ class View3D:
         self._leds()
         self.buzzer = Buzzer(sim.board is not None and not offscreen and self.cfg["SIM"]["PARTS"]["BUZZER_SOUND"])
         self._robot_cameras()
+        self.looked_at, self.old_look, self.weather_look = sim.weather.name, None, None
+        self.weather = WeatherView(self, {"main": self.base.cam, **{n: r.getCamera() for n, r in self.pips.items()}}, MAIN, SHADOW, ROBOT_CAM)
         self._hud()
         self._bind()
         self.set_view("전체")
+        # 첫 차량이 나올 때 사진을 읽느라 화면과 카메라 영상이 1초 넘게 멈추지 않게 미리 만들어 둔다
+        self.cars.append(self._car())
+        self.render.prepareScene(self.base.win.getGsg())
 
     # ---------- 장면 ----------
     def _paint(self, node, parent, color, pos=(0, 0, 0)):
@@ -178,8 +184,9 @@ class View3D:
         self.set_line_color(c["SIM"]["LINE_COLOR"])
         x1, x2 = c["WORK_ZONE_X"]
         low, high = work_strip(c)
-        self._paint(shapes.box(x2 - x1, high - low, 0.0004), root, (0.97, 0.95, 0.80, 1),
-                    ((x1 + x2) / 2, (low + high) / 2, 0.0002)).hide(ROBOT_CAM | SHADOW)
+        self.work_area = self._paint(shapes.box(x2 - x1, high - low, 0.0004), root, (0.97, 0.95, 0.80, 1),
+                                     ((x1 + x2) / 2, (low + high) / 2, 0.0002))
+        self.work_area.hide(ROBOT_CAM | SHADOW)
         label_y = {1: 0.48, 2: -0.55}
         work = c["WORK_LANE"]
         for text, x, y in ((f"{3 - work}차로   차량 진행 →", 0.06, label_y[3 - work]), (f"{work}차로", 0.06, label_y[work]),
@@ -299,7 +306,8 @@ class View3D:
         box.setShaderOff()
         blank = TextureStage("blank")           # 사진 종이의 안쪽 면: 모양은 같고 색은 흰 종이
         blank.setColor(PAPER)
-        blank.setCombineRgb(TextureStage.CMReplace, TextureStage.CSConstant, TextureStage.COSrcColor)
+        blank.setCombineRgb(TextureStage.CMModulate, TextureStage.CSConstant, TextureStage.COSrcColor,      # 어두운 날씨에는 함께 어두워진다
+                            TextureStage.CSPrimaryColor, TextureStage.COSrcColor)
         blank.setCombineAlpha(TextureStage.CMReplace, TextureStage.CSTexture, TextureStage.COSrcAlpha)
         cards = []
         for side in (-1, 1):                    # 뒷면에는 좌우가 뒤집힌 같은 사진
@@ -490,7 +498,7 @@ class View3D:
             region.setClearColor(SKY)
             region.setCamera(path)
             self.pips[name] = region
-        self.shots = {}
+        self.shots, self.shot_regions = {}, []
         if self.sim.board:
             for name, region in self.pips.items():
                 self.shots[name] = self._shot(name, region.getCamera())
@@ -517,6 +525,7 @@ class View3D:
         region.setClearColorActive(True)
         region.setClearColor(SKY)
         region.setClearDepthActive(True)
+        self.shot_regions.append(region)
         buf.setActive(False)
         return buf, tex
 
@@ -585,8 +594,10 @@ class View3D:
                 ("차속 -", traffic.change_speed, [-1]), ("차속 +", traffic.change_speed, [1]), ("차속 무작위", traffic.random_speed, [])]
         kw = {"text_font": self.font} if self.font else {}
         cones = [("라바콘 -", self.sim.cones.remove, []), ("라바콘 +", self.sim.cones.add, [])]
-        # 위 줄 = 시점과 작업자, 아래 줄 = 차량(차속 글자)과 라바콘
-        for row, x, z in ((names, 0.035, 0.245), (cars, 0.035, 0.135), (cones, 2.10, 0.135)):
+        reset = [("초기화", self.reset_scene, [])]
+        weather = [(n, self.set_weather, [n]) for n in self.sim.weather.names]
+        # 위에서부터 기상환경, 시점과 작업자, 차량(차속 글자)·라바콘(개수 글자)·초기화
+        for row, x, z in ((names, 0.035, 0.245), (cars, 0.035, 0.135), (cones, 2.10, 0.135), (reset, 2.86, 0.135), (weather, 0.035, 0.355)):
             for name, call, args in row:
                 half = max(0.10, 0.02 + 0.0225 * len(name))     # 글자가 길면 버튼도 넓게
                 self.buttons.append(DirectButton(
@@ -596,17 +607,20 @@ class View3D:
                 x += 2 * half + 0.02
             if row is cars:
                 self.speed_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
-        self.cone_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
-        self.button = {n[0]: b for n, b in zip(names + cars + cones, self.buttons)}
+            if row is cones:
+                self.cone_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
+        self.button = {n[0]: b for n, b in zip(names + cars + cones + reset + weather, self.buttons)}
         self.track_button = self.button["추적 표시"]
         self.track_info = [self._text(b.a2dTopLeft, 0.04, -0.075, 0.05), self._text(b.a2dTopLeft, 0.04, -0.13, 0.036)]
         self.track_info[1].setText("마름모·이름표 = 추적 결과 (번호, 카메라 렌즈 아래에서 앞 x·왼쪽 y, 라인까지 거리, 움직임별 가능성, 1초 뒤 라인 근처 진입)\n"
                                    "파랑 관찰 · 노랑 접근 · 빨강 차단 · 흐림 예측 · 주황 라바콘   |   발밑 고리 = 정답   초록 보임 · 주황 가려짐 · 회색 화각 밖")
         self._show_crowd()
+        self._show_weather()
         self.help_text = self._text(b.a2dBottomLeft, 0.04, 0.035, 0.038)
         self.help_text.setText(
-            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · 스페이스: 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · O/P: 라바콘 +/- · L: 라인 색 · T: 추적 · 왼쪽 드래그: 옮기기 · 오른쪽: 시점 · 휠: 확대"
+            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · H: 초기화 · G: 날씨 · 스페이스: 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · O/P: 라바콘 +/- · L: 라인 색 · T: 추적 · 왼쪽 드래그: 옮기기 · 오른쪽: 시점 · 휠: 확대"
             + (" · 0~3: 경고 시험" if self.sim.risk_test else ""))
+        self.help_text.setScale(min(0.038, (2 * WINDOW_RATIO - 0.08) / self.help_text.textNode.getWidth()))      # 길어도 창 안에
 
     def _mark_dirty(self):
         self.dirty = True
@@ -722,6 +736,42 @@ class View3D:
         crowd = self.sim.crowd
         crowd.add() if by > 0 else crowd.remove()
         self._show_crowd()
+
+    def reset_scene(self):
+        """로봇, 작업자, 차량, 라바콘을 켰을 때로. 시점과 표시는 그대로 둔다."""
+        self._release()
+        self.sim.reset()
+        self._show_crowd()
+
+    # ---------- 기상환경 ----------
+    def set_weather(self, name):
+        self.sim.weather.set(name)
+
+    def next_weather(self):
+        self.sim.weather.next()
+
+    def _look_at_weather(self):
+        """높이 솟는 환경(config.yaml의 VIEW)에서는 낮은 시점으로 바꾸고, 끝나면 되돌린다. 그사이 시점을 바꿨으면 그대로 둔다."""
+        name = self.sim.weather.name
+        if name == self.looked_at:
+            return
+        self.looked_at, now = name, (self.azimuth, self.tilt, self.dist, self.follow, self.lift)
+        if self.old_look and now == self.weather_look:
+            self.azimuth, self.tilt, self.dist, self.follow, self.lift = self.old_look
+        self.old_look, c = None, self.sim.weather.now.get("VIEW")
+        if c:
+            self.old_look = self.azimuth, self.tilt, self.dist, self.follow, self.lift
+            self.azimuth, self.tilt, self.dist, self.follow, self.lift = self.weather_look = 90, c["TILT"], c["DIST"], False, c["LIFT"]
+
+    def _show_weather(self):
+        self._look_at_weather()
+        self.weather.update()
+        for region, robot in [(self.main, False), *((r, True) for r in (*self.pips.values(), *self.shot_regions))]:
+            region.setClearColor(self.weather.sky_color(robot) or SKY)
+        for name in self.sim.weather.names:
+            color = BUTTON if name == self.sim.weather.name else BUTTON_OFF
+            if self.button[name]["frameColor"] != color:
+                self.button[name]["frameColor"] = color
 
     def cross_crowd(self):
         self.sim.crowd.cross()
@@ -880,6 +930,7 @@ class View3D:
     # ---------- 시점 ----------
     def set_view(self, name):
         self.azimuth, self.tilt, self.dist, self.follow = VIEWS[name]
+        self.lift = 0.0         # 보는 곳의 높이
 
     def _place_camera(self):
         w = self.sim.world
@@ -887,8 +938,13 @@ class View3D:
         a, t = math.radians(self.azimuth), math.radians(self.tilt)
         flat = self.dist * math.cos(t)
         cam = self.base.camera
+        z += self.lift
         cam.setPos(x - flat * math.cos(a), y - flat * math.sin(a), z + self.dist * math.sin(t))
         cam.lookAt(Point3(x, y, z))
+        shake, now = self.sim.weather.shake, self.sim.weather.t
+        if shake > 0.01:
+            cam.setPos(cam, 0.05 * shake * math.sin(47 * now), 0, 0.06 * shake * math.sin(61 * now))
+            cam.setR(cam, 1.2 * shake * math.sin(39 * now))
 
     # ---------- 입력 ----------
     def _bind(self):
@@ -909,6 +965,8 @@ class View3D:
         b.accept("m", self.sim.traffic.random_speed)
         b.accept("o", self.sim.cones.add)
         b.accept("p", self.sim.cones.remove)
+        b.accept("h", self.reset_scene)
+        b.accept("g", self.next_weather)
         b.accept("l", self.next_line_color)
         b.accept("t", self.toggle_tracks)
         step = self.cfg["SIM"]["CAMERA_MOUNT"]["KEY_STEP_DEG"]
@@ -1085,6 +1143,7 @@ class View3D:
         self._show_cones()
         self._show_plan()
         self._show_tracks()
+        self._show_weather()
         def cm(d):
             return "없음" if d is None else f"{d * 100:.1f}cm"
         us = w.ultrasonic(0)

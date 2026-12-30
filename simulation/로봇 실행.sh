@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 로봇용: bash "로봇 실행.sh" [--config 다른_설정.yaml]    끄기: Ctrl+C
-# team_input, vehicle_risk, worker_tracker만 켠다. 카메라, YOLO, 모터, 초음파, LED, 부저는 main/main.py가 다룬다.
-# main보다 먼저 켜도 되고 나중에 켜도 된다. 하나가 꺼지면 어느 것인지 알리고 나머지는 계속 돈다.
+# !!! main/main.py와 함께 켜지 않는다. main이 아래 세 프로그램을 직접 켜므로 포트가 겹친다. 로봇에서는 main만 켜면 된다.
+# main 없이 team_input, vehicle_risk, worker_tracker만 켜서 볼 때 쓴다. 하나가 꺼지면 어느 것인지 알리고 나머지는 계속 돈다.
 # 파이썬은 .venv, 없으면 python3를 쓴다. 다른 것을 쓰려면: PYTHON=/경로/python bash "로봇 실행.sh"
 cd "$(dirname "$0")" || exit 1
 unset VIRTUAL_CAMERA        # 있으면 team_input이 가상 카메라의 보정값을 쓴다

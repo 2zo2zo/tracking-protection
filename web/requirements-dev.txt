@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8
+numpy>=1.26
+opencv-python-headless>=4.9

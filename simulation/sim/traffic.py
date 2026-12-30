@@ -13,11 +13,16 @@ class Traffic:
     def __init__(self, world):
         self.world, self.c = world, world.cfg["SIM"]["VEHICLE"]
         self.y = world.flip * self.c["LANE_Y"]     # 차량 가운데의 트랙 y
+        self.rng = random.Random(self.c["SEED"])
+        self.reset()
+
+    def reset(self):
+        """켰을 때처럼 차량을 모두 치우고 조작을 처음으로 돌린다."""
+        self.world.vehicles.clear()
         self.moving = True      # False면 모두 멈춘다
         self.auto = False       # 차량이 계속 온다
         self.waiting = 0        # 입구가 비기를 기다리는 차량 수
         self.wait = 0.0         # 다음 차량이 올 때까지 남은 시간
-        self.rng = random.Random(self.c["SEED"])
         self.speed = self.c["SPEED_SET"]    # 모든 차의 속도. None이면 차마다 무작위
 
     @property

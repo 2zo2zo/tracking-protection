@@ -9,28 +9,31 @@
 
 ## 준비. 탐지 횟수 재기
 
-가장 먼저 한다. main이 토픽을 보내지 않아도 잴 수 있다. main을 끄고, 로봇의 데스크톱에서, 저장소 맨 위에서 실행한다.
-main의 카메라, YOLO, 좌표 계산, 화면을 그대로 켜지만 바퀴, LED, 부저는 움직이지 않는다. 두 카메라에서 첫 결과가 나오고 5초 뒤부터 60초 동안 재고 저절로 끝난다.
+가장 먼저 한다. main을 끄고, 로봇을 트랙에 놓고 작업자를 앞에 세운 뒤, 저장소 맨 위에서 실행한다.
 
 ```bash
 python3 simulation/worker_tracker/detect_rate.py
 ```
 
-로봇을 트랙에 놓고 작업자를 앞에 세운 채로 잰다.
+main과 똑같이 카메라, AI 모델, 좌표 계산, 화면, 추적 프로그램을 켜고 **AUTO**로 바꿔 60초 동안 잰 뒤 저절로 끝난다.
+로봇 본체는 가짜로 바꾸므로 바퀴, LED, 부저는 움직이지 않는다. 재는 동안 화면이나 웹의 모드 버튼을 누르지 않는다.
 
-| 카메라 | 초당 횟수 | 지연 (초) | 가장 긴 빈 시간 (초) | 0.3초를 넘은 횟수 |
-|---|---|---|---|---|
-| 전방 | | | | |
-| 후방 | | | | |
+AUTO는 라바콘도 찾으므로 STOP보다 느리다. 비교하려면 뒤에 `--mode STOP`을 붙여 한 번 더 잰다.
 
-기준: 초당 10번 이상이고 0.3초를 넘은 횟수가 0. 넘으면 `core.py`의 구역 판단을 고칠지 정한다.
-빈 시간은 한 화면을 찍은 때부터 그다음 결과가 나올 때까지다. 다른 프로그램(`team_input`, `worker_tracker`)을 함께 켜면 더 느려질 수 있으니, 연결한 뒤 0번에서 횟수를 다시 본다.
+| 모드 | 카메라 | 초당 횟수 | 지연 (초) | 가장 긴 빈 시간 (초) | 0.3초를 넘은 횟수 |
+|---|---|---|---|---|---|
+| AUTO | 전방 | | | | |
+| AUTO | 후방 | | | | |
+| STOP | 전방 | | | | |
+| STOP | 후방 | | | | |
+
+기준: **AUTO에서 0.3초를 넘은 횟수가 0.** 넘으면 `core.py`의 구역 판단을 고칠지 정한다.
+빈 시간은 한 화면을 찍은 때부터 그다음 결과가 나올 때까지다. 초당 7번이면 지연이 0.15초쯤을 넘을 때부터 0.3초를 넘는다.
+"라바콘 모델이 켜지지 않아"라고 나오면 그 AUTO 값은 쓰지 않는다.
 
 ## 0. 켜기와 연결
 
-2026-12-29에 `dev`의 main은 `manual/cutin/back_line.py`가 없어 켜지지 않았다. `integration`의 main에는 있다.
-3번과 5~7번은 main이 `DETECTIONS`, `LANE_POSE`, `WHEELS`를 보내야 할 수 있다. 두 브랜치의 main 모두 아직 보내지 않는다. 보낼 때 지킬 것은 `docs/main_requests.md`에 있다. 특히 `WHEELS`는 STOP일 때도 0을 계속 보내야 한다. 안 보내면 0.5초 뒤 추적이 멈춘다.
-1번, 2번과 4번의 표는 지금도 할 수 있다.
+main이 `team_input`, `worker_tracker`, `vehicle_risk`를 함께 켜고 필요한 값을 보낸다. 따로 켜면 포트가 겹치므로 켜지 않는다.
 
 터미널 1, 저장소 맨 위에서:
 
@@ -38,13 +41,7 @@ python3 simulation/worker_tracker/detect_rate.py
 python3 main/main.py
 ```
 
-터미널 2, 저장소 맨 위에서 (`team_input`, `worker_tracker`, `vehicle_risk`를 함께 켠다):
-
-```bash
-bash "simulation/로봇 실행.sh"
-```
-
-터미널 3, `simulation` 폴더에서 **보기 명령**:
+터미널 2, `simulation` 폴더에서 **보기 명령**:
 
 ```bash
 python3 - <<'E'
@@ -76,7 +73,7 @@ python3 tools/monitor.py --channels detections,line_state,odom,ultrasonic,worker
 | 확인 | 기준 | 결과 |
 |---|---|---|
 | `team_input`의 보정값 안내가 "실물"이고, 값을 버린다는 안내가 없음 | 맞음 | |
-| detections 횟수 | 카메라마다 초당 10번 이상 | front ____ / rear ____ |
+| detections 횟수 | "준비"에서 잰 값과 비슷함 | front ____ / rear ____ |
 | odom 횟수 | 초당 약 30번 | |
 | `worker_tracker`가 "workers를 보냅니다"를 출력 | 출력 | |
 | main을 끄면 작업자 값이 멈춤 | 약 1초 안 | |

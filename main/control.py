@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "coordinate")]
 import coordinate as coord
 from auto.avoidance_side.guard import SideGuard
+from auto.driving import receive as auto_receive
 from auto.driving.auto_drive import AutoDrive, lane_robot
 from auto.driving.cone import find_cone, hide_cones
 from communication.interface import recv, send
@@ -230,6 +231,7 @@ class Control:
         self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE, VEHICLE_RISK,
                                   WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)), {}
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
+        self.auto_link = auto_receive.SimLink(MQ(auto_receive.TOPICS))      # 뒤차 위험, 추적 중인 작업자 (받기만 함)
         self.cut_mq = MQ(CutIn.TOPICS)
         self.motor, self.sent = [0] * 4, dict.fromkeys(self.cams, 0)      # 지금 바퀴 모터값, DETECTIONS로 보낸 마지막 화면 번호
         self.want = {"cutin": False, "guard": False, "beep": False}  # LED·부저를 켜 달라는 요청. 실제로 켜는 것은 alarm()
@@ -254,7 +256,8 @@ class Control:
 
     def drive(self):
         """AUTO: 라인 추적, 위험하면 방호. MANUAL: PPC 추종 → cutin 끼어들기 → PPC 추종. STOP이면 바퀴를 움직이지 않음."""
-        self.link.update()
+        self.link.update(hidden=not self.cut.active)      # 가려진 작업자는 끼어들기를 시작할 때만 봄
+        self.auto_link.update()
         cmd, front = self.cut.step(self.views["rear"].robot), self.views["front"]      # 후면 차선 값은 복귀할 때 테이프 끝까지 후진하는 데 씀
         if self.mode != "MANUAL" or self.cut.active:
             self.follow.reset()
@@ -375,5 +378,5 @@ class Control:
         self.alarm()                                 # 요청이 모두 꺼졌으므로 LED, 부저도 꺼짐
         if self.side is not None:
             self.side.close()
-        for mq in (self.mq, self.link.mq, self.cut_mq):
+        for mq in (self.mq, self.link.mq, self.auto_link.mq, self.cut_mq):
             mq.close()

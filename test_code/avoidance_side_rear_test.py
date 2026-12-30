@@ -10,7 +10,7 @@
 #     --sim        로봇에서도 가상 실행만 (바퀴 안 움직임)
 #     --no-window  화면 없이 실행 (터미널에만 나옴)
 #
-# 화면: 오른쪽 = 후방 카메라 및 피팅 진단. q = 종료
+# 화면: 오른쪽 = 후방 카메라 및 피팅 진단. s = 오버레이 없는 후방 프레임 저장, q = 종료
 # 가상 화면에서 q = 종료, r = 가상 정지 해제
 import argparse
 import importlib.util
@@ -95,7 +95,15 @@ def fit_preview(dev, window=True):
                     pose,
                 )
                 cv2.imshow("avoidance_side_rear_fit", base.render(dev, lines, (0, 255, 255)))
-                if cv2.waitKey(1) & 0xFF == ord("q"):
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("s"):
+                    timestamp = time.strftime("%Y%m%d_%H%M%S")
+                    filename = f"rear_raw_{timestamp}_{time.time_ns() % 1_000_000_000:09d}.png"
+                    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+                    if not cv2.imwrite(path, dev.shot):
+                        raise OSError(f"후방 원본 프레임 저장 실패: {path}")
+                    print(f"오버레이 없는 후방 프레임 저장: {path}", flush=True)
+                elif key == ord("q"):
                     break
             elif time.monotonic() >= last_print:
                 print(dev.coord.lane_debug_text(lane), points, fits, pose, flush=True)

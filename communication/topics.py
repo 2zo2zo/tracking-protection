@@ -18,6 +18,7 @@ WORKER_POSITION = "tracking.worker_position"
 WORKER_VISIBLE = "tracking.worker_visible"
 WORKER_LINE_DISTANCE = "tracking.worker_line_distance"
 WORKER_LINE_TIME = "tracking.worker_line_time"
+CUTIN_WORKERS = "tracking.cutin_workers"
 
 # 판단 데이터
 MODE = "decision.mode"
@@ -82,6 +83,11 @@ FIELDS = {
     WORKER_LINE_TIME: {             # 라인에 닿기까지 [s]. 0 이미 넘음, None 라인으로 다가오지 않음
         "t": (0, math.inf),
         "workers": [{"id": int, "time_to_line": (0, math.inf)}],
+    },
+    CUTIN_WORKERS: {                # manual/driving → manual/cutin. 추적 중인 작업자 전원과 뒤차 위험. x 로봇 기준 (뒤는 음수), y 차선 가운데가 0
+        "workers": [{"id": int, "x": SEEN, "y": SEEN, "visible": bool}],
+        "rear_ok": bool,            # 뒤쪽을 보고 있는지. False면 뒤에 사람이 없다는 뜻이 아님
+        "risk_level": int,          # VEHICLE_RISK의 level. None = 끊김
     },
     MODE: {"mode": {"STOP", "MANUAL", "AUTO"}},
     VEHICLE_RISK: {                 # 1차로 뒤에서 오는 차량. level 0이면 나머지는 None

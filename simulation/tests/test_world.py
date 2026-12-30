@@ -236,10 +236,13 @@ def test_reset_brings_back_the_first_scene(sim):
     w, c = sim.world, sim.cfg["SIM"]
     start = w.x, w.y, w.yaw
     mess_up(sim)
-    assert (w.x, w.y, w.yaw) != start and w.camera_turned and w.vehicles and sim.delayed
+    moved = w.x, w.y, w.yaw
+    assert moved != start and w.camera_turned and w.vehicles and sim.delayed
     sim.reset()
     w.move_camera(9)
-    assert (w.x, w.y, w.yaw) == start and w.moved() == (0, 0, 0) and not w.camera_turned
+    assert (w.x, w.y, w.yaw) == moved and not w.camera_turned        # 로봇은 그 자리에 있다
+    w.home_robot()
+    assert (w.x, w.y, w.yaw) == start and w.moved() == (0, 0, 0)
     assert c["CROWD"]["START_COUNT"][0] <= len(w.workers) == len(sim.crowd.people) <= c["CROWD"]["START_COUNT"][1]
     assert sim.crowd.moving == c["CROWD"]["MOVE"] and not w.cones and not w.vehicles
     t = sim.traffic

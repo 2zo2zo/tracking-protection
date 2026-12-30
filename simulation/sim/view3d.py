@@ -594,10 +594,10 @@ class View3D:
                 ("차속 -", traffic.change_speed, [-1]), ("차속 +", traffic.change_speed, [1]), ("차속 무작위", traffic.random_speed, [])]
         kw = {"text_font": self.font} if self.font else {}
         cones = [("라바콘 -", self.sim.cones.remove, []), ("라바콘 +", self.sim.cones.add, [])]
-        reset = [("초기화", self.reset_scene, [])]
+        reset, home = [("초기화", self.reset_scene, [])], [("로봇 위치 초기화", self.home_robot, [])]
         weather = [(n, self.set_weather, [n]) for n in self.sim.weather.names]
-        # 위에서부터 기상환경, 시점과 작업자, 차량(차속 글자)·라바콘(개수 글자)·초기화
-        for row, x, z in ((names, 0.035, 0.245), (cars, 0.035, 0.135), (cones, 2.10, 0.135), (reset, 2.86, 0.135), (weather, 0.035, 0.355)):
+        # 위에서부터 기상환경, 시점과 작업자, 차량(차속 글자)·라바콘(개수 글자)·초기화. 로봇 위치 초기화는 초기화의 위
+        for row, x, z in ((names, 0.035, 0.245), (cars, 0.035, 0.135), (cones, 2.10, 0.135), (reset, 2.86, 0.135), (weather, 0.035, 0.355), (home, 2.86, 0.245)):
             for name, call, args in row:
                 half = max(0.10, 0.02 + 0.0225 * len(name))     # 글자가 길면 버튼도 넓게
                 self.buttons.append(DirectButton(
@@ -609,7 +609,9 @@ class View3D:
                 self.speed_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
             if row is cones:
                 self.cone_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
-        self.button = {n[0]: b for n, b in zip(names + cars + cones + reset + weather, self.buttons)}
+        self.button = {n[0]: b for n, b in zip(names + cars + cones + reset + weather + home, self.buttons)}
+        if not self.sim.can_home:
+            self.button["로봇 위치 초기화"]["frameColor"] = BUTTON_OFF
         self.track_button = self.button["추적 표시"]
         self.track_info = [self._text(b.a2dTopLeft, 0.04, -0.075, 0.05), self._text(b.a2dTopLeft, 0.04, -0.13, 0.036)]
         self.track_info[1].setText("마름모·이름표 = 추적 결과 (번호, 카메라 렌즈 아래에서 앞 x·왼쪽 y, 라인까지 거리, 움직임별 가능성, 1초 뒤 라인 근처 진입)\n"
@@ -738,10 +740,15 @@ class View3D:
         self._show_crowd()
 
     def reset_scene(self):
-        """로봇, 작업자, 차량, 라바콘을 켰을 때로. 시점과 표시는 그대로 둔다."""
+        """작업자, 차량, 라바콘, 전방 카메라, 날씨를 켰을 때로. 로봇의 위치, 시점과 표시는 그대로 둔다."""
         self._release()
         self.sim.reset()
         self._show_crowd()
+
+    def home_robot(self):
+        """로봇만 시작 위치로."""
+        self._release()
+        self.sim.home_robot()
 
     # ---------- 기상환경 ----------
     def set_weather(self, name):
@@ -974,8 +981,7 @@ class View3D:
             b.accept(key, self.turn_camera, by)
             b.accept(key + "-repeat", self.turn_camera, by)
         b.accept("c", self.sim.world.home_camera)
-        if self.sim.movable:
-            b.accept("r", self.sim.world.home_robot)
+        b.accept("r", self.home_robot)
         for key, by in (("+", 1), ("=", 1), ("shift-=", 1), ("-", -1)):
             b.accept(key, self.change_crowd, [by])
         if self.sim.risk_test:

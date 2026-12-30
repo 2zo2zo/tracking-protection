@@ -13,6 +13,7 @@ from vehicle_risk.core import VehicleRiskCore
 @pytest.fixture
 def world():
     w = World(load_config())
+    w.place_robot(1.575, w.y, 0.0)      # 뒤에 차량이 보일 만큼 도로가 남은 곳
     for o in w.workers:
         o.x, o.y = w.x, -8.0        # 모든 센서 밖
     return w
@@ -51,8 +52,21 @@ def test_drive_stop_and_leave(world):
     run(t, 1)
     assert v.x == pytest.approx(start + 0.3)
     v.held = False
-    run(t, 11)
+    run(t, (world.cfg["TRACK_LENGTH"] + v.length - v.x) / 0.3 + 0.2)       # 트랙을 다 지나갈 때까지
     assert world.vehicles == [] and t.add()
+
+
+def test_first_car_is_seen_behind_the_start_position():
+    """로봇은 도로 맨 뒤에서 시작하고, 막 나온 차는 그 뒤에서 후방 카메라에 보인다."""
+    w = World(load_config())
+    w.workers.clear()
+    rear = w.x - w.cfg["ROBOT_LENGTH"] / 2
+    assert 0 <= rear < 0.02
+    t = Traffic(w)
+    assert t.add()
+    run(t, 0.1)
+    assert [o["cls"] for o in w.detections("rear", 1.0)["objects"]] == ["car"]
+    assert rear - w.vehicles[0].x > 1.3
 
 
 def test_vehicle_is_inside_lane_1(world):

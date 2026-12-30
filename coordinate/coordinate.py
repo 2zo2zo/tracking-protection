@@ -765,7 +765,7 @@ class CoordinateResult:
 
 
 class CoordinateProcessor:
-    REAR_X = 0.16    # 전방 카메라에서 후면 카메라까지 앞뒤 거리 [m] (임시값 — 로봇에서 재서 고칠 것)
+    REAR_X = 0.20    # 전방 카메라에서 후면 카메라까지 앞뒤 거리 [m] (사용자 제공)
 
     def __init__(self, calib=None, H=None, img_size=None, mq=None, rear=False):
         self.mq = mq                         # 넘기면 process()마다 좌표를 ZeroMQ로 보냄

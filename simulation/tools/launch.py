@@ -100,6 +100,23 @@ def wait_for_sim(sim, seconds=20):
     return False
 
 
+def rehome_motor(cfg, running, args, log):
+    """화면에서 로봇 위치 초기화를 눌렀으면 motor를 껐다 켠다. motor가 세는 위치(odom)도 시작 위치부터 다시 세게."""
+    try:
+        if "motor" not in running or not ask("home_wanted"):
+            return False
+        running["motor"].terminate()
+        running["motor"].wait()
+        end = time.monotonic() + 3
+        while busy_ports(cfg, ["motor"]) and time.monotonic() < end:        # 완전히 꺼질 때까지
+            time.sleep(0.05)
+        ask("home_ready")
+    except OSError:     # 시뮬레이터가 꺼지는 중
+        return False
+    running["motor"] = start(args, log=log)
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description="한 번에 실행")
     ap.add_argument("--pi", action="store_true", help="로봇 프로그램들을 Pi 5 성능으로 실행")
@@ -171,7 +188,8 @@ def main():
             sim_args.append("--parts-drive")
         if feature:
             sim_args += ["--feature", args.feature]
-        windows.append(start([*sim_args, *(["--no-keyboard"] if auto else [])], pos["SIM_POS"]))
+        windows.append(start([*sim_args, *(["--no-keyboard"] if auto else [])], pos["SIM_POS"],
+                             **({"MOTOR_RESTARTS": "1"} if "motor" in programs and not args.pi else {})))
         if (real or role == "parts") and not wait_for_sim(windows[0]):
             sys.exit("시뮬레이터가 켜지지 않았습니다. 위의 메시지를 확인하세요.")
         if flat:
@@ -191,6 +209,7 @@ def main():
             others.append(start(["tools/monitor.py"]))
         while all(p.poll() is None for p in windows):
             time.sleep(0.2)
+            rehome_motor(cfg, running, programs.get("motor"), logs / "run_motor.txt")
             for name in [n for n, p in running.items() if p.poll() is not None]:
                 running.pop(name)
                 problems.append(f"{name}이(가) 도중에 꺼졌습니다. 자세히: {logs.name}/run_{name}.txt")

@@ -3,6 +3,7 @@
 real에 적힌 프로그램은 실제로 켜져 있으므로 대신하지 않고, 가상 부품(sim/board.py)으로 연결한다.
 """
 import math
+import os
 import time
 from collections import deque
 
@@ -24,6 +25,8 @@ class Sim:
         self.cfg = cfg
         self.direct = parts_drive
         self.movable = "motor" not in real     # odom을 motor가 계산하면 로봇을 손으로 옮긴 것을 모른다
+        # tools/launch.py가 켠 motor는 다시 켤 수 있어서, 위치 초기화는 된다
+        self.can_home = self.movable or bool(os.environ.get("MOTOR_RESTARTS"))
         self.parts_drive = parts_drive or "motor" in real
         self.board = None
         # alarm을 시험할 수 있게 vehicle_risk가 없으면 정한 단계를 대신 보낸다 (숫자 키 0~3)
@@ -74,9 +77,7 @@ class Sim:
         return time.monotonic() - self.cmd_time <= self.cfg["CMD_TIMEOUT"]
 
     def reset(self):
-        """장면을 켰을 때로 되돌린다. 다른 프로그램(main, worker_tracker 등)의 상태는 그대로다."""
-        if self.movable:
-            self.world.home_robot()
+        """장면을 켰을 때로 되돌린다. 로봇의 위치와 다른 프로그램(main, worker_tracker 등)의 상태는 그대로다."""
         self.world.home_camera()
         if self.board:
             self.board.servos.clear()       # 아직 반영하지 않은 카메라 각도
@@ -88,6 +89,13 @@ class Sim:
         self.poses.clear()
         self.delayed.clear()        # 되돌리기 전에 찍은 탐지
         self.shown.clear()
+
+    def home_robot(self):
+        """로봇만 시작 위치로. motor가 켜져 있으면 tools/launch.py가 그것을 껐다 켜는 사이에 옮긴다 (odom도 시작 위치부터 다시 센다)."""
+        if self.movable:
+            self.world.home_robot()
+        elif self.can_home:
+            self.board.home = "wanted"
 
     def _receive(self):
         for channel, msg in self.sub.poll():
@@ -196,6 +204,9 @@ class Sim:
     def step(self, dt):
         """한 주기: 명령 받기 -> 이동 -> 센서 값 보내기."""
         self._receive()
+        if self.board and self.board.home == "ready":
+            self.board.home = None
+            self.world.home_robot()
         if not self.cmd_alive:
             self.cmd = (0.0, 0.0, 0.0)
         if self.direct:

@@ -69,7 +69,7 @@ TRACK_WIDTH: 1.2
 LANE_WIDTH: 0.58
 LINE_WIDTH: 0.01
 WORK_ZONE_X: [0.45, 2.7] # 작업 구간 = 폼보드 2.5장 길이 (설계서는 1장)
-START_X: 1.575          # 로봇 시작 위치 (작업 구간 가운데)
+START_X: 0.11           # 로봇 시작 위치 (도로 맨 뒤: 로봇의 뒤 끝이 도로 끝에 거의 맞는다)
 WORK_LANE: 2            # 로봇이 작업하는 차로 (1 또는 2). 후방 차량 경고는 옆 차로에서 오는 차를 본다. 1이면 시뮬레이터의 로봇, 작업자, 차량도 좌우가 바뀐다
 
 # ---------- 판단 기준값 ----------
@@ -289,7 +289,7 @@ SIM:
     GAP: 0.10             # 앞차와의 최소 간격
     BRAKE_TIME: 0.5       # 초, 작을수록 앞차에 바짝 다가간 뒤에 늦춘다
     SEED: null            # 숫자를 넣으면 매번 같은 속도와 간격으로 나온다
-    START_X: 0.0          # 출발할 때 앞 범퍼의 x. 음수면 트랙 밖에서부터 달려온다
+    START_X: -1.46        # 출발할 때 앞 범퍼의 x. 음수면 트랙 밖에서부터 달려온다. 맨 뒤에 있는 로봇이 다가오는 차를 미리 볼 수 있게 1.47 m 뒤
     LANE_Y: 0.30          # 추적 라인에서 차량 가운데까지 (차로 가운데)
     COLOR: [0.10, 0.25, 0.62]     # 3D 승용차의 색
   CONE:                 # 라바콘 (sim/cones.py). 화면의 버튼이나 O/P 키로 놓고 뺀다
@@ -384,12 +384,12 @@ SIM:
         VIEW: {TILT: 20, DIST: 4.6, LIFT: 0.55}
         TORNADO: {BOTTOM: 0.12, TOP: 0.60, HEIGHT: 1.6, SPIN: 620, DUST: 1500, JUNK: 40, LOOP_TIME: 40,      # 반지름과 높이(m), 도는 속도(도/초), 먼지와 잔해 수, 트랙을 한 바퀴 도는 시간(초)
                   REACH: 1.0, PULL: 0.22, SWIRL: 0.14, TURN: 0.9}      # 끄는 거리(m), 가운데에서 끄는 속도와 둘레로 돌리는 속도(m/s), 몸을 돌리는 속도(rad/s). 멈춰 있어도 끌린다
-      운석:                 # 큰 운석 하나가 트랙 바깥에 떨어져 버섯구름이 솟는다. 로봇, 작업자, 라바콘은 밀리지 않는다
+      운석:                 # 큰 운석 하나가 도로 한가운데에 떨어져 버섯구름이 솟는다. 로봇, 작업자, 라바콘은 밀리지 않는다
         SKY: [0.40, 0.22, 0.18]
         LIGHT: {MAIN: 0.66, ROBOT: 0.55}
         FOG: {MAIN: 16, ROBOT: 7}
-        VIEW: {TILT: 10, DIST: 5.4, LIFT: 1.1}
-        METEOR: {SPOT: [2.5, 2.5], FROM: [-3.2, 3.0, 3.4], SIZE: 0.40, CRATER: 0.45,      # 떨어지는 곳(트랙 좌표), 나타나는 곳(떨어지는 곳 기준), 지름과 구덩이 반지름 (m)
+        VIEW: {TILT: 10, DIST: 7.2, LIFT: 1.2}
+        METEOR: {SPOT: [1.35, 0.0], FROM: [-3.2, 3.0, 3.4], SIZE: 0.40, CRATER: 0.45,      # 떨어지는 곳(트랙 좌표), 나타나는 곳(떨어지는 곳 기준), 지름과 구덩이 반지름 (m)
                  FALL_TIME: 3.0, LOOP: 25, WHITE_TIME: 0.25, FADE: 1.2, SHAKE_TIME: 1.6,      # 떨어지는 시간, 되풀이하는 시간, 새하얀 시간, 흰빛이 걷히는 시간, 흔들리는 시간 (초)
                  CLOUD_RADIUS: 1.20, CLOUD_HEIGHT: 2.0, FADE_FROM: 13, WAVE_SPEED: 1.9, WAVE_REACH: 5.0, ASH: 1600}      # 버섯구름의 크기(m), 흩어지기 시작하는 시간(부딪힌 뒤 초), 충격파의 속도(m/s)와 거리(m), 재의 수
   VIEW_3D:              # 화면 모양에만 쓰는 값. 센서 계산에는 영향 없음
@@ -442,7 +442,9 @@ FEATURES:               # 기능 하나만 켜기 (tools/launch.py --feature 이
     PROGRAMS: [team_input, vehicle_risk, worker_tracker]    # main과 함께 켤 것. LED와 부저는 main이 켜므로 alarm은 넣지 않는다
     REPLACES: [detector, line_follow, sensors, motor]       # main과 team_input이 맡아서 시뮬레이터가 대신하지 않을 것
     LOG_DIR: integration    # LOGGER: DIR 안의 폴더. 켤 때마다 새로 쓴다
-    CONFIG: {START_X: 0.3}  # 시뮬레이터 설정에서 바꿀 것. 전방 각도 보정에 필요한 양쪽 테이프가 보이게 도로 뒤쪽에서 출발
+    CONFIG:                 # 시뮬레이터 설정에서 바꿀 것
+      START_X: 0.3          # 전방 각도 보정에 필요한 양쪽 테이프가 보이게 도로 뒤쪽에서 출발
+      SIM: {VEHICLE: {START_X: 0.0}}      # 자동 검증의 차량은 트랙 끝에서 출발 (판정 조건을 그대로 두기 위해)
     TEAM_CONFIG_REAR:       # GUARD: TEAM_CONFIG에 더해, 후진 방호에 필요한 칸. REAR_CAMERA_OFFSET_X는 위의 REAR_CAM_X를 쓴다
       REAR_COORDINATE_FRAME_VERIFIED: true
       REAR_CALIBRATION_USES_ROTATED_IMAGE: true

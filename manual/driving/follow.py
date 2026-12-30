@@ -10,6 +10,7 @@ from .PPC import Config, Mode1Controller, yaw_command
 
 CONFIG = Config(danger_width=LANE_MARGIN)      # 위험 기준을 cutin과 같은 20cm로
 INSIDE = 0.02      # 추종 범위로 돌아올 때 안쪽으로 더 들어갈 거리 [m]
+KEEP = 0.3         # 작업자를 잠깐 놓치거나 값이 늦으면 직전 모터값을 유지하는 시간 [s]. 넘으면 정지. 끊기면 올리고, 놓친 뒤 너무 가면 내림
 
 
 class Follow:
@@ -18,6 +19,7 @@ class Follow:
 
     def reset(self):
         self.ppc, self.why = Mode1Controller(CONFIG), ""
+        self.good, self.good_t = None, 0.0      # 마지막으로 정상 추종한 모터값과 그 시간 (None = 유지할 값 없음)
 
     def step(self, data, side_d):
         """data = coordinate 결과의 to_dict(). 모터값 4개 (좌전, 좌후, 우전, 우후)를 돌려줌."""
@@ -25,17 +27,23 @@ class Follow:
         if result.state == "HANDOVER" or result.reason == "check_worker_id":     # cutin에 넘김 / 작업자가 바뀜 → 새로 시작
             self.reset()
         self.why = result.reason
+        if result.reason in ("no_measurement", "invalid_time") and self.good and time.monotonic() - self.good_t <= KEEP:
+            return self.good
+        self.good = None
         if result.reason == "outside_follow_area":
             return self.go_inside(data["robot"], side_d)
         if result.state != "FOLLOW":
             return [0] * 4
         x, y, _ = motor_command(result)
         w = yaw_command(data["robot"]["psi_deg"])
-        return [x - y - w, x + y - w, x + y + w, x - y + w]
+        self.good, self.good_t = [x - y - w, x + y - w, x + y + w, x - y + w], time.monotonic()
+        return self.good
 
     @staticmethod
     def go_inside(robot, side_d):
         """끼어든 뒤 차선 쪽에 서 있으면 추종 범위까지 옆으로 돌아옴. 오른쪽에 사람이 있으면 기다림."""
+        if robot["lane_width"] is None:              # 차선이 한쪽만 보여 폭을 모름 → 정지
+            return [0] * 4
         half, y = robot["lane_width"] / 2, robot["y"]
         low, high = CONFIG.margin - half + INSIDE, half - CONFIG.danger_width - CONFIG.margin - INSIDE
         if y > high and side_d is not None and side_d <= RETURN_GAP:

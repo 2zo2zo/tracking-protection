@@ -6,7 +6,7 @@ from .driving import LineTracker, to_pwm
 
 CAM_INSIDE = 0.10      # 카메라가 찍어서 넘겨줄 때까지 늦는 시간 [s] (가정, 미측정)
 REAR_BACK, REAR_RIGHT = 0.048, 0.018      # 후방 보정의 0점에서 로봇 뒤끝까지, 좌우 가운데까지 (영상의 오른쪽) [m]. 렌즈까지 3.0 cm + 렌즈에서 뒤끝 1.8 cm
-STALE = 0.2      # 진행 방향 카메라의 새 화면이 이 시간 동안 없으면 정지 [s]
+STALE = 0.4      # 진행 방향 카메라의 새 화면이 이 시간 동안 없으면 정지 [s]
 if driving.PWM_MIN == 0:      # driving.py를 아직 측정하지 않음 → manual/driving/motor_command.py의 실측(모터값 50 = 앞 0.37, 옆 0.26 m/s)을 씀
     driving.PWM_PER_MPS_X, driving.PWM_PER_MPS_Y = 135.0, 190.0
 

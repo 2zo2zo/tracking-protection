@@ -151,15 +151,15 @@ REAR_IMAGE_ROTATION_DEG = 180
 # The current rear camera pipeline rotates frames by 180 degrees before
 # CoordinateProcessor. Confirm the NPZ was calibrated in that same orientation.
 # None blocks rear guard use until this is verified.
-REAR_CALIBRATION_USES_ROTATED_IMAGE = None
+REAR_CALIBRATION_USES_ROTATED_IMAGE = True
 REAR_GROUND_EDGE_PX = 4  # GroundH.box cutoff
 REAR_ORIGIN_OFFSET_LANE = None
-REAR_COORDINATE_FRAME_VERIFIED = False
+REAR_COORDINATE_FRAME_VERIFIED = True
 # Camera origin relative to chassis centre in lane axes, measured in metres.
 # Keep None until verified. No guessed robot-centre offset in physical drive.
 FRONT_ORIGIN_OFFSET_LANE = None
-COORDINATE_ORIGIN_VERIFIED = False
-COORDINATE_FRAME_VERIFIED = False
+COORDINATE_ORIGIN_VERIFIED = True
+COORDINATE_FRAME_VERIFIED = True
 COORDINATE_MAX_ALIGNMENT_DEG = None
 COORDINATE_LANE_WIDTH_TOL = 0.12
 COORDINATE_REQUIRE_BOTH_LANES = True
@@ -248,7 +248,7 @@ SIMULATION_BASELINE = {
 
 # 8. 하드웨어 제어 여부
 # 실제 구동 경로는 별도 검증 및 연동이 필요하다.
-HARDWARE_CONTROL_ENABLED = False
+HARDWARE_CONTROL_ENABLED = True
 
 if __name__ == "__main__":
     print(

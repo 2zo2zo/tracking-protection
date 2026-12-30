@@ -36,6 +36,8 @@ TEMP = dict(HARDWARE_CONTROL_ENABLED=True, COORDINATE_FRAME_VERIFIED=True, COORD
 WIDTH, HEIGHT, PANEL = 560, 420, 100      # 카메라 한 칸 크기, 아래 칸 높이 [px]
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나옴
+    "cruise": "막을 작업자가 없음: 곧장 가는 중",
+    "stay": "작업자 옆에 도착함: 계속 정지 (r = 다시 출발)",
     "guard_move": "작업자 옆까지 직진하는 중",
     "worker_temporarily_unseen": "작업자를 잠깐 놓침: 조금만 더 감",
     "advance_until_right_sensor": "작업자가 카메라에서 사라짐: 오른쪽 초음파에 잡힐 때까지 직진",
@@ -183,21 +185,31 @@ def render(dev, lines, color):
     return out
 
 
-def run(dev, window=True, direction=1):
-    """매 프레임: 좌표 → guard 판단 → 바퀴. 지나간 상태 목록을 돌려줌. direction = 1 앞으로, -1 뒤로 (dev.data()가 후방 카메라 좌표일 때)."""
+def run(dev, window=True, direction=1, cruise=None, stay=False):
+    """매 프레임: 좌표 → guard 판단 → 바퀴. 지나간 상태 목록을 돌려줌. direction = 1 앞으로, -1 뒤로 (dev.data()가 후방 카메라 좌표일 때).
+    cruise(data) = 막을 사람이 없을 때의 주행 명령 (모터값, (앞 속도, 왼쪽 속도)). 없으면 서 있음.
+    stay = True면 작업자 옆에 한 번 도착한(HOLD) 뒤로는 작업자가 떠나도 r을 누를 때까지 계속 정지."""
     temp = fill_temp()
     print("임시값 사용: " + (", ".join(temp) or "없음 (모두 config.py의 값)"), flush=True)
-    guard, states, shown, next_log, stop_why = None, [], None, 0.0, ""
+    guard, states, shown, next_log, stop_why, arrived = None, [], None, 0.0, "", False
     try:
         guard = side_guard.SideGuard(dev.led, dev.buzzer)
         while True:
             data, side = dev.data(), dev.side()
-            out = guard.step(*((data, None) if direction == 1 else (None, data)), direction, side)
-            values = [int(v) for v in out[0]] if out else [0] * 4      # None = 막을 사람이 없음 → 서 있기
+            out = guard.step(*((data, None) if direction == 1 else (None, data)), direction, side,
+                             lane_step=cruise and (lambda _: cruise(data)))
+            values = [int(v) for v in out[0]] if out else [0] * 4      # None = 막을 사람이 없음 → 서 있기 (cruise가 있으면 그 명령)
+            arrived = arrived or (stay and guard.mode == "HOLD")
+            if arrived:
+                values = [0] * 4
             dev.wheels(values)
 
             stop_why = guard.why if guard.why != "latched_stop" else stop_why      # 멈춰 있는 동안에도 처음 멈춘 이유를 보여 줌
             mode, why, now = guard.mode, stop_why, time.monotonic()
+            if cruise and mode == "NORMAL" and any(values):
+                why = "cruise"
+            if arrived and mode != "HOLD":
+                why = "stay"
             near = max((direction * w["y"] for w in data["workers"] if w["src"] == "meas"), default=None) if data and data["robot"]["ok"] else None
             cm = lambda v: "--" if v is None else f"{v * 100:.0f}cm"
             worker = cm(None if near is None else LINE_Y - near)
@@ -215,6 +227,7 @@ def run(dev, window=True, direction=1):
                     break
                 if key == ord("r"):
                     guard.reset()
+                    arrived = False
                     print("멈춘 것을 풂", flush=True)
     except EOFError as e:
         print(e, flush=True)

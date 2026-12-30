@@ -1,10 +1,9 @@
 """detect_rate의 계산과 기록."""
-import time
 import types
 
 import pytest
 
-from worker_tracker.detect_rate import summary, watch
+from worker_tracker.detect_rate import WAIT, WARMUP, Found, Timer, summary
 
 
 def test_rate_delay_and_gap():
@@ -24,13 +23,50 @@ def test_no_result():
     assert summary([], 0, 1, 0.3) is None and summary([(0, 0.1)], 1, 2, 0.3) is None
 
 
-def test_watch_pairs_shot_with_result():
-    """결과가 나오기 전에 새 화면이 찍혀도, 그 결과를 낸 화면의 시각과 짝짓는다."""
-    now = time.monotonic()
-    cam = types.SimpleNamespace(latest=(1, now, "a"))
-    control = types.SimpleNamespace(cams={"front": cam}, person=types.SimpleNamespace(found={"front": (0, 0.0, [])}))
-    events = watch(control)
-    assert cam.read() == (1, "a")
-    cam.latest = (2, now + 0.05, "b")
-    control.person.found["front"] = (1, now + 0.2, [])
-    assert events["front"] == [(now, now + 0.2)] and control.person.found["front"][0] == 1
+def test_found_keeps_shot_and_result_time():
+    found = Found({"front": (0, 0.0, [], 0.0)})
+    found["front"] = (1, 5.2, [], 5.0)
+    assert found.events == {"front": [(5.0, 5.2)]} and found["front"][0] == 1
+
+
+def fake_control():
+    c = types.SimpleNamespace(mode="STOP", steps=0)
+    c.set_mode = lambda mode: setattr(c, "mode", mode)
+    c.step = lambda: setattr(c, "steps", c.steps + 1)
+    return c
+
+
+def test_timer_changes_mode_after_first_results():
+    """두 카메라에서 결과가 나온 뒤 AUTO로 바꾸고, 준비 시간과 재는 시간이 지나면 끝낸다."""
+    now, c, events = [0.0], fake_control(), {"front": [(0, 0)], "rear": []}
+    timer = Timer(c, events, "AUTO", 10, lambda: now[0])
+    timer()
+    assert c.mode == "STOP"
+    events["rear"].append((0, 0))
+    now[0] = 1.0
+    timer()
+    assert c.mode == "AUTO" and timer.start == 1.0 + WARMUP
+    now[0] = timer.start + 10
+    timer()
+    now[0] += 0.1
+    with pytest.raises(KeyboardInterrupt):
+        timer()
+    assert c.steps == 3 and not timer.changed
+
+
+def test_timer_does_not_wait_forever():
+    now, c = [0.0], fake_control()
+    timer = Timer(c, {"front": [], "rear": []}, "AUTO", 10, lambda: now[0])
+    now[0] = WAIT + 0.1
+    timer()
+    assert c.mode == "AUTO"
+
+
+def test_timer_stops_when_mode_is_changed():
+    now, c = [0.0], fake_control()
+    timer = Timer(c, {"front": [1]}, "AUTO", 10, lambda: now[0])
+    timer()
+    c.mode = "STOP"
+    with pytest.raises(KeyboardInterrupt):
+        timer()
+    assert timer.changed

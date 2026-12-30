@@ -43,12 +43,23 @@ class Crowd:
         self.y_far, self.y_near = self.flip * (strips[0][1] + r), self.flip * (strips[1][0] - r)    # 바깥 라인과 가운데 라인 앞
         self.y_work = -self.flip * self.c["WORK_DISTANCE"]      # 평소에는 여기보다 라인에 가까이 가지 않는다
         self.y_range = min(self.y_far, self.y_near), max(self.y_far, self.y_near)
-        self.people = [Person(b, i) for i, b in enumerate(world.workers)]
+        self._enroll()
+
+    def _enroll(self):
+        """World에 서 있는 작업자들을 맡는다."""
+        self.people = [Person(b, i) for i, b in enumerate(self.world.workers)]
         for p in self.people:
             p.wait = self._rng(p).uniform(0, self.c["PAUSE"][1])
         self.next_index = len(self.people)
 
     # ---- 인원 ----
+    def reset(self):
+        """켰을 때처럼 시작 인원을 다시 세운다."""
+        self.moving = self.c["MOVE"]
+        self.world.workers[:] = self.world.first_workers()
+        self._enroll()
+        self.spawn()
+
     def spawn(self):
         """START_COUNT 범위의 인원을 무작위 위치에 새로 세운다."""
         if self.c["START_COUNT"] is None:

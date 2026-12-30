@@ -1,4 +1,5 @@
 """기능 하나만 켜기: config.yaml의 FEATURES, tools/launch.py --feature, "기능별 실행" 폴더"""
+import re
 import subprocess
 import sys
 
@@ -85,7 +86,10 @@ def test_guard_connects_to_team_code(tmp_path):
     code = tmp_path / "guard.py"
     code.write_text(GUARD.format(root=str(ROOT), real=False), encoding="utf-8")
     out = run_code(code)
-    assert "None NORMAL\n[10, 10, 10, 10] CUT_IN guard_move" in out.stdout, out.stdout + out.stderr
+    move = re.search(r"None NORMAL\n\[(.+)\] CUT_IN guard_move", out.stdout)
+    assert move, out.stdout + out.stderr
+    wheels = [float(v) for v in move[1].split(",")]
+    assert len(wheels) == 4 and min(wheels) > 0, wheels      # 빠르기는 팀이 정한다. 옆이나 뒤로 가면 음수가 섞인다
 
 
 def test_guard_uses_only_the_chosen_team_files(tmp_path):

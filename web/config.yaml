@@ -1,0 +1,31 @@
+# 웹 설정. 단위: 초, m, px. 비밀번호는 여기에 적지 않는다 (README.md 참고)
+HOST: 0.0.0.0               # 같은 와이파이의 휴대폰과 노트북에서 접속
+PORT: 8080
+ALLOWED_HOSTS: []           # IP, localhost, 이 기기 이름 말고 다른 주소로 접속할 때만 추가
+VIDEO_ADDR: tcp://127.0.0.1:5572
+
+STATE_HZ: 10                # 상태를 브라우저에 보내는 횟수
+TIMEOUT: 0.3                # 이보다 오래된 값은 끊김
+TIMEOUT_LONG: 1.0           # decision.vehicle_risk, status.main, perception.detections
+VIDEO_TIMEOUT: 1.0          # 새 장면이 이만큼 없으면 "영상 끊김"
+VIDEO_WINDOW: 2             # 브라우저가 받았다고 답하지 않은 장면이 카메라마다 이만큼이면 더 보내지 않는다
+STATE_WINDOW: 3             # 상태도 같은 방식
+RATE_WINDOW: 2.0            # 초당 수신 횟수를 재는 구간
+
+REQUEST_HZ: 10              # request.mode를 반복해서 보내는 횟수
+CONFIRM_TIME: 1.0           # 이 안에 확인되지 않으면 경고
+HOLD_TIME: 1.0              # 모드 버튼을 누르고 있어야 하는 시간
+BEAT_TIME: 0.5              # 조종자 브라우저가 신호를 보내는 간격
+BEAT_LOST: 2.0              # 조종자 신호가 이만큼 끊기면 STOP
+START_FRESH: 1.0            # 이보다 오래된 화면을 보고 누른 모드 시작은 받지 않는다 (밀렸다가 늦게 도착한 요청)
+RESUME_TIME: 600            # 연결이 끊겼던 조종자가 비밀번호 없이 조종 자리로 돌아올 수 있는 시간
+LOGIN_TRIES: 5              # 기기 하나가 LOGIN_WINDOW 안에 틀릴 수 있는 횟수
+LOGIN_TRIES_ALL: 30         # 모든 기기를 합친 횟수
+LOGIN_WINDOW: 60
+
+LANE_WIDTH: 0.59            # 차선 폭. coordinate/coordinate.py의 LANE_WIDTH와 같은 값
+ROBOT_LENGTH: 0.209         # 지도에 그리는 로봇 크기
+ROBOT_WIDTH: 0.166
+CAMERAS:                    # bbox = 검출 박스가 기준으로 삼는 화면 크기
+  front: {label: 전방, bbox: [640, 480], size: [640, 480]}
+  rear: {label: 후방, bbox: [1280, 720], size: [640, 360]}

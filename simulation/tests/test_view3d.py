@@ -12,7 +12,7 @@ from sim.core import Sim
 from sim.teleop import screen_to_robot
 from sim.calib import homography, image_size
 from sim.world import Vehicle
-from sim.view3d import GREEN, ORANGE, PHOTOS, SIDE, VIEWS, View3D, led_name
+from sim.view3d import GREEN, ORANGE, PHOTOS, SIDE, VIEWS, WINDOW_RATIO, View3D, led_name
 
 
 @pytest.fixture(scope="module")
@@ -684,3 +684,35 @@ def test_cones_on_screen(view):
     view.button["라바콘 -"].commandFunc(None)
     view.draw()
     assert not cones and not o.held and all(n.isHidden() for n in view.cone_nodes)
+
+
+def test_reset_button_and_key(view):
+    """버튼과 H 키: 끌고 있던 것을 놓고 장면을 되돌린다. 시점은 그대로."""
+    sim, w = view.sim, view.sim.world
+    people, bodies = list(sim.crowd.people), list(w.workers)
+    try:
+        sim.crowd.remove()      # 시험 화면에는 이미 최대 인원이 서 있다
+        for press in (lambda: view.button["초기화"].commandFunc(None), lambda: view.base.messenger.send("h")):
+            assert sim.cones.add() and sim.traffic.add() and sim.crowd.add()
+            w.place_robot(1.0, -0.3, 0.5)
+            view.drag = (w.workers[-1], 0, 0, 0)
+            w.workers[-1].held = True
+            view.set_view("위")
+            view.draw()
+            camera = view.base.camera.getPos()
+            press()
+            view.draw()
+            assert (w.x, w.yaw) == (view.cfg["START_X"], 0) and not w.cones and not w.vehicles and view.drag is None
+            assert len(view.workers) == len(w.workers) == view.cfg["SIM"]["CROWD"]["START_COUNT"][0]
+            assert view.base.camera.getPos() == camera
+    finally:
+        sim.crowd.people[:], w.workers[:] = people, bodies
+
+
+def test_buttons_do_not_overlap(view):
+    boxes = [(b.getPos()[0] + b["frameSize"][0], b.getPos()[0] + b["frameSize"][1], round(b.getPos()[2], 3)) for b in view.buttons]
+    for z in {b[2] for b in boxes}:
+        row = sorted(b for b in boxes if b[2] == z)
+        assert all(a[1] < b[0] for a, b in zip(row, row[1:]))
+        assert row[-1][1] < 2 * WINDOW_RATIO      # 창의 오른쪽 끝
+    assert 0.04 + view.help_text.textNode.getWidth() * view.help_text.getScale()[0] < 2 * WINDOW_RATIO

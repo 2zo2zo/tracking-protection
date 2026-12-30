@@ -4,6 +4,7 @@ import math
 import pytest
 
 from config import load_config
+from sim.core import Sim
 from sim.world import Worker, World, line_strips
 
 near = pytest.approx
@@ -203,3 +204,65 @@ def test_turned_camera_changes_detections_and_line():
     assert len(found) == 1 and found[0]["ground"] == pytest.approx([0.07, -0.35], abs=DEEP / 2)      # 옆면에서 카메라에 가장 가까운 곳
     assert not w.line_state("forward", 0)["valid"]
     assert w.worker_marks() == ["seen"]
+
+
+@pytest.fixture
+def sim():
+    cfg = load_config()
+    cfg["PORTS"] = {k: v + 6000 for k, v in cfg["PORTS"].items()}
+    s = Sim(cfg)
+    s.crowd.spawn()
+    yield s
+    s.close()
+
+
+def mess_up(s):
+    w = s.world
+    w.move_robot(0.5, -0.05, 0.4, 1)
+    w.turn_camera(pan=0.5)
+    w.move_camera(1)
+    for _ in range(3):
+        assert s.crowd.add() and s.cones.add() and s.traffic.add()
+    s.crowd.moving = False
+    s.traffic.toggle_auto()
+    s.traffic.toggle_moving()
+    s.traffic.change_speed(2)
+    s.risk_level = 3
+    s.step(0.05)
+    s.shown["tracks"] = s.shown["cones"] = 0, []
+
+
+def test_reset_brings_back_the_first_scene(sim):
+    w, c = sim.world, sim.cfg["SIM"]
+    start = w.x, w.y, w.yaw
+    mess_up(sim)
+    assert (w.x, w.y, w.yaw) != start and w.camera_turned and w.vehicles and sim.delayed
+    sim.reset()
+    w.move_camera(9)
+    assert (w.x, w.y, w.yaw) == start and w.moved() == (0, 0, 0) and not w.camera_turned
+    assert c["CROWD"]["START_COUNT"][0] <= len(w.workers) == len(sim.crowd.people) <= c["CROWD"]["START_COUNT"][1]
+    assert sim.crowd.moving == c["CROWD"]["MOVE"] and not w.cones and not w.vehicles
+    t = sim.traffic
+    assert (t.moving, t.auto, t.waiting, t.speed) == (True, False, 0, c["VEHICLE"]["SPEED_SET"])
+    assert sim.risk_level == 0 and not sim.shown and not sim.delayed
+    for _ in range(100):        # 되돌린 뒤에 저절로 나오는 것이 없다
+        sim.step(0.05)
+    assert not w.vehicles and not w.cones
+    assert sim.crowd.add() and sim.cones.add() and sim.traffic.add()       # 버튼은 계속 된다
+
+
+def test_reset_with_fixed_workers(sim):
+    """START_COUNT가 null이면 WORKERS의 자리에 다시 선다."""
+    sim.crowd.c["START_COUNT"] = None
+    sim.crowd.add()
+    sim.reset()
+    assert [(o.x, o.y) for o in sim.world.workers] == [(x, sim.world.flip * y) for x, y in sim.cfg["SIM"]["WORKERS"]]
+    assert [p.body for p in sim.crowd.people] == sim.world.workers
+
+
+def test_reset_leaves_robot_when_motor_is_real(sim):
+    sim.movable = False
+    mess_up(sim)
+    before = sim.world.x, sim.world.y, sim.world.yaw
+    sim.reset()
+    assert (sim.world.x, sim.world.y, sim.world.yaw) == before and not sim.world.vehicles

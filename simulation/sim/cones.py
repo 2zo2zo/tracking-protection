@@ -29,10 +29,10 @@ class Cones:
     def full(self):
         return len(self.world.cones) >= self.c["MAX_COUNT"]
 
-    def _room(self, x, y):
-        """(x, y)에 놓았을 때 가장 가까운 사람, 로봇, 라바콘과의 여유 거리. 겹치면 음수."""
+    def _room(self, x, y, but=None):
+        """(x, y)에 놓았을 때 가장 가까운 사람, 로봇, 라바콘(but 빼고)과의 여유 거리. 겹치면 음수."""
         spots = [((p.body.x, p.body.y), self.person_gap) for p in self.crowd.people]
-        spots += [((o.x, o.y), self.cone_gap) for o in self.world.cones]
+        spots += [((o.x, o.y), self.cone_gap) for o in self.world.cones if o is not but]
         return min([math.dist((x, y), s) - gap for s, gap in spots]
                    + [self.crowd.robot_distance(x, y)[0] - self.robot_gap])
 
@@ -46,6 +46,20 @@ class Cones:
                 self.world.cones.append(Cone(x, y))
                 return True
         return False
+
+    def blow(self, pull, dt):
+        """회오리에 끌려간다. 트랙 밖으로는 안 나가고, 사람, 로봇, 다른 라바콘에 막히면 멈춘다. pull(x, y) = (vx, vy, 세기)"""
+        cfg = self.world.cfg
+        side = cfg["TRACK_WIDTH"] / 2 - self.half
+        for o in self.world.cones:
+            vx, vy, near = pull(o.x, o.y)
+            if not near or o.held:
+                continue
+            x = min(cfg["TRACK_LENGTH"] - self.half, max(self.half, o.x + vx * dt))
+            y = min(side, max(-side, o.y + vy * dt))
+            room = self._room(x, y, o)
+            if room >= 0 or room > self._room(o.x, o.y, o):
+                o.x, o.y = x, y
 
     def remove(self):
         """가장 나중에 놓은 한 개를 뺀다. 마우스로 끄는 것은 두고, 뺄 것이 없으면 False."""

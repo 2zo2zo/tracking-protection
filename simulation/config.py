@@ -12,14 +12,15 @@ def load_config(path=None):
 
 
 def feature_config(cfg, name):
-    """기능 하나만 켤 때의 설정: cfg에 FEATURES: RUN: 이름: CONFIG를 덮어쓴다."""
+    """기능 하나만 켤 때의 설정: cfg에 FEATURES: RUN: 이름: CONFIG를 덮어쓴다. 통합 검증은 FEATURES: INTEGRATION: CONFIG."""
     def merge(old, new):
         for k, v in new.items():
             if isinstance(v, dict) and isinstance(old.get(k), dict):
                 merge(old[k], v)
             else:
                 old[k] = v
-    merge(cfg, cfg["FEATURES"]["RUN"][name].get("CONFIG", {}))
+    f = cfg["FEATURES"]
+    merge(cfg, (f["RUN"].get(name) or f[name]).get("CONFIG", {}))
     return cfg
 
 

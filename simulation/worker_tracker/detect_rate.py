@@ -1,18 +1,19 @@
-"""main의 사람 찾기가 카메라마다 초당 몇 번 되는지, 찍고 나서 결과가 나올 때까지 얼마나 걸리는지 잰다.
+"""main이 AUTO일 때 카메라마다 초당 몇 번 찾는지, 찍고 나서 결과가 나올 때까지 얼마나 걸리는지 잰다.
 
-main을 끄고 로봇의 데스크톱에서, 저장소 맨 위에서 실행한다: python3 simulation/worker_tracker/detect_rate.py [초]
-main의 카메라, YOLO, 좌표 계산, 화면을 그대로 켜되 로봇 본체는 가짜로 바꿔 바퀴, LED, 부저가 움직이지 않는다.
+main을 끄고 저장소 맨 위에서 실행한다: python3 simulation/worker_tracker/detect_rate.py [초] [--mode STOP]
+main과 똑같이 카메라, AI 모델, 좌표 계산, 화면, 추적 프로그램을 켜고 AUTO로 바꾼다. AUTO에서는 라바콘도 찾아 STOP보다 느리다.
+로봇 본체는 가짜로 바꾸므로 바퀴, LED, 부저는 움직이지 않는다.
 """
+import argparse
 import os
 import statistics
 import sys
 import time
-import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WARMUP = 5.0        # 초, 두 카메라에서 첫 결과가 나온 뒤 이만큼은 재지 않는다
-WAIT = 30.0         # 초, 첫 결과를 이만큼 기다린다. 한쪽이 안 나와도 그다음에는 잰다
+WARMUP = 5.0        # 초, 모드를 바꾼 뒤 이만큼은 재지 않는다
+WAIT = 30.0         # 초, 두 카메라의 첫 결과를 이만큼 기다린다. 한쪽이 안 나와도 그다음에는 잰다
 
 
 class FakeBot:
@@ -38,83 +39,78 @@ def summary(events, start, end, limit):
 
 
 class Found(dict):
-    """Finder.found 대신 넣어 결과가 나올 때마다 시각을 적는다."""
+    """Finder.found 대신 넣어, 결과가 나올 때마다 (찍은 시각, 나온 시각)을 적는다."""
 
-    def __init__(self, found, shots):
+    def __init__(self, found):
         super().__init__(found)
-        self.shots, self.events = shots, {name: [] for name in found}
+        self.events = {name: [] for name in found}
 
     def __setitem__(self, name, value):
         super().__setitem__(name, value)
-        if value[0] in self.shots[name]:
-            self.events[name].append((self.shots[name][value[0]], value[1]))
+        _, out, _, shot = value         # (화면 번호, 찾은 시각, 네모들, 찍은 시각)
+        self.events[name].append((shot, out))
 
 
-def watch(control):
-    """찍은 시각과 결과가 나온 시각을 적게 한다. 적은 것을 돌려준다."""
-    shots = {name: {} for name in control.cams}
+class Timer:
+    """control.step 대신 불려, 첫 결과가 나오면 모드를 바꾸고 seconds초를 잰 뒤 끝낸다."""
 
-    def reader(cam, seen):
-        def read():
-            n, t, frame = cam.latest
-            seen[n] = t
-            return n, frame if time.monotonic() - t < 1.0 else None      # Cam.read와 같다
-        return read
+    def __init__(self, control, events, mode, seconds, clock=time.monotonic):
+        self.control, self.events, self.mode, self.seconds, self.clock = control, events, mode, seconds, clock
+        self.step, self.opened, self.start, self.now, self.changed = control.step, clock(), None, None, False
 
-    for name, cam in control.cams.items():
-        cam.read = reader(cam, shots[name])
-    control.person.found = Found(control.person.found, shots)
-    return control.person.found.events
+    def __call__(self):
+        self.now = self.clock()
+        if self.start is None:
+            if all(self.events.values()) or self.now - self.opened > WAIT:
+                self.control.set_mode(self.mode)
+                self.start = self.now + WARMUP
+                print(f"[detect_rate] {WARMUP:.0f}초 뒤부터 {self.seconds:.0f}초 동안 잽니다", flush=True)
+        elif self.control.mode != self.mode:        # 버튼이나 웹에서 바꿨다. 섞인 값은 쓸 수 없다
+            self.changed = True
+            raise KeyboardInterrupt
+        elif self.now > self.start + self.seconds:
+            raise KeyboardInterrupt
+        self.step()
 
 
-def main(seconds):
+def main():
     import yaml
-    if sys.platform != "win32" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        sys.exit("화면이 없어 잴 수 없습니다. main은 화면이 없으면 카메라를 켜지 않습니다. 로봇의 데스크톱에서 실행하세요")
+    ap = argparse.ArgumentParser(description="main의 탐지 횟수와 지연 재기")
+    ap.add_argument("seconds", nargs="?", type=float, default=60.0)
+    ap.add_argument("--mode", choices=("AUTO", "MANUAL", "STOP"), default="AUTO")
+    args = ap.parse_args()
     limit = yaml.safe_load((ROOT / "simulation/config.yaml").read_text(encoding="utf-8"))["WORKER_TRACKER"]["VISIBLE_AGE"]
     sys.path[0:1] = [str(ROOT / "main"), str(ROOT)]      # main.py를 켤 때와 같게
-    sys.modules["Raspbot_Lib"] = types.SimpleNamespace(Raspbot=FakeBot)
-    if not (ROOT / "manual/cutin/back_line.py").exists():       # 끼어들기에서 복귀할 때만 쓴다. 여기서는 STOP이라 쓰지 않는다
-        print("manual/cutin/back_line.py가 없어 빈 것으로 바꿉니다. 이 파일이 없으면 main.py는 켜지지 않습니다")
-        sys.modules["manual.cutin.back_line"] = types.SimpleNamespace(BackLine=FakeBot)
+    window = sys.platform == "win32" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    sys.argv[1:] = [] if window else ["--web"]           # 모니터가 없으면 --web이 있어야 카메라가 켜진다 (main/button.py)
+    import programs
+    from button import Button
     from communication import broker
     from control import Control
-    try:
-        from button import Button as Window     # integration의 main
-    except ModuleNotFoundError:
-        from screen import Screen as Window     # dev의 main
 
+    timer = None
     broker.start()
-    start, stopped = None, None
     try:
+        programs.start()
         control = Control(FakeBot())
-        events, opened = watch(control), time.monotonic()
-
-        step = control.step
-
-        def timed_step():       # 화면을 한 번 그릴 때마다 불린다
-            nonlocal start, stopped
-            stopped = now = time.monotonic()        # 끝내는 동안의 시간은 세지 않는다
-            if start is None and (all(events.values()) or now - opened > WAIT):
-                start = now + WARMUP
-                print(f"[detect_rate] {WARMUP:.0f}초 뒤부터 {seconds:.0f}초 동안 잽니다", flush=True)
-            if start is not None and now > start + seconds:
-                raise KeyboardInterrupt
-            step()
-
-        control.step = timed_step
-        try:
-            Window(control).run()
-        except KeyboardInterrupt:
-            pass
+        control.person.found = Found(control.person.found)
+        control.step = timer = Timer(control, control.person.found.events, args.mode, args.seconds)
+        Button(control).run()
+    except KeyboardInterrupt:
+        pass
     finally:
+        programs.stop()
         broker.stop()
-    if start is None or stopped <= start:
+    if timer.changed:
+        sys.exit("재는 중에 모드가 바뀌었습니다. 다시 재세요")
+    if timer.start is None or timer.now <= timer.start:
         sys.exit("재기 전에 끝났습니다")
-    end = min(stopped, start + seconds)
-    print(f"[detect_rate] {end - start:.0f}초 동안 잰 결과")
-    for name, got in events.items():
-        s = summary(got, start, end, limit)
+    end = min(timer.now, timer.start + args.seconds)
+    print(f"[detect_rate] {args.mode}에서 {end - timer.start:.0f}초 동안 잰 결과")
+    if args.mode == "AUTO" and control.cone_off:
+        print("!!! 라바콘 모델이 켜지지 않아 실제 AUTO보다 빠르게 나온 값입니다")
+    for name, got in timer.events.items():
+        s = summary(got, timer.start, end, limit)
         if s is None:
             print(f"{name}: 결과가 없음 {control.cams[name].error or control.person.error}")
         else:
@@ -123,4 +119,4 @@ def main(seconds):
 
 
 if __name__ == "__main__":
-    main(float(sys.argv[1]) if len(sys.argv) > 1 else 60.0)
+    main()

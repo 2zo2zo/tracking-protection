@@ -9,23 +9,21 @@
 
 ## 0. 시작하기 전
 
-2026-12-29에 코드를 읽어 확인한 것이다. 앞의 두 줄이 되기 전에는 2번부터 할 수 없다.
+2026-12-30에 `dev`의 코드를 읽어 확인한 것이다. 로봇에서 확인한 것은 아니다.
 
 | 할 일 | 지금 상태 | 확인 |
 |---|---|---|
-| main이 후방 화면의 차량을 `DETECTIONS`로 보낸다 | 안 됨. `main/control.py`의 `load_person()`이 `person`만 남기고, `DETECTIONS`를 보내는 곳이 없다 | [ ] |
-| main이 `LANE_POSE`를 보낸다 | 안 됨. 보내는 곳이 없다 | [ ] |
-| main이 `VEHICLE_RISK`를 받아 LED와 부저를 켠다 (`README.md`의 표) | 안 됨. 없어도 4번까지는 화면의 숫자로 할 수 있다 | [ ] |
+| main이 후방 화면의 차량을 `DETECTIONS`로 보낸다 | 됨. `main/control.py`가 보낸다 | [ ] |
+| main이 `LANE_POSE`를 보낸다 | 됨. `main/control.py`가 보낸다 | [ ] |
+| main이 `VEHICLE_RISK`를 받아 LED와 부저를 켠다 (`README.md`의 표) | 됨. `main/control.py`가 켠다 | [ ] |
 | 로봇의 `coordinate/calib_rear.npz`와 `simulation/detector/calib_rear.npz`가 같은 파일이다 | 저장소에서는 같은 새 파일로 바꿨다 | [ ] |
 
-프로그램은 터미널마다 하나씩, 이 순서로 켠다. 2~4번째는 `simulation` 폴더에서 켠다. `alarm`, `camera`, `detector`, `line_follow`는 켜지 않는다.
+main이 `team_input`, `vehicle_risk`, `worker_tracker`를 직접 켜고 끈다. 따로 켜거나 `로봇 실행.sh`를 함께 켜면 포트가 겹치므로 켜지 않는다. `alarm`, `camera`, `detector`, `line_follow`도 켜지 않는다.
 
 | 순서 | 명령 | 하는 일 |
 |---|---|---|
-| 1 | `python main/main.py` (저장소 맨 위 폴더) | 카메라, YOLO, 브로커 |
-| 2 | `python -m team_input` | main의 값을 바꿔 보냄 |
-| 3 | `python -m vehicle_risk.node` | 경고 판단 |
-| 4 | `python tools/monitor.py --channels detections,line_state,vehicle_risk` | 값 보기 |
+| 1 | `python main/main.py` (저장소 맨 위 폴더) | 카메라, YOLO, 브로커, 경고 판단까지 모두 켬 |
+| 2 | `python tools/monitor.py --channels detections,line_state,vehicle_risk` (다른 터미널, `simulation` 폴더) | 값 보기 |
 
 ## 1. YOLO가 차량을 찾는가
 
@@ -147,7 +145,7 @@
 | 서 있는 차 | 옆 차로 0.8 m에 1분 동안 세운다 | 0단계 | |
 | 멀어지는 차 | 옆 차로에서 뒤로 보낸다 | 0단계 | |
 | 끊김 | 2단계일 때 후방 카메라를 읽는 main을 끈다 | 0단계를 거치지 않고, 약 0.7초 뒤 `vehicle_risk`가 더 오지 않는다 | |
-| 끊김 표시 (main이 LED를 켜게 된 뒤) | `vehicle_risk`만 끈다 | 약 1초 뒤 빨강이 계속 켜진다. 꺼진 채(0단계)면 안 된다 | |
+| 끊김 표시 | main은 켜 둔 채 `vehicle_risk`만 끈다: `pkill -f vehicle_risk.node` | 약 1초 뒤 빨강이 계속 켜진다. 꺼진 채(0단계)면 안 된다 | |
 
 ## 기록
 

@@ -8,7 +8,7 @@ main ── DETECTIONS, LANE_POSE, WHEELS, ULTRASONICS ──> team_input ──
 main <── VEHICLE_RISK, WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME ──┘
 ```
 
-로봇에서는 `main/main.py`를 켜고, 다른 터미널에서 `bash "simulation/로봇 실행.sh"`를 켠다.
+로봇에서는 `main/main.py`만 켠다. 2026-12-30부터 main이 세 프로그램을 직접 켜므로, `로봇 실행.sh`를 함께 켜면 포트가 겹친다.
 
 ## 이미 된 것
 
@@ -82,6 +82,6 @@ send(mq, WHEELS, t=time.monotonic(), fl=10, rl=10, fr=10, rr=10)
 
 ## 다 된 뒤 확인하는 방법
 
-1. `main/main.py`를 켜고 다른 터미널에서 `bash "simulation/로봇 실행.sh"`를 켠다.
+1. `main/main.py`를 켠다. `로봇 실행.sh`는 함께 켜지 않는다.
 2. `[team_input]`이 `detections`, `line_state`, `ultrasonic`, `odom`을 보낸다고 한 번씩 출력한다. 형식이 틀리면 버린 이유를 출력한다.
 3. STOP 상태에서도 main 화면의 `RISK`와 `TRACK`에 `--` 대신 숫자가 나온다. 차가 없으면 `RISK 0`이다.

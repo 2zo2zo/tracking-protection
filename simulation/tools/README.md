@@ -39,9 +39,11 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 | 스페이스바 | 작업자의 랜덤 움직임 켜기/끄기 |
 | `L` | 라인 색 바꾸기 (빨강 = 실물, 노랑 = 예전 `coordinate.py` 시험용) |
 | `R` | 로봇을 시작 위치로 |
+| `H` 또는 초기화 버튼 | 로봇, 전방 카메라, 작업자, 차량, 라바콘을 켰을 때로 되돌리기. `main`의 모드와 방호 상태는 그대로이므로, `main`을 쓸 때는 정지(STOP)로 바꾸고 누른 뒤 모드를 다시 고른다 (`motor`를 켰을 때는 로봇은 그대로) |
 | 로봇을 왼쪽 드래그 | 로봇 옮기기. 잡은 채 휠을 돌리면 방향이 바뀐다 (`motor`를 켰을 때는 안 됨) |
 | `+` / `-` 또는 작업자 +/- 버튼 | 작업자 늘리기 / 줄이기 (0~7명) |
 | `O` / `P` 또는 라바콘 +/- 버튼 | 라바콘을 한 개씩 놓기 / 나중에 놓은 것부터 빼기 (0~10개). 작업 구간의 빈 곳에 놓인다 |
+| `G` 또는 날씨 버튼 | 기상환경 바꾸기: 맑음, 비, 야간, 안개, 눈, 눈길, 폭풍우, 토네이도, 운석. 로봇 카메라 영상에도 들어간다. 눈길은 미끄러지고, 폭풍우는 움직일 때 라인 쪽으로 밀리고, 토네이도는 가까이 있는 로봇과 라바콘을 멈춰 있어도 끌어간다. 운석은 약 25초마다 큰 것 하나가 트랙 뒤쪽에 떨어져 버섯구름이 솟고, 그 순간 로봇 카메라도 1초쯤 새하얘진다(로봇은 밀리지 않는다). 폭풍우, 토네이도, 운석에서는 큰 화면의 시점이 낮아졌다가 끄면 돌아온다. 초음파와 시뮬레이터가 대신 보내는 탐지·라인 값에는 영향이 없다. 세기는 `config.yaml`의 `SIM: WEATHER`에 있고 실제로 잰 값이 아니다 |
 | 숫자 `0`~`3` | 차량 경고 단계 시험: LED와 부저 (`vehicle_risk`를 켜지 않았을 때만) |
 | 오른쪽 드래그, 휠 | 시점 회전, 확대 |
 | 전체 / 위 / 로봇 뒤 | 시점 바꾸기 |
@@ -139,6 +141,28 @@ bash "내 코드 실행.sh" examples/parts_demo.py
 - 모드2 작업자 방호가 연결하는 팀 파일은 `auto/avoidance_side`의 `guard`, `config`, `prediction_side`, `cutin_side`, `coordinate_transform` 5개다. `cutin_side`가 같은 폴더의 `target_position.py`를, `coordinate_transform`이 `coordinate/coordinate.py`를 부르므로 이 둘은 지우면 안 된다. 같은 폴더의 `simulate_cutin.py`, `test_*.py`는 쓰지 않는다.
 - 모드2 작업자 방호의 팀 코드는 앞뒤로만 움직인다. 로봇이 라인과 작업자 사이에 들어갈 자리(작업자가 라인에서 약 23 cm 이상)가 없으면 정지하고, 25 cm 밖에서 0.5초 머물면 방호를 푼다. 그래서 막는 자리까지 도착하는 범위가 매우 좁다.
 - 팀의 `auto/avoidance_side/config.py`에는 실물을 재고 확인해야 채우는 칸이 있고, 비어 있으면 로봇이 움직이지 않는다. 시뮬레이터에서는 `FEATURES: GUARD: TEAM_CONFIG`의 시험용 값을 켜져 있는 동안만 쓴다. 팀 파일은 바뀌지 않고, 실물 로봇에서는 이 값을 쓰지 않는다.
+
+## 모드1, 2를 실제 main으로 함께 검증하기
+`통합 검증.bat`을 두 번 클릭한다. 우분투: `bash "통합 검증.sh"`
+시뮬레이터, `main/main.py`, `team_input`, `vehicle_risk`, `worker_tracker`가 함께 켜진다. 판단은 모두 실제 코드가 하고, 시뮬레이터는 카메라, 모터, 초음파, LED, 부저만 대신한다. 시뮬레이터 창, main 창, 검은 창 중 하나를 닫으면 모두 꺼진다.
+
+- main 창을 누르고 `1` = STOP, `2` = 모드1(작업자 추종), `3` = 모드2(라인 방호), `q` = 끝내기. 한글 입력은 영어로 바꾼다.
+- 작업자, 차량, 라바콘은 시뮬레이터 창에서 넣는다. 로봇은 도로 뒤쪽에서 출발하므로, 모드2로 앞으로 보낸 뒤에 `V`로 차량을 넣어야 뒤에서 다가오는 경고를 볼 수 있다.
+- main 화면의 `RISK`는 `vehicle_risk`, `TRACK`은 `worker_tracker`가 보낸 값이다. `--`이면 끊긴 것이다.
+- 모드2 방호는 팀의 `auto/avoidance_side/config.py`에 실측 전 빈 칸이 있으면 움직이지 않는다. 그 빈 칸에만 시험용 임시값을 넣고 켤 때마다 목록을 보여 준다. 팀 파일은 바뀌지 않는다. 값은 `config.yaml`의 `FEATURES: GUARD: TEAM_CONFIG`, `FEATURES: INTEGRATION: TEAM_CONFIG_REAR`, `REAR_CAM_X`에 있다.
+- 임시값 없이 지금 팀 설정의 실제 동작을 보려면 터미널에서 `python tools/integration.py --no-temp`(또는 `& ".\통합 검증.bat" --no-temp`)로 켠다.
+- 하나가 도중에 꺼지면 이름, 종료 코드, 마지막 출력을 알리고 나머지는 계속 돈다. 프로그램별 출력은 `logs/integration/<이름>.txt`에 있고 켤 때마다 새로 쓴다.
+- 시뮬레이터 전용이다. 실물 로봇에서는 켜지지 않는다. 로봇에서는 `main/main.py`만 켠다. main이 `team_input`, `vehicle_risk`, `worker_tracker`를 직접 켜고 끄므로, `로봇 실행.sh`를 함께 켜면 포트가 겹친다.
+
+### 자동으로 시험하고 판정하기
+`통합 자동 검증.bat`을 두 번 클릭한다. 작업자와 차량이 정해진 대로 움직이고, 시뮬레이터의 참 위치로 통과와 실패를 판정한다. 시나리오 33개를 한 번씩 돌리는 데 약 15분 걸린다. 도는 동안 다른 무거운 프로그램을 켜지 않는다.
+
+- 고르기: `python tools/integration_check.py --only 2,6_10 --runs 5`. 임시값 없이는 `--no-temp`를 붙인다.
+- 기록과 `results.jsonl`은 `logs/integration_check`에 있다. 다시 돌리지 않고 판정만 하려면 `--judge`.
+- 결과는 통과, 실패, 시험되지 않음이다. 시험되지 않음은 보려던 장면이 나오지 않은 것으로, 통과가 아니다.
+- `13e`(추적기는 빈 목록, 카메라에는 작업자)는 시뮬레이터 없이 팀의 `receive.py` 두 개만 불러 확인한다 (`tools/check_empty_list.py`).
+- 시나리오는 `sim/scenario.py`, 판정은 `tools/check_rules.py`, 기준값은 `config.yaml`의 `FEATURES: INTEGRATION: CHECK`에 있다.
+- 마지막 결과: [docs/integration_report.md](../docs/integration_report.md)
 
 ## 내 코드 돌려 보기
 파이썬 파일을 **`내 코드 실행.bat`** 위로 끌어다 놓는다. 처음에는 `examples/parts_demo.py`로 해 본다.

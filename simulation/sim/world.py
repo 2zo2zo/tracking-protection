@@ -132,7 +132,7 @@ class World:
         self.cfg, self.flip = cfg, lane_flip(cfg)
         s = cfg["SIM"]
         self.home_robot()
-        self.workers = [Worker(x, self.flip * y, look=i) for i, (x, y) in enumerate(s["WORKERS"])]
+        self.workers = self.first_workers()
         self.vehicles = []      # 트랙에 나와 있는 차량. sim/traffic.py가 움직인다
         self.cones = []         # 바닥에 놓은 라바콘. sim/cones.py가 놓고 뺀다
         self.cameras = {   # 이름: (로봇 좌표 x, 보는 방향, 화각 절반)
@@ -145,6 +145,10 @@ class World:
         roll = math.radians(cfg.get("FRONT_CAM_ROLL_DEG", 0))
         self.roll = math.cos(roll), math.sin(roll)      # 전방 카메라가 옆으로 기운 각도
         self.pan, self.tilt = self.goal = self.home_pan, self.home_tilt     # 전방 카메라가 보는 각도 (rad). 왼쪽 +, 위 +
+
+    def first_workers(self):
+        """config.yaml의 WORKERS 자리에 선 작업자들."""
+        return [Worker(x, self.flip * y, look=i) for i, (x, y) in enumerate(self.cfg["SIM"]["WORKERS"])]
 
     # ---- 전방 카메라 받침 ----
     def turn_camera(self, pan=None, tilt=None):

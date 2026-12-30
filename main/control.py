@@ -36,6 +36,7 @@ from manual.cutin.wheels import motor_values
 from manual.driving import receive
 from manual.driving.follow import Follow
 from pitch_calibration import StartupProbe, TapeProbe
+from stop import EStop
 
 FRONT_SOURCE = 0     # 전방 USB 카메라 번호
 REAR_NUM = 0         # 후방 파이 카메라 번호
@@ -277,7 +278,8 @@ class View:
 
 class Control:
     def __init__(self, bot):
-        self.bot, self.mode, self.side_d = bot, MODES[0], None
+        self.bot, self.mode, self.side_d = EStop(bot), MODES[0], None      # 바퀴는 긴급 정지(stop.py)를 거쳐야만 움직임
+        self.bot.start()
         try:
             self.side = Ultrasonic()                 # 오른쪽 옆 초음파 (GPIO 23/24)
         except Exception as e:                       # 센서가 안 켜져도 나머지는 돌아야 함
@@ -325,6 +327,9 @@ class Control:
         return detect, close
 
     def set_mode(self, mode):
+        if mode != "STOP" and (self.bot.on or self.bot.pressed):
+            print("[control] 긴급 정지 중이라 모드를 시작하지 않음", flush=True)
+            return
         self.mode, self.web_on = mode, False         # 웹에서 켠 것이면 web()이 다시 True로 바꿈
         print(f"[control] 모드: {mode}", flush=True)
         self.wheels([0] * 4)                         # 모드가 바뀌면 일단 정지
@@ -410,7 +415,7 @@ class Control:
         self.web_seq = r["seq"]
         if r["mode"] == "STOP":
             self.set_mode("STOP")
-        elif self.views["front"].ready and 0 <= time.monotonic() - r["t"] <= WEB_FRESH:
+        elif self.views["front"].ready and not self.bot.on and 0 <= time.monotonic() - r["t"] <= WEB_FRESH:
             self.set_mode(r["mode"])
             self.web_on = True
 
@@ -464,6 +469,9 @@ class Control:
 
     def step(self):
         """한 바퀴: 값 받기 → 초음파·모드 보내기 → 바퀴 → LED·부저 → 물체·바퀴 값 보내기 → 좌표 계산."""
+        if self.bot.pressed:                         # 긴급 정지를 누름 → 모드도 STOP으로 (해제해도 저절로 다시 움직이지 않게)
+            self.set_mode("STOP")
+            self.bot.pressed = False
         self.receive()
         self.web()
         now = time.monotonic()
@@ -484,6 +492,7 @@ class Control:
         self.cut.close()
         self.guard.reset()
         self.vehicle_risk = {"level": 0}             # None이면 끊김으로 보고 빨강을 켬
+        self.bot.close()
         self.alarm()                                 # 요청이 모두 꺼졌으므로 LED, 부저도 꺼짐
         if self.side is not None:
             self.side.close()

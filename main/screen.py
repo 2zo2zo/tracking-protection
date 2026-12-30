@@ -10,7 +10,7 @@ import numpy as np
 
 from control import MODES, coord
 
-VIEW_W, VIEW_H, PANEL_H = 560, 420, 130      # 카메라 한 칸 크기, 아래 칸 높이 [px]
+VIEW_W, VIEW_H, PANEL_H = 560, 420, 190      # 카메라 한 칸 크기, 아래 칸 높이 [px]
 LABEL = {"STOP": "STOP", "MANUAL": "MODE 1", "AUTO": "MODE 2"}      # 화면에 보이는 이름 (보내는 값은 그대로 MANUAL, AUTO)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
@@ -43,6 +43,7 @@ class Screen:
         self.drawn = {name: (None, None) for name in control.cams}      # 카메라: (그린 재료의 번호, 그린 화면)
         w = 2 * VIEW_W
         self.buttons = {m: (w - 480 + i * 160, VIEW_H + 20, w - 340 + i * 160, VIEW_H + 90) for i, m in enumerate(MODES)}
+        self.estop = (w - 480, VIEW_H + 105, w - 20, VIEW_H + 175)      # 긴급 정지 버튼
 
     def received_text(self):
         """받은 값 세 줄. 위치는 앞쪽/옆 [cm], LANE = 로봇에서 왼쪽 테이프까지. 안 들어온 값은 --."""
@@ -108,4 +109,9 @@ class Screen:
             cv2.rectangle(img, (x1, y1), (x2, y2), on if m == self.control.mode else (110, 110, 110), -1)
             tw = cv2.getTextSize(LABEL[m], FONT, 0.9, 2)[0][0]
             cv2.putText(img, LABEL[m], ((x1 + x2 - tw) // 2, y1 + 45), FONT, 0.9, (255, 255, 255), 2)
+        (x1, y1, x2, y2), on = self.estop, self.control.bot.on
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 190, 255) if on else (0, 0, 230), -1)
+        text = "STOPPED - RELEASE" if on else "EMERGENCY STOP"
+        tw = cv2.getTextSize(text, FONT, 1.1, 3)[0][0]
+        cv2.putText(img, text, ((x1 + x2 - tw) // 2, y1 + 47), FONT, 1.1, (0, 0, 0) if on else (255, 255, 255), 3)
         return img

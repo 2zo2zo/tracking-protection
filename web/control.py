@@ -34,6 +34,7 @@ class Control:
         self.holder, self.beat_t = None, 0.0            # 조종자 브라우저, 마지막 신호 시각
         self.token, self.token_t = None, 0.0
         self.fails = {}             # 주소: 틀린 시각들
+        self.estop_request, self.estop_sent, self.estop_status = None, 0.0, None      # 긴급 정지: 마지막 요청 {seq, on, t}, 다음에 보낼 시각, main/stop.py의 (상태, 시각)
 
     # ---- 버튼 ----
     def _press(self, mode, now, by):
@@ -50,6 +51,37 @@ class Control:
         return self._press(STOP, now, by)
 
     @locked
+    def estop(self, on, now):
+        """긴급 정지(on)와 해제. 누구나 누를 수 있다."""
+        if not self.linked:
+            raise Refused("제어 미연결이라 웹에서 멈출 수 없습니다. 로봇 화면의 EMERGENCY STOP을 누르세요")
+        self.last_seq = max(int(now * 1000), self.last_seq + 1)
+        self.estop_request, self.estop_sent = dict(seq=self.last_seq, on=on, t=now), 0.0
+        return self.last_seq
+
+    def _estop_on(self, now):
+        """긴급 정지 중인지. 상태가 끊겼으면 None."""
+        s = self.estop_status
+        return s[0]["on"] if s and now - s[1] <= self.cfg["TIMEOUT_LONG"] else None
+
+    def _estop_waiting(self):
+        r, s = self.estop_request, self.estop_status
+        return r is not None and (s is None or s[0]["seq"] != r["seq"])
+
+    @locked
+    def on_estop(self, data, t):
+        self.estop_status = data, t
+
+    @locked
+    def tick_estop(self, now):
+        """지금 보낼 request.estop. 처리됐다는 답이 올 때까지 반복한다. 해제는 main이 늦은 것을 받지 않으므로 잠깐만 보낸다."""
+        r = self.estop_request
+        if not self._estop_waiting() or now < self.estop_sent or not r["on"] and now - r["t"] > self.cfg["CONFIRM_TIME"]:
+            return None
+        self.estop_sent = now + 1 / self.cfg["REQUEST_HZ"]
+        return dict(r)
+
+    @locked
     def start(self, mode, client, now, seen_t):
         """seen_t = 버튼을 누를 때 브라우저가 보고 있던 상태를 서버가 보낸 시각."""
         if mode not in MODES[1:]:
@@ -62,6 +94,8 @@ class Control:
             raise Refused("\"조종 시작\"을 먼저 누르세요" if self.open else "조종자로 로그인해야 모드를 시작할 수 있습니다")
         if not self._fresh(now):
             raise Refused("main 상태가 끊겨 시작할 수 없습니다")
+        if self._estop_on(now):
+            raise Refused("긴급 정지 중입니다. 먼저 해제하세요")
         if not self.status["ready"]:
             raise Refused("전방 각도 보정이 끝나지 않았습니다")
         if seen_t is None or now - seen_t > self.cfg["START_FRESH"] or self.stop_t > seen_t:
@@ -181,6 +215,9 @@ class Control:
         r, fresh = self.request, self._fresh(now)
         out = dict(linked=self.linked, open=self.open, password=self.password is not None or self.open, main=fresh,
                    taken=self.holder is not None, mine=client is not None and client == self.holder, request=None)
+        e = self.estop_request
+        late = self._estop_waiting() and now - e["t"] > self.cfg["CONFIRM_TIME"] and (e["on"] or now - e["t"] < 8)
+        out["estop"] = dict(on=self._estop_on(now), late=("on" if e["on"] else "off") if late else None)
         if r is not None:
             result = r["result"]
             if result == "pending" and now - r["t"] > self.cfg["CONFIRM_TIME"]:

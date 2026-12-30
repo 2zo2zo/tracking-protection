@@ -72,7 +72,7 @@ class Hub:
         self.cfg = cfg
         linked = hasattr(topics, "REQUEST_MODE") and hasattr(topics, "STATUS_MAIN")
         self.control = Control(cfg, password, linked)
-        self.store = Store(cfg, [t for t in topics.FIELDS if t != getattr(topics, "REQUEST_MODE", None)])
+        self.store = Store(cfg, [t for t in topics.FIELDS if not t.startswith("request.")])
         self.link = link_class(cfg, self.store, self.control, self.on_frame, self.on_boxes)
         self.viewers, self.sockets, self.ids = set(), set(), itertools.count(1)
         self.frames, self.frames_lock = {}, threading.Lock()        # 아직 asyncio 쪽으로 넘기지 않은 최신 장면
@@ -214,6 +214,8 @@ async def control_socket(request):
                     continue
                 if kind == "stop":
                     reply = dict(seq=control.stop(now))
+                elif kind in ("estop", "release"):
+                    reply = dict(seq=control.estop(kind == "estop", now))
                 elif kind == "start":
                     n = m.get("n")
                     reply = dict(seq=control.start(m.get("mode"), me, now, sent_at.get(n) if isinstance(n, int) else None))

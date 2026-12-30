@@ -5,6 +5,8 @@ from web.control import Control, Refused
 from web.settings import load_config
 
 PW = "test-only"
+LOCKED = {**load_config(), "PASSWORD_REQUIRED": True}
+OPEN = {**LOCKED, "PASSWORD_REQUIRED": False}
 
 
 def status(c, t, **k):
@@ -18,7 +20,7 @@ def wheels(c, t, v=0.0):
 
 @pytest.fixture
 def c():
-    c = Control(load_config(), PW)
+    c = Control(LOCKED, PW)
     c.login(1, PW, "a", 100.0)
     status(c, 100.0)
     return c
@@ -50,7 +52,7 @@ def test_stop_needs_no_password_but_start_does(c):
 
 
 def test_without_password_only_stop_works():
-    c = Control(load_config(), None)
+    c = Control(LOCKED, None)
     status(c, 100.0)
     c.stop(100.0)
     with pytest.raises(Refused):
@@ -59,8 +61,24 @@ def test_without_password_only_stop_works():
         c.start("AUTO", 1, 100.0, 100.0)
 
 
+def test_open_mode_needs_no_password_but_keeps_one_driver():
+    c = Control(OPEN, None)
+    status(c, 100.0)
+    with pytest.raises(Refused, match="조종 시작"):
+        c.start("AUTO", 1, 100.0, 100.0)
+    c.login(1, None, "a", 100.0)
+    c.start("AUTO", 1, 100.1, 100.1)
+    with pytest.raises(Refused, match="다른 사람"):
+        c.login(2, None, "b", 100.2)
+    with pytest.raises(Refused):
+        c.start("MANUAL", 2, 100.2, 100.2)
+    c.tick(100.1 + OPEN["BEAT_LOST"] + 0.1)              # 조종자가 끊기면 STOP
+    assert c.request["mode"] == "STOP" and c.request["by"] == "lost"
+    c.login(2, None, "b", 103.0)
+
+
 def test_unlinked_sends_nothing():
-    c = Control(load_config(), PW, linked=False)
+    c = Control(LOCKED, PW, linked=False)
     with pytest.raises(Refused, match="미연결"):
         c.stop(100.0)
     assert c.tick(100.0) is None

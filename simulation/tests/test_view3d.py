@@ -737,3 +737,9 @@ def test_buttons_do_not_overlap(view):
         assert all(a[1] < b[0] for a, b in zip(row, row[1:]))
         assert row[-1][1] < 2 * WINDOW_RATIO      # 창의 오른쪽 끝
     assert 0.04 + view.help_text.textNode.getWidth() * view.help_text.getScale()[0] < 2 * WINDOW_RATIO
+
+
+def test_yolo_button_is_off_without_a_program_that_uses_it(view):
+    """시뮬레이터가 탐지를 대신할 때는 모델을 쓰지 않는다."""
+    view.next_yolo()
+    assert view.sim.board is None and view.yolo_button["text"] == "YOLO 안 씀"

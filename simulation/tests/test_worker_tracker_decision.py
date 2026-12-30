@@ -1,5 +1,6 @@
 """worker_tracker/core.py의 판단 (설계서 ③의 4~5번, 다음 움직임)."""
 import math
+import random
 
 import numpy as np
 import pytest
@@ -7,6 +8,7 @@ import pytest
 import messages
 from fake import events, line, tracker_config, walk_then_stop
 from worker_tracker.core import WorkerTrackerCore
+from worker_tracker.kalman import ConstantVelocityKalman
 
 ROBOT = (0.9, -0.123)
 LENS = tracker_config()["FRONT_CAM_X"]      # 메시지의 x = 로봇 중심에서 잰 x - LENS
@@ -313,3 +315,35 @@ def test_no_time_to_line_unless_approaching(cfg, velocity):
     """서 있거나, 라인을 따라 걷거나, 멀어지는 사람은 닿는 시간이 없다."""
     out = run(cfg, [line((1.4, -0.3), velocity)], 4)
     assert out and all(m["workers"][0]["time_to_line"] is None for _, m in out)
+
+
+# ---------- 작은 움직임 ----------
+def approach_share(cfg, path, hz, seconds, runs=200):
+    """필터에 흔들리는 측정값을 넣어, seconds초 안에 라인으로 다가온다고 본 비율. path = 움직이기 시작한 뒤의 y 이동."""
+    p, core = cfg["WORKER_TRACKER"], WorkerTrackerCore(cfg)
+    rng, noise, count = random.Random(1), 0.042, 0       # 카메라 앞 0.6 m의 좌우 오차 설정값
+    R = np.diag([0.072 ** 2, noise ** 2])
+    for _ in range(runs):
+        kf = ConstantVelocityKalman(0.6, -0.5, 0, p["POS_NOISE"], p["ACCEL_NOISE"], p["INIT_SPEED_STD"], R)
+        seen = False
+        for i in range(1, round((4 + seconds) * hz)):
+            t = i / hz
+            kf.predict(t)
+            kf.update(0.6, -0.5 + path(max(0.0, t - 4)) + rng.gauss(0, noise), R)
+            seen = seen or t > 4 and core._closing(kf.x[3], kf.vy_std())
+        count += seen
+    return count / runs
+
+
+@pytest.mark.parametrize("hz", [7.5, 15])
+def test_small_movement_is_not_an_approach(cfg, hz):
+    """5 cm 옮기고 서거나 제자리에서 2 cm씩 흔들리는 것은 라인으로 다가오는 것이 아니다."""
+    assert approach_share(cfg, lambda t: min(0.05, 0.14 * t), hz, 6) <= 0.05
+    assert approach_share(cfg, lambda t: 0.02 * math.sin(math.pi * t), hz, 6) <= 0.05
+
+
+@pytest.mark.parametrize("hz", [7.5, 15])
+def test_real_walk_is_still_an_approach(cfg, hz):
+    """실제로 걸어오면 늦지 않게 알아챈다."""
+    assert approach_share(cfg, lambda t: 0.14 * t, hz, 1.8) >= 0.95
+    assert approach_share(cfg, lambda t: 0.20 * t, hz, 1.4) >= 0.95

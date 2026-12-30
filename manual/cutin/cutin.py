@@ -433,7 +433,7 @@ class CutIn:
         other = beside and side_d >= SIDE_AWAY and cam and abs(worker_x) >= BESIDE_X
 
         if self.state == "CUTIN":
-            lead = ARRIVE_TOL if self._behind else max(ARRIVE_TOL, min(SIDE_LEAD, (line - self._start_y) / 2))      # 밀리는 만큼 미리 끝냄 (조금만 옮길 때는 절반까지만)
+            lead = ARRIVE_TOL if self._behind else SIDE_LEAD      # 밀리는 만큼 미리 끝냄. 남은 거리가 이보다 짧으면 옆걸음 없이 앞으로 가며 맞춤
             self._arrived = self._arrived or line - robot_y <= lead      # 막는 줄을 지나쳤어도 도착으로 봄. 남은 거리는 앞으로 가며 맞춤
             if self._behind and line - robot_y > REAR_TOL:       # 후진은 줄에 정확히 맞춘 다음 (작업자를 스치지 않게)
                 self._arrived = False

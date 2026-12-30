@@ -115,7 +115,7 @@ async def world():
     w = World()
     pub, sub, video, w.port = separate.free_ports(4)
     separate.use_ports(pub, sub)
-    w.cfg, w.browsers = load_config(), []
+    w.cfg, w.browsers = {**load_config(), "PASSWORD_REQUIRED": True}, []
     w.cfg["VIDEO_ADDR"] = f"tcp://127.0.0.1:{video}"
     w.main()
     await w.serve()

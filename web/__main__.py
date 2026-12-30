@@ -41,6 +41,8 @@ def main():
     print("[web] 접속 주소: " + "  ".join(f"http://{a}:{port}" for a in ["localhost", *addresses()]))
     if not app[HUB].control.linked:
         print("[web] 제어 미연결 (main 수정 전): communication/topics.py에 REQUEST_MODE, STATUS_MAIN이 없어 보기만 됩니다")
+    elif cfg["PASSWORD_REQUIRED"] is False:
+        print("[web] 비밀번호 없이 조종합니다. 같은 와이파이의 누구나 모드를 시작할 수 있습니다 (config.yaml의 PASSWORD_REQUIRED)")
     elif password is None:
         print(f"[web] 비밀번호가 없어 모드 시작을 껐습니다 (STOP은 됨). 환경변수 {PASSWORD_ENV}나 web/password.txt로 정하세요")
     print("[web] 웹 STOP은 비상 정지가 아닙니다", flush=True)

@@ -26,6 +26,7 @@ class Refused(Exception):
 class Control:
     def __init__(self, cfg, password=None, linked=True):
         self.cfg, self.password, self.linked = cfg, password, linked
+        self.open = cfg["PASSWORD_REQUIRED"] is False       # 비밀번호 없이 조종
         self.lock = threading.RLock()
         self.request = None         # 마지막 요청 {seq, mode, t, by, result}
         self.last_seq, self.sent, self.stop_t = 0, (None, 0.0), 0.0     # stop_t = 마지막으로 STOP을 누른 시각
@@ -55,10 +56,10 @@ class Control:
             raise Refused("모르는 모드입니다")
         if not self.linked:
             raise Refused("제어 미연결 (main 수정 전)")
-        if self.password is None:
+        if self.password is None and not self.open:
             raise Refused("비밀번호가 설정되지 않아 제어가 꺼져 있습니다")
         if client is None or client != self.holder or now - self.beat_t > self.cfg["BEAT_LOST"]:
-            raise Refused("조종자로 로그인해야 모드를 시작할 수 있습니다")
+            raise Refused("\"조종 시작\"을 먼저 누르세요" if self.open else "조종자로 로그인해야 모드를 시작할 수 있습니다")
         if not self._fresh(now):
             raise Refused("main 상태가 끊겨 시작할 수 없습니다")
         if not self.status["ready"]:
@@ -71,7 +72,9 @@ class Control:
     # ---- 조종자 ----
     @locked
     def login(self, client, password, address, now):
-        """맞으면 다시 연결할 때 쓸 표를 돌려준다."""
+        """맞으면 다시 연결할 때 쓸 표를 돌려준다. PASSWORD_REQUIRED가 false면 비밀번호를 보지 않는다."""
+        if self.open:
+            return self._enter(client, now)
         if self.password is None:
             raise Refused("비밀번호가 설정되지 않아 제어가 꺼져 있습니다")
         window = self.cfg["LOGIN_WINDOW"]
@@ -86,6 +89,9 @@ class Control:
             self.fails[address] = [*mine, now]
             raise Refused("비밀번호가 틀렸습니다")
         self.fails.pop(address, None)
+        return self._enter(client, now)
+
+    def _enter(self, client, now):
         self._take(client, now)
         self.token = secrets.token_urlsafe(24)
         return self.token
@@ -101,7 +107,7 @@ class Control:
         """끊겼던 조종자가 돌아옴. 모드는 시작하지 않는다."""
         if not (self.token and isinstance(token, str) and hmac.compare_digest(token.encode("utf-8", "replace"), self.token.encode())
                 and now - self.token_t <= self.cfg["RESUME_TIME"]):
-            raise Refused("다시 로그인하세요")
+            raise Refused("\"조종 시작\"을 다시 누르세요" if self.open else "다시 로그인하세요")
         self._expire(now)
         self.holder, self.beat_t, self.token_t = client, now, now
 
@@ -173,7 +179,7 @@ class Control:
     @locked
     def view(self, now, client=None):
         r, fresh = self.request, self._fresh(now)
-        out = dict(linked=self.linked, password=self.password is not None, main=fresh,
+        out = dict(linked=self.linked, open=self.open, password=self.password is not None or self.open, main=fresh,
                    taken=self.holder is not None, mine=client is not None and client == self.holder, request=None)
         if r is not None:
             result = r["result"]

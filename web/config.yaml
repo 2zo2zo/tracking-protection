@@ -19,6 +19,7 @@ BEAT_TIME: 0.5              # 조종자 브라우저가 신호를 보내는 간�
 BEAT_LOST: 2.0              # 조종자 신호가 이만큼 끊기면 STOP
 START_FRESH: 1.0            # 이보다 오래된 화면을 보고 누른 모드 시작은 받지 않는다 (밀렸다가 늦게 도착한 요청)
 RESUME_TIME: 600            # 연결이 끊겼던 조종자가 비밀번호 없이 조종 자리로 돌아올 수 있는 시간
+PASSWORD_REQUIRED: false    # true = 비밀번호를 아는 사람만 조종. false = 같은 와이파이의 누구나 "조종 시작"을 눌러 조종 (한 번에 한 명)
 LOGIN_TRIES: 5              # 기기 하나가 LOGIN_WINDOW 안에 틀릴 수 있는 횟수
 LOGIN_TRIES_ALL: 30         # 모든 기기를 합친 횟수
 LOGIN_WINDOW: 60

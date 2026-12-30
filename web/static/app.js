@@ -64,7 +64,7 @@ function replied(m) {
   }
   if (m.to === "resume" && !m.ok || m.to === "logout") sessionStorage.removeItem("token"), token = null;
   if (m.ok) return;
-  if (m.to === "login") setText($("#askerr"), m.why);
+  if (m.to === "login" && ask.open) setText($("#askerr"), m.why);
   else if (m.to !== "resume") say(m.why, true);
 }
 const say = (text, bad) => { note = { text, bad, until: clock() + 6 }; };
@@ -158,6 +158,7 @@ addEventListener("blur", letGo);
 const ask = $("#ask");
 $("#login").onclick = () => {
   if (state?.control.mine) return control.send({ type: "logout" });
+  if (state?.control.open) return control.send({ type: "login" });       // 비밀번호 없이 조종
   setText($("#askerr"), "");
   ask.show();
   $("#pw").focus();
@@ -213,7 +214,7 @@ function render() {
   const login = $("#login");
   login.disabled = !c || !c.mine && (!c.linked || !c.password || c.taken);
   setText(login, !c ? "연결 중" : c.mine ? "조종 끝내기" : !c.linked ? "제어 미연결 (main 수정 전)" : !c.password ? "비밀번호 미설정 (보기만)"
-    : c.taken ? "다른 사람이 조종 중" : "조종 로그인");
+    : c.taken ? "다른 사람이 조종 중" : c.open ? "조종 시작" : "조종 로그인");
   if (login.disabled && ask.open) ask.close();
 
   let [text, kind] = result(c);

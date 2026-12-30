@@ -36,9 +36,8 @@ TEMP = dict(HARDWARE_CONTROL_ENABLED=True, COORDINATE_FRAME_VERIFIED=True, COORD
 WIDTH, HEIGHT, PANEL = 560, 420, 100      # 카메라 한 칸 크기, 아래 칸 높이 [px]
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나옴
-    "guard_move": "막는 자리로 가는 중",
+    "guard_move": "작업자 옆까지 직진하는 중",
     "worker_temporarily_unseen": "작업자를 잠깐 놓침: 조금만 더 감",
-    "wait_side_stop": "옆걸음을 멈추고 완전히 설 때까지 기다리는 중",
     "advance_until_right_sensor": "작업자가 카메라에서 사라짐: 오른쪽 초음파에 잡힐 때까지 전진",
     "worker_beside": "작업자 옆에서 막는 중",
     "worker_not_beside": "작업자가 있던 곳을 지났는데 초음파에 안 잡힘 (r = 풀기)",
@@ -47,9 +46,9 @@ WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나�
     "no_lane": "테이프를 못 찾음: 다시 보이면 이어서 막음",
     "right_5cm": "오른쪽 5cm 안에 물체가 있음",
     "waiting_for_right_clear": "오른쪽이 비었는지 초음파로 확인하는 중",
-    "lane_boundary_clearance": "로봇이 테이프에 너무 가까움 (가운데로 옮기고 r)",
+    "lane_boundary_clearance": "로봇 중심이 테이프를 넘어감 (차선 안쪽으로 옮기고 r)",
     "invalid_or_blocked_input": "작업자가 차선까지 감 (0cm): 작업자 뒤에서 정지 (r = 풀기)",
-    "person_in_path": "가는 길에 사람이 있음",
+    "no_calibrated_clear_path": "막는 자리로 갈 길을 못 찾음 (r = 풀기)",
     "physical_guard_not_verified": "config.py의 값이 서로 안 맞음 (PATH_ALLOWANCE가 STOP_DISTANCE보다 작은지 확인)",
 }
 
@@ -116,7 +115,7 @@ class Virtual:
 
     def __init__(self, seconds=20):
         self.t0, self.last, self.end = time.monotonic(), 0.0, seconds
-        self.x, self.y, self.psi, self.values = 0.0, -0.10, 0.0, [0] * 4
+        self.x, self.y, self.psi, self.values = 0.0, LINE_Y - 0.10, 0.0, [0] * 4
         self.wx, self.wy, self.vy = 1.2, LINE_Y - 0.55, 0.0
 
     def data(self):
@@ -204,7 +203,8 @@ def run(dev, window=True):
             worker = cm(None if near is None else LINE_Y - near)
             if (mode, why) != shown or now >= next_log:   # 상태가 바뀔 때 + 1초마다
                 shown, next_log = (mode, why), now + 1.0
-                print(f"{mode:8} 작업자-차선 {worker:>5}  초음파 {cm(side):>5}  모터 {values}  {WHY.get(why, why)}", flush=True)
+                people = [f"{w['id']}번 차선 {cm(LINE_Y - w['y'])} 앞 {cm(w['x'])}" for w in data["workers"] if w["src"] == "meas"] if near is not None else []
+                print(f"{mode:8} 작업자-차선 {worker:>5}  초음파 {cm(side):>5}  모터 {values}  {WHY.get(why, why)}" + (f"  | 사람 {len(people)}명: " + ", ".join(people) if len(people) > 1 else ""), flush=True)
             if not states or states[-1] != mode:
                 states.append(mode)
             if window:

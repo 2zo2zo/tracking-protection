@@ -38,7 +38,7 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 WHY = {      # 이유 (터미널용 한글). 없는 것은 영어 그대로 나옴
     "guard_move": "작업자 옆까지 직진하는 중",
     "worker_temporarily_unseen": "작업자를 잠깐 놓침: 조금만 더 감",
-    "advance_until_right_sensor": "작업자가 카메라에서 사라짐: 오른쪽 초음파에 잡힐 때까지 전진",
+    "advance_until_right_sensor": "작업자가 카메라에서 사라짐: 오른쪽 초음파에 잡힐 때까지 직진",
     "worker_beside": "작업자 옆에서 막는 중",
     "worker_not_beside": "작업자가 있던 곳을 지났는데 초음파에 안 잡힘 (r = 풀기)",
     "worker_lost": "막던 작업자가 카메라에서 사라짐 (r = 풀기)",
@@ -183,8 +183,8 @@ def render(dev, lines, color):
     return out
 
 
-def run(dev, window=True):
-    """매 프레임: 좌표 → guard 판단 → 바퀴. 지나간 상태 목록을 돌려줌."""
+def run(dev, window=True, direction=1):
+    """매 프레임: 좌표 → guard 판단 → 바퀴. 지나간 상태 목록을 돌려줌. direction = 1 앞으로, -1 뒤로 (dev.data()가 후방 카메라 좌표일 때)."""
     temp = fill_temp()
     print("임시값 사용: " + (", ".join(temp) or "없음 (모두 config.py의 값)"), flush=True)
     guard, states, shown, next_log, stop_why = None, [], None, 0.0, ""
@@ -192,18 +192,18 @@ def run(dev, window=True):
         guard = side_guard.SideGuard(dev.led, dev.buzzer)
         while True:
             data, side = dev.data(), dev.side()
-            out = guard.step(data, None, 1, side)         # 1 = 앞으로. 후방 방호는 후방 카메라 위치를 재야 쓸 수 있음
+            out = guard.step(*((data, None) if direction == 1 else (None, data)), direction, side)
             values = [int(v) for v in out[0]] if out else [0] * 4      # None = 막을 사람이 없음 → 서 있기
             dev.wheels(values)
 
             stop_why = guard.why if guard.why != "latched_stop" else stop_why      # 멈춰 있는 동안에도 처음 멈춘 이유를 보여 줌
             mode, why, now = guard.mode, stop_why, time.monotonic()
-            near = max((w["y"] for w in data["workers"] if w["src"] == "meas"), default=None) if data and data["robot"]["ok"] else None
+            near = max((direction * w["y"] for w in data["workers"] if w["src"] == "meas"), default=None) if data and data["robot"]["ok"] else None
             cm = lambda v: "--" if v is None else f"{v * 100:.0f}cm"
             worker = cm(None if near is None else LINE_Y - near)
             if (mode, why) != shown or now >= next_log:   # 상태가 바뀔 때 + 1초마다
                 shown, next_log = (mode, why), now + 1.0
-                people = [f"{w['id']}번 차선 {cm(LINE_Y - w['y'])} 앞 {cm(w['x'])}" for w in data["workers"] if w["src"] == "meas"] if near is not None else []
+                people = [f"{w['id']}번 차선 {cm(LINE_Y - direction * w['y'])} {'앞' if direction == 1 else '뒤'} {cm(w['x'])}" for w in data["workers"] if w["src"] == "meas"] if near is not None else []
                 print(f"{mode:8} 작업자-차선 {worker:>5}  초음파 {cm(side):>5}  모터 {values}  {WHY.get(why, why)}" + (f"  | 사람 {len(people)}명: " + ", ".join(people) if len(people) > 1 else ""), flush=True)
             if not states or states[-1] != mode:
                 states.append(mode)

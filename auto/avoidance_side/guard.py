@@ -39,6 +39,7 @@ finally:
 
 # ---- 임시값 (로봇에서 시험하며 조정) ----
 WORKER_RADIUS = 0.04    # 작업자 모형 반경 [m]
+REAR_ID = 100000        # 후방 카메라가 본 사람은 번호에 이만큼 더함 (전방 번호와 안 겹치게)
 MARGIN = 0.01           # 로봇과 작업자, 로봇과 차선 사이 여유 [m]
 FORECAST = 1.0          # 지금 속도로 이 시간 안에 20cm 안으로 들어오면 미리 끼어듦 [s]
 MAX_AGE = 0.5           # 이보다 오래된 사람 찾기 결과는 쓰지 않음 [s]
@@ -102,6 +103,7 @@ class SideGuard:
     def __init__(self, set_led=lambda on: None, set_buzzer=lambda on: None):
         self._set = {"led": set_led, "buzzer": set_buzzer}
         self._on = {"led": False, "buzzer": False}
+        self.risk_level = None     # 뒤차 위험 단계 (None = 끊김). main이 넣어 줌. 받기만 함: 방호는 이 값으로 바뀌지 않음
         self.reset()
 
     def reset(self):
@@ -142,7 +144,7 @@ class SideGuard:
         self._write(False, False)
 
     def step(self, front, rear, direction, side_d, *, side_t=None, lane_step=None):
-        """front, rear = 카메라별 좌표 결과 dict (main/control.py의 View.data). direction = 라인 추적의 진행 방향 (+1 앞, -1 뒤).
+        """front, rear = 카메라별 좌표 결과 dict (main에서는 작업자만 worker_tracker 값으로 바뀌어 들어옴: auto/driving/receive.py). direction = 라인 추적의 진행 방향 (+1 앞, -1 뒤).
         side_d = 오른쪽 초음파 [m]. side_t = 측정한 monotonic 시각 [s].
         시각 생략 시 매번 새로 읽은 값을 전달한다. None 반환 시 차선 추적 명령을 사용한다.
         선택 사항인 lane_step(direction)은 차선 추적기가 이번 주기에 계산한 명령을 반환한다."""
@@ -161,8 +163,10 @@ class SideGuard:
                                         direction, cfg.MQ_ULTRASONIC_MAX_AGE)
         try:
             front, rear = (d if d is not None and 0 <= now - d["t"] <= MAX_AGE else None for d in (front, rear))
-            key = (front and front["t"], rear and rear["t"], direction)
+            if self.mode == "CUT_IN":
+                front, rear = self._fill_lane(front, rear, direction)
             view = front if direction == 1 else rear
+            key = (view and view["t"], direction)        # 반대쪽 카메라만 새 화면이면 직전 판단을 유지 (같은 화면을 두 번 판단하면 오류로 멈춤)
             if key != self._key:
                 if (view is None or isinstance(direction, bool)
                         or direction not in (-1, 1)
@@ -188,7 +192,7 @@ class SideGuard:
                 self._out, self._key = self._stop("latched_stop"), key
             elif pause:
                 self._out, self._key = self._stop(pause, latch=False), None
-            elif (self._blind or self._beside) and not self._right.pending and self._beside_worker(view, side_d):
+            elif (self._blind or self._beside) and not self._right.pending and self._beside_worker(view, side_d, direction):
                 self._out, self._key = self._hold_beside(side_d, now), None
             elif view is None:
                 self._out, self._key = self._stop("no_person_data", latch=self._held and not self._right.pending), None
@@ -216,7 +220,7 @@ class SideGuard:
         if self._out is None and self.mode == "NORMAL" and lane_step is not None:
             output = lane_step(direction)
         else:
-            output = self._straighten(self._out, front if direction == 1 else None, self.cut.guard_y)
+            output = self._straighten(self._out, front if direction == 1 else rear, self.cut.guard_y, direction)
         self._last_guard_speed = (
             output[1][0] if isinstance(output, tuple) and len(output) == 2
             and isinstance(output[1], tuple) else 0.0
@@ -229,17 +233,17 @@ class SideGuard:
         return output
 
     @staticmethod
-    def _straighten(out, front, goal_y=None):
-        """막으러 전진하는 중에 한쪽 바퀴를 늦춰 차선과 나란하게 바로잡음 (각도: 왼쪽 +). 가던 줄(goal_y)에서 벗어났으면 그쪽으로 조금 틂."""
-        if out is None or out[1][0] <= 0 or not front or front["robot"]["ok"] is not True:
+    def _straighten(out, view, goal_y=None, direction=1):
+        """막으러 직진하는 중에 한쪽 바퀴를 늦춰 차선과 나란하게 바로잡음 (각도: 왼쪽 +). 가던 줄(goal_y)에서 벗어났으면 그쪽으로 조금 틂.
+        view = 진행 방향 카메라의 좌표. 후진(direction -1)이면 view의 y는 좌우가 반대이고, 왼쪽으로 가려면 오른쪽으로 틀어야 함."""
+        if out is None or direction * out[1][0] <= 0 or not view or view["robot"]["ok"] is not True:
             return out
-        psi = float(front["robot"].get("psi_deg") or 0.0)
+        psi = float(view["robot"].get("psi_deg") or 0.0)
         if goal_y is not None:
-            psi -= max(-cfg.GUARD_STEER_MAX, min(cfg.GUARD_STEER_MAX, cfg.GUARD_STEER * (goal_y - front["robot"]["y"])))
+            psi -= direction * max(-cfg.GUARD_STEER_MAX, min(cfg.GUARD_STEER_MAX, cfg.GUARD_STEER * (goal_y - direction * view["robot"]["y"])))
         slow = min(cfg.GUARD_TURN_MAX, round(cfg.GUARD_TURN * abs(psi))) if math.isfinite(psi) else 0
-        left, right = (0, slow) if psi > 0 else (slow, 0)      # 왼쪽으로 틀어짐 → 오른쪽 바퀴를 늦춤
-        fl, rl, fr, rr = out[0]
-        return [max(0, fl - left), max(0, rl - left), max(0, fr - right), max(0, rr - right)], out[1]
+        left, right = (0, slow) if psi * direction > 0 else (slow, 0)      # 왼쪽으로 틀어짐 → 전진이면 오른쪽, 후진이면 왼쪽 바퀴를 늦춤
+        return [direction * max(0, abs(v) - s) for v, s in zip(out[0], (left, left, right, right))], out[1]
 
     @staticmethod
     def make_tracking_adapter(mq, cache):
@@ -281,6 +285,11 @@ class SideGuard:
         )
         if robot_y is None:
             self._lane_lost = True
+            if self.mode == "CUT_IN" and not self._right.pending:      # 막으러 가는 중: 두 카메라 모두 놓쳐도 가던 대로 직진
+                self._start_worker_loss(now, direction)
+                out = self._advance_blind()
+                if out:
+                    return out
             return self._stop("no_lane", latch=False)        # 안 보이는 동안만 정지. 다시 보이면 이어서 막음
         lane_back, self._lane_lost = self._lane_lost, False
         robot_y = float(robot_y)
@@ -411,28 +420,29 @@ class SideGuard:
         self._blind = False
 
     def _advance_blind(self):
-        """막던 작업자가 카메라에서 사라짐 → 초음파에 잡힐 때까지 직진. 전진할 상황이 아니면 None (worker_lost로 정지).
-        작업자가 로봇 바로 앞에 있으면 부딪힘. 작업자가 차선까지 가면 (0cm) 여기 오기 전에 정지함 (invalid_or_blocked_input)."""
-        cut, last = self.cut, self._last_target_prediction
-        if self._worker_loss_direction != 1 or last is None or not cut.active:
+        """막던 작업자가 카메라에서 사라짐 → 초음파에 잡힐 때까지 가던 방향으로 직진. 직진할 상황이 아니면 None (worker_lost로 정지).
+        작업자가 가는 길에 있으면 부딪힘. 작업자가 차선까지 가면 (0cm) 여기 오기 전에 정지함 (invalid_or_blocked_input)."""
+        cut, last, direction = self.cut, self._last_target_prediction, self._worker_loss_direction
+        if direction not in (-1, 1) or last is None or not cut.active:
             return None
         x = last.worker_position[0]
-        if x - self._worker_loss_travel < -cfg.GUARD_BLIND_PASS:
+        if direction * (x - self._worker_loss_travel) < -cfg.GUARD_BLIND_PASS:
             return self._stop("worker_not_beside")
         if not self._physical_guard_verified():
             return self._stop("physical_guard_not_verified")
-        choice = select_pwm(cfg.FORWARD_SPEED_CALIBRATION, cut.speed_reference, cut.limit)
+        choice = select_pwm(cfg.FORWARD_SPEED_CALIBRATION if direction == 1 else cfg.BACKWARD_SPEED_CALIBRATION,
+                            cut.speed_reference, cut.limit)
         if choice is None:
             return None
         pwm, speed = choice
         self._blind = self._held = True
         self.mode, self.why = "CUT_IN", "advance_until_right_sensor"
-        return [pwm]*4, (speed, 0.0)
+        return [direction*pwm]*4, (direction*speed, 0.0)
 
-    def _beside_worker(self, view, side_d):
-        """초음파로 작업자 옆에 섰는지. 막는 중에는 막던 작업자가 다시 앞에 보일 때까지 True."""
+    def _beside_worker(self, view, side_d, direction):
+        """초음파로 작업자 옆에 섰는지. 막는 중에는 막던 작업자가 다시 카메라에 보일 때까지 True."""
         if self._beside:
-            back = view is not None and any(w["id"] == self._target_worker_id and w["src"] == "meas" and w["in_lane"] for w in view["workers"])
+            back = view is not None and any(w["id"] + (REAR_ID if direction == -1 else 0) == self._target_worker_id and w["src"] == "meas" and w["in_lane"] for w in view["workers"])
             if back:                                         # 작업자가 앞서감 → 카메라로 처음부터 다시 판단
                 self._release()
             return not back
@@ -586,6 +596,15 @@ class SideGuard:
         )
 
     @staticmethod
+    def _fill_lane(front, rear, direction):
+        """막으러 가는 중에 가는 쪽 카메라가 차선을 놓치면 반대쪽 카메라가 본 차선 위치로 채움 (좌우가 반대라 y 부호를 바꿈). 가는 방향은 그대로."""
+        view, other = (front, rear) if direction == 1 else (rear, front)
+        if not view or not other or view["robot"]["ok"] is True or other["robot"]["ok"] is not True:
+            return front, rear
+        view = {**view, "robot": {**other["robot"], "y": -other["robot"]["y"]}}
+        return (view, rear) if direction == 1 else (front, view)
+
+    @staticmethod
     def _people(front, rear):
         """Return measured workers in chassis axes from the active camera."""
         people, t = [], max((d["t"] for d in (front, rear) if d), default=None)
@@ -597,7 +616,7 @@ class SideGuard:
                 x = (w["x"] + cfg.ROBOT_HALF_LENGTH if sign > 0
                      else cfg.REAR_CAMERA_OFFSET_X - w["x"])
                 d = cfg.LEFT_TAPE_OUTER_Y - y
-                people.append(dict(t=t, id=w["id"] if sign > 0 else 100000 + w["id"], valid=True, src="meas",
+                people.append(dict(t=t, id=w["id"] if sign > 0 else REAR_ID + w["id"], valid=True, src="meas",
                                    x=x, y=y, distance=d,
                                    will_enter_20cm=d - sign * w["vy"] * FORECAST <= CUTIN_DISTANCE))
         return people

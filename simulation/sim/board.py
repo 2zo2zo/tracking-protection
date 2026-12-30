@@ -43,6 +43,7 @@ class Board:
         self.beep = self.front_on = False
         self.servos = deque()   # 아직 반영하지 않은 (서보 번호, 각도)
         self.steps = 0          # 시뮬레이터가 지금까지 돈 주기 수
+        self.home = None        # 로봇 위치 초기화: "wanted" = 버튼을 눌렀다, "ready" = motor를 껐으니 옮겨도 된다
         self.ranges = {"front": None, "right": None}            # m. 시뮬레이터가 매 주기 채운다
         self.frames = {}        # 카메라: (번호, 높이, 폭, BGR 바이트). 3D 화면이 채운다
         self.wanted = dict.fromkeys(("front", "rear"), -math.inf)     # 영상을 마지막으로 달라고 한 시각
@@ -113,6 +114,11 @@ class Board:
             return {"pwm": self.pwm, "leds": self.leds, "beep": self.beep}
         elif op == "hello":     # 3D 화면을 만드는 몇 초 동안은 로봇이 움직이지 않으므로 아직 준비 전이다
             return self.steps >= READY_STEPS
+        elif op == "home_wanted":
+            return self.home == "wanted"
+        elif op == "home_ready":
+            self.pwm = [0, 0, 0, 0]     # 꺼진 motor의 마지막 명령으로 계속 가지 않게
+            self.home = "ready"
         else:
             raise ValueError(f"모르는 요청: {op}")
         return True

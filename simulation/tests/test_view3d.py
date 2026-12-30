@@ -687,7 +687,7 @@ def test_cones_on_screen(view):
 
 
 def test_reset_button_and_key(view):
-    """버튼과 H 키: 끌고 있던 것을 놓고 장면을 되돌린다. 시점은 그대로."""
+    """버튼과 H 키: 끌고 있던 것을 놓고 장면을 되돌린다. 로봇의 위치와 시점은 그대로."""
     sim, w = view.sim, view.sim.world
     people, bodies = list(sim.crowd.people), list(w.workers)
     try:
@@ -702,11 +702,32 @@ def test_reset_button_and_key(view):
             camera = view.base.camera.getPos()
             press()
             view.draw()
-            assert (w.x, w.yaw) == (view.cfg["START_X"], 0) and not w.cones and not w.vehicles and view.drag is None
+            assert (w.x, w.y, w.yaw) == (1.0, -0.3, 0.5) and not w.cones and not w.vehicles and view.drag is None
             assert len(view.workers) == len(w.workers) == view.cfg["SIM"]["CROWD"]["START_COUNT"][0]
             assert view.base.camera.getPos() == camera
     finally:
         sim.crowd.people[:], w.workers[:] = people, bodies
+
+
+def test_home_button_and_key_move_only_the_robot(view):
+    sim, w = view.sim, view.sim.world
+    assert sim.cones.add() and sim.traffic.add()
+    cones, cars, people = list(w.cones), list(w.vehicles), list(w.workers)
+    try:
+        for press in (lambda: view.button["로봇 위치 초기화"].commandFunc(None), lambda: view.base.messenger.send("r")):
+            w.place_robot(1.0, -0.3, 0.5)
+            press()
+            assert (w.x, w.yaw) == (view.cfg["START_X"], 0) and w.moved() == (0, 0, 0)
+            assert (w.cones, w.vehicles, w.workers) == (cones, cars, people)
+        w.place_robot(1.0, -0.3, 0.5)
+        sim.movable = sim.can_home = False          # 다시 켤 수 없는 motor가 있을 때
+        view.home_robot()
+        assert (w.x, w.y, w.yaw) == (1.0, -0.3, 0.5)
+    finally:
+        sim.movable = sim.can_home = True
+        w.home_robot()
+        w.cones.clear()
+        sim.traffic.reset()
 
 
 def test_buttons_do_not_overlap(view):

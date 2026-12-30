@@ -108,10 +108,9 @@ def test_big_meteor_falls_once_and_repeats():
     assert weather("비").blast is None and weather("비").shake == 0
 
 
-def test_meteor_lands_off_the_track():
-    """버섯구름의 기둥과 구덩이가 트랙을 덮지 않는다."""
+def test_meteor_lands_in_the_middle_of_the_road():
     c = CFG["SIM"]["WEATHER"]["KINDS"]["운석"]["METEOR"]
-    assert abs(c["SPOT"][1]) - 2 * c["CRATER"] > CFG["TRACK_WIDTH"] / 2
+    assert c["SPOT"] == [pytest.approx(CFG["TRACK_LENGTH"] / 2), 0]
 
 
 # ---- 화면 ----

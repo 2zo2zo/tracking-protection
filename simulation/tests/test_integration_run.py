@@ -125,10 +125,11 @@ def test_what_is_started():
     assert "--no-temp" not in plan[MAIN] and "--no-temp" in commands(cfg, True)[MAIN]
 
 
-def test_only_start_position_changes():
+def test_only_start_positions_change():
     before, cfg = load_config(), feature_config(load_config(), "INTEGRATION")
     assert cfg["START_X"] == before["FEATURES"]["INTEGRATION"]["CONFIG"]["START_X"]
-    cfg["START_X"] = before["START_X"]
+    assert cfg["SIM"]["VEHICLE"]["START_X"] == 0        # 자동 검증의 차량은 트랙 끝에서 나온다
+    cfg["START_X"], cfg["SIM"]["VEHICLE"]["START_X"] = before["START_X"], before["SIM"]["VEHICLE"]["START_X"]
     assert cfg == before
 
 

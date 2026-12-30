@@ -1,6 +1,6 @@
 # 모드 2 방호(auto/avoidance_side) 후진 테스트 — main 없이 후방 카메라 좌표와 guard.py만 연결해서 실행 (전진은 avoidance_side_test.py)
 #
-# 동작: 시작하면 처음 있던 줄로 곧장 후진하다가, 뒤에 왼쪽 테이프에 가까운 작업자가 있으면 그 옆에 서서 막음. 작업자가 멀어지면 다시 후진
+# 동작: 시작하면 처음 있던 줄로 곧장 후진하다가, 뒤에 왼쪽 테이프에 가까운 작업자가 있으면 그 옆에 섬. 그 뒤로는 작업자가 떠나도 계속 정지 (r = 다시 출발)
 #   후방 카메라로 테이프를 보며 방향을 바로잡고, 테이프가 안 보이면 멈춤
 #
 # 실행: 이 파일을 열고 F5 (또는 python3 test_code/avoidance_side_rear_test.py)
@@ -10,7 +10,7 @@
 #     --sim        로봇에서도 가상 실행만 (바퀴 안 움직임)
 #     --no-window  화면 없이 실행 (터미널에만 나옴)
 #
-# 화면: 오른쪽 = 후방 카메라 및 피팅 진단, 아래 = 상태와 이유. 화면을 누르고 q = 종료, r = 멈춘 것 풀기
+# 화면: 오른쪽 = 후방 카메라 및 피팅 진단, 아래 = 상태와 이유. 화면을 누르고 q = 종료, r = 멈춘 것 풀기 (다시 후진함)
 #   --preview 화면에서는 s = 오버레이 없는 후방 프레임 저장, q = 종료
 # 주의: 임시값은 정지 거리를 0으로 침. 처음엔 바퀴를 띄우고, 다음엔 사람 대신 모형으로 확인. Ctrl+C를 누르면 정지.
 import argparse
@@ -160,7 +160,7 @@ def main():
     window = not a.no_window and (os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")))
     if a.sim or importlib.util.find_spec("Raspbot_Lib") is None:
         print("가상 실행 (바퀴 안 움직임)")
-        print("상태 순서:", " → ".join(base.run(Virtual(), window, -1, back_up())))
+        print("상태 순서:", " → ".join(base.run(Virtual(), window, -1, back_up(), stay=True)))
         return 0
     for name in ("SIGTERM", "SIGHUP"):                    # 터미널 창을 닫아도 정지하게
         if hasattr(signal, name):
@@ -173,7 +173,7 @@ def main():
         else:
             print("실제 로봇: 3초 뒤 시작. 뒤로 움직임 (정지: Ctrl+C)", flush=True)
             time.sleep(3)
-            base.run(dev, window, -1, back_up())
+            base.run(dev, window, -1, back_up(), stay=True)
     except KeyboardInterrupt:
         print("정지")
     return 0

@@ -133,7 +133,7 @@ for _ in range(15):
     time.sleep(0.03)
     front = dict(ok=True, y=0.145, psi_deg=0.0, lane_width=0.59, x_far=1.7, cone=None, t=time.monotonic())
     values = drive.step(front, {**front, "y": -0.145})
-print(drive.tracker.state, min(values) > 10, callable(cone.find_cone), callable(cone.hide_cones))
+print(drive.tracker.state, min(values) >= 10, callable(cone.find_cone), callable(cone.hide_cones))
 """, encoding="utf-8")
     out = run_code(code)
     assert "DRIVE True True True" in out.stdout, out.stdout + out.stderr

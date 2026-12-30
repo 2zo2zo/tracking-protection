@@ -5,6 +5,7 @@
 # main.py가 부름. 창에서 버튼을 누르거나 1 = STOP, 2 = MODE 1 (MANUAL), 3 = MODE 2 (AUTO), q = 종료
 # 그리기는 screen.py, 카메라, 좌표 계산, 주행은 control.py
 import os
+import sys
 import time
 
 import cv2
@@ -26,13 +27,16 @@ class Button:
     def run(self):
         """창을 닫거나 q를 누를 때까지 돌음."""
         window = os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        web = "--web" in sys.argv                    # 모니터 없이 웹으로만 볼 때: python main/main.py --web
         if not window:
-            print("[button] 연결된 모니터(데스크톱)가 없음 → 화면 없이 초음파·모드만 보냄 (Ctrl+C로 종료)", flush=True)
+            print("[button] 연결된 모니터(데스크톱)가 없음 → " + ("화면 없이 웹으로 봄" if web else "화면 없이 초음파·모드만 보냄 (웹으로 보려면 --web)")
+                  + " (Ctrl+C로 종료)", flush=True)
         title = "main"
         try:
             self.control.set_mode("STOP")
-            if window:
+            if window or web:
                 self.control.start()
+            if window:
                 cv2.namedWindow(title)
                 cv2.setMouseCallback(title, self.click)
             while True:

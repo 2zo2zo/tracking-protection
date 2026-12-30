@@ -14,6 +14,7 @@ from Raspbot_Lib import Raspbot
 from communication import broker
 from control import Control
 from button import Button
+import programs
 
 if __name__ == "__main__":
     for name in ("SIGTERM", "SIGHUP"):      # 터미널 창을 닫아도 바퀴가 멈추게
@@ -21,11 +22,13 @@ if __name__ == "__main__":
             signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
     broker.start()
     try:
+        programs.start(virtual="sim.board" in sys.modules)      # team_input, vehicle_risk, worker_tracker
         bot = Raspbot()
         # 카메라 팬·틸트는 움직이지 않음. 미리 팬 90, 틸트 10으로 맞춰져 있어야 거리가 맞음 (coordinate/calib_front.npz를 만든 각도)
         Button(Control(bot)).run()   # 창을 닫거나 q를 누르면 종료
     except KeyboardInterrupt:
         pass
     finally:
+        programs.stop()
         # 다른 정리 코드는 브로커를 끄기 전에 추가 : broker.stop()이 마지막
         broker.stop()

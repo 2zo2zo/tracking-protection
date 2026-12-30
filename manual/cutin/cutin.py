@@ -23,7 +23,7 @@ from .avoid import ConeAvoider
 from .back_line import BackLine
 from .command import Command, valid
 from .config import (LANE_INSIDE, LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES, RETURN_MARGIN,
-                     ARRIVE_TOL, SLOW_X, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, STRAIGHT_CLEAR,
+                     ARRIVE_TOL, SLOW_X, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, LANE_DELAY,
                      SIDE_AWAY, BESIDE_X, BACK_TIME,
                      LOST_TIME, LOST_BACK, SAFE_TIME, KEEP_TIME, CHASE_MAX, WAIT_FRAMES, LOOKAHEAD, LINE_PSI_GAIN, PSI_GAIN, REAR_TOL, KF_CAM_R_FWD, KF_Q_ACC)
 from .kalman import Kalman1D
@@ -73,7 +73,9 @@ class CutIn:
         self._lane_y = 0.0        # 차선(왼쪽 테이프) y, 마지막 값
         self._arrived = False     # 끼어들기: 막는 줄에 도착했는지 (옆 이동 끝)
         self._left = 0.0          # 끼어들기 시작 뒤 왼쪽으로 간 거리 (명령으로 추정) [m]
+        self._lefts = []          # 최근 [(시간, _left)]. 카메라 값이 늦는 동안 더 간 거리를 구하는 데 씀
         self._start_y = None      # 끼어들기 시작할 때 로봇 y
+        self._hint_y = None       # 마지막으로 안 로봇 y (후면에 테이프가 한 줄만 보일 때 어느 쪽인지 정하는 데 씀)
         self._avoid = ConeAvoider()  # 라바콘 피하기
         self._trk = WorkerTracker()  # 작업자 추적 (id 고정·칼만·걸러내기)
 
@@ -116,6 +118,7 @@ class CutIn:
 
     def _start_cutin(self, robot_y):
         self.state, self._left, self._start_y = "CUTIN", 0.0, robot_y
+        self._lefts = [(self._clock, 0.0)]
 
     def _switch(self, robot_y):
         """더 위험한 작업자로 대상을 바꿈: 앞 사람의 기록을 지우고 지금 자리에서 새로 끼어듦."""
@@ -142,6 +145,13 @@ class CutIn:
             self._walk = Kalman1D(self._ox + x, r)
         else:
             self._walk.update(self._ox + x, r)
+
+    def _moved(self):
+        """카메라가 찍은 뒤 지금까지 왼쪽으로 더 간 거리 (명령으로 추정) [m]."""
+        self._lefts.append((self._clock, self._left))
+        while len(self._lefts) > 1 and self._lefts[1][0] <= self._clock - LANE_DELAY:
+            self._lefts.pop(0)
+        return self._left - self._lefts[0][1]
 
     def _near(self):
         """바로 앞까지 다가갔었는지. 안 보이는 동안은 작업자가 걸었을 수도, 섰을 수도 있어 가까운 쪽으로 봄."""
@@ -280,9 +290,13 @@ class CutIn:
                 self._avoid.clear()
         self._line.see(rear_line, self._ox, self._clock)
         self._front_ok, self.psi = valid(robot_y), None
-        pose = self._line.pose(self._clock, self.robot_y, self._lane_y) if self.state == "LINE" else None
-        if pose is not None:                         # 테이프를 따라 후진하는 중에는 후면 카메라 값으로 (안 보이면 전방 값)
+        # 테이프를 따라 후진하는 중에는 후면 카메라 값으로 (안 보이면 전방 값). 막은 뒤 전방에서 차선을 놓쳤을 때도 후면 값으로 복귀
+        rear_lane = self.state == "LINE" or not self._front_ok and self.state in ("GUARD", "SEARCH", "BACK", "RETURN")
+        pose = self._line.pose(self._clock, self._hint_y, self._lane_y) if rear_lane else None
+        if pose is not None:
             robot_y, self.psi = pose
+        elif self._front_ok and self.state == "CUTIN":
+            robot_y += self._moved()
         y = robot_y if valid(robot_y) else self.robot_y      # 라바콘 y를 차선 기준으로 (로봇이 차선과 나란하다고 봄)
         if cones is not None:
             cones = [(cx, y + cy) for cx, cy in cones if valid(cy)] if y is not None else None
@@ -305,6 +319,8 @@ class CutIn:
             self.rear_why = self._rear.blocked(cmd, self.robot_y, self._ox, self._clock, target)
             if self.rear_why:
                 cmd = Command(None, None, 0.0)
+        if self.robot_y is not None:
+            self._hint_y = self.robot_y
         self._t = t if valid(t) else None
         self._cmd = cmd
         return cmd
@@ -322,21 +338,22 @@ class CutIn:
                                 forward=self.state != "GUARD" or cmd.target_x != 0)
 
     def _go_straight(self, t, cam):
-        """끼어들다 차선을 놓친 프레임: 바로 직진. 작업자와 부딪힐 줄이면 옆으로 더 간 뒤 직진 (차선 안쪽까지만).
+        """끼어들다 차선을 놓친 프레임: 옆으로는 더 가지 않고 직진만.
         기억한 작업자 옆까지 왔거나, 작업자가 카메라에서 사라진 뒤 오른쪽 초음파에 25cm 이내로 잡히면 정지. 끼어드는 중이 아니면 None."""
         if self.state != "CUTIN" or self.lane_stop or None in (self._t, self.robot_y, self._last_wx) or not valid(t) or t < self._t:
             return None
-        self.straight, c, clear = True, self._cmd, min(self._last_wy + STRAIGHT_CLEAR, self._lane_y - LANE_INSIDE)
+        self.straight, c = True, self._cmd
         if c is not None and c.speed:                # 그동안 옆으로 간 거리
             dy, ahead = c.target_y - self.robot_y, LOOKAHEAD if c.target_x is None else c.target_x
             step = c.speed * min(t - self._t, 0.5) * abs(dy) / max(math.hypot(ahead, dy), 1e-6)
             self.robot_y += math.copysign(min(step, abs(dy)), dy)
         beside = not cam and valid(self.side_d) and 0 <= self.side_d <= SIDE_STOP \
             and not self._avoid.beside(self._trk.side_y(self.robot_y, self.side_d), self._ox)
-        if self._last_wx <= -PASS_MAX or self._unseen >= CHASE_MAX or (beside and self._near()):
+        if beside and self._near():                  # 작업자 옆 → 방호
+            self.state = "GUARD"
             return Command(None, None, 0.0)
-        if self.robot_y < clear - 0.01:
-            return Command(0.0, clear, NORMAL_SPEED)
+        if self._last_wx <= -PASS_MAX or self._unseen >= CHASE_MAX:      # 지나침 → 멈춰서 기다리다 복귀
+            return self._lost_frame(t, Command(None, None, 0.0))
         return Command(None, self.robot_y, NORMAL_SPEED)
 
     def _coast(self, t):

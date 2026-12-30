@@ -340,7 +340,7 @@ class Control:
         self.auto_link.update()
         cmd, front = self.cut.step(self.views["rear"].robot), self.views["front"]      # 후면 차선 값은 복귀할 때 테이프 끝까지 후진하는 데 씀
         if self.mode != "MANUAL" or self.cut.active:
-            self.follow.reset()
+            self.follow.watch(front.data)            # 추종은 멈추고 최근 화면만 기억 (시작할 때 바로 출발하게)
         if self.mode != "AUTO":
             self.auto.reset()
             self.guard.reset()

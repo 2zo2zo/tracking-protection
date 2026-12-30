@@ -35,6 +35,7 @@ class RiskLink:
         self.mq, self.cache = mq, {}
         self.selector = RiskSelector(half_width=0, camera_x=0)      # 좌표가 이미 차선 기준이라 보정값 0
         self.vehicle_risk = None                                    # 뒤차 위험 단계 (None = 끊김). 추종은 이 값으로 바뀌지 않음
+        self.target_id = None                                       # 마지막으로 막으라고 보낸 작업자 (차선을 놓친 동안 이 사람만 계속 보냄)
         self.sent = None                                            # 마지막으로 전달한 값의 시간들 (같은 값을 두 번 보내지 않게)
 
     def tracked(self):
@@ -59,7 +60,8 @@ class RiskLink:
 
     def update(self, hidden=False):
         """새 값이 오면 작업자 전원과 막을 작업자(왼쪽 차선 20cm 이내. 차선 밖 25cm, 앞 2.5m를 넘는 사람은 뺌)를 cutin에 보냄. 막을 작업자를 보냈으면 True.
-        hidden = 가려진 작업자도 막을지. 끼어드는 중에는 False (안 보이면 cutin이 초음파에 잡힐 때까지 직진하는 규칙대로)."""
+        hidden = 가려진 작업자도 막을지. 끼어드는 중에는 False (안 보이면 cutin이 초음파에 잡힐 때까지 직진하는 규칙대로).
+        끼어드는 중에는 차선을 놓쳐도 막던 작업자를 추적기 값으로 계속 보냄."""
         self.vehicle_risk = recv(self.mq, self.cache, VEHICLE_RISK)
         people, topics, rear_ok = self.tracked(), (WORKER_POSITION,), True      # 추적기는 두 카메라 값이 모두 와야 보냄
         if people is None:
@@ -70,8 +72,14 @@ class RiskLink:
         self.sent = stamps
         send(self.mq, CUTIN_WORKERS, workers=people, rear_ok=rear_ok, risk_level=self.vehicle_risk and self.vehicle_risk["level"])
         lane = recv(self.mq, self.cache, LANE)
-        if stamps[0] is None or lane is None or not lane["lane_detected"]:      # 차선을 모르면 막을 작업자를 정하지 않음
+        if stamps[0] is None or lane is None:
             return False
+        lane_t = self.cache[LANE]["timestamp"]
+        if not lane["lane_detected"]:                # 차선을 놓침: 새로 정하지 않고, 끼어드는 중이면 막던 작업자만 이어서 보냄
+            if hidden or topics != (WORKER_POSITION,):
+                return False
+            people = [w for w in people if w["id"] == self.target_id]
+            lane, lane_t = dict(robot_y=0.0, robot_d=LEFT_LINE), stamps[0]      # 추적기 y는 이미 차선 기준이라 로봇 y는 결과에 영향 없음
         front = {}
         for w in people:                             # 막을 작업자는 앞에서만 고름
             d = LEFT_LINE - w["y"]
@@ -79,8 +87,10 @@ class RiskLink:
                 danger = d <= LANE_MARGIN if w["visible"] else d < LANE_MARGIN - HIDDEN_EDGE
                 front[w["id"]] = dict(w, y=w["y"] - lane["robot_y"], dist_to_line=abs(d), enter_prob=None, zone="block" if danger else "observe")
         best = self.selector.update(dict(t=stamps[0], workers=[dict(w, visible=True) for w in front.values()]),
-                                    dict(t=self.cache[LANE]["timestamp"], valid=True, angle=0.0, offset=lane["robot_d"]),
+                                    dict(t=lane_t, valid=True, angle=0.0, offset=lane["robot_d"]),
                                     now=time.monotonic())
+        if best is not None:
+            self.target_id = best.id
         if best is None and self.selector.status in ("OBSERVE", "NO VISIBLE"):      # 새 화면에 위험한 작업자가 없음 → 바로 알림 (옛 값이 0.3초 남아 옆 초음파를 무시하지 않게)
             send_none(self.mq)
         return send_target(self.mq, best, best is None or front[best.id]["visible"])

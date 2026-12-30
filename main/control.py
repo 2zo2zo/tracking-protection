@@ -289,7 +289,7 @@ class Control:
         self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE, VEHICLE_RISK,
                                   WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME, REQUEST_MODE)), {}
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
-        self.auto_link = auto_receive.SimLink(MQ(auto_receive.TOPICS))      # 뒤차 위험, 추적 중인 작업자 (받기만 함)
+        self.auto_link = auto_receive.SimLink(MQ(auto_receive.TOPICS))      # 뒤차 위험, 추적 중인 작업자 → 방호(guard)에 전달
         self.cut_mq = MQ(CutIn.TOPICS)
         self.motor, self.sent = [0] * 4, dict.fromkeys(self.cams, 0)      # 지금 바퀴 모터값, DETECTIONS로 보낸 마지막 화면 번호
         self.want = {"cutin": False, "guard": False, "beep": False}  # LED·부저를 켜 달라는 요청. 실제로 켜는 것은 alarm()
@@ -348,7 +348,8 @@ class Control:
             return
         if self.mode == "AUTO":
             rear = self.views["rear"]
-            guard = self.guard.step(front.data, rear.data, self.auto.tracker.direction, self.side_d)
+            self.guard.risk_level = self.auto_link.risk_level
+            guard = self.guard.step(*self.auto_link.views(front.data, rear.data), self.auto.tracker.direction, self.side_d)
             self.wheels(self.auto.step(front.robot, rear.robot, guard))
         elif not self.cut.active:      # 끼어드는 중이 아님 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))

@@ -52,15 +52,15 @@ RIGHT_TAPE_CENTER_Y = -LANE_WIDTH / 2
 # (outer edge Y, sign towards traffic)
 # left edge: +0.30, right edge: -0.30
 # ROAD_SIDE=+1: traffic towards +Y; ROAD_SIDE=-1: traffic towards -Y.
-ROAD_LINE = None
-ROAD_SIDE = None
+ROAD_LINE = LEFT_TAPE_OUTER_Y  # 왼쪽 빨간 테이프 바깥 끝
+ROAD_SIDE = 1  # 위험한 차선은 왼쪽
 
 # Offline scenarios preserve the previous layout (work below left edge).
 SIM_ROAD_LINE = LEFT_TAPE_OUTER_Y
 SIM_ROAD_SIDE = 1
-WORKER_RADIUS = None  # 작업자 모형 바닥 점유 반경
-MIN_MARGIN = None
-PATH_ALLOWANCE = None  # 위치 오차 및 추가 이동 여유
+WORKER_RADIUS = 0.04  # m, 작업자 모형 바닥 점유 반경 (임시값, 재야 함)
+MIN_MARGIN = 0.01  # m, 작업자와 띄울 여유
+PATH_ALLOWANCE = 0.0  # m, 위치 오차 및 추가 이동 여유. STOP_DISTANCE 이상이어야 함 (임시값, 재야 함)
 
 # 기존 모듈 호환용 (새 20cm 판단에서는 사용하지 않음)
 RISK_LINE = None
@@ -118,8 +118,8 @@ GUARD_SPEED_REFERENCE = 0.30  # m/s, 최고 속도 기준. 위 표에서 이보�
 # 검증된 최대 주행 속도/정지 성능은 아직 미확정
 VX_MAX = None
 VY_MAX = None
-STOP_DELAY = None
-STOP_DISTANCE = None
+STOP_DELAY = 0.0  # s, 멈추라고 한 뒤 멈추기 시작할 때까지 (임시값, 재야 함)
+STOP_DISTANCE = 0.0  # m, 멈출 때 더 밀리는 거리 (임시값, 재야 함)
 
 # 4. External coordinate interface (no calibration/vision here).
 # Active front calibration, re-measured at the pan90/tilt10 setting.
@@ -143,7 +143,7 @@ REAR_CAMERA_HEIGHT = 0.101
 REAR_CAMERA_LED_INSET = 0.015
 REAR_CAMERA_OFFSET_Y = 0.0
 # User confirmed LED bar end is NOT the robot rear outer edge.
-REAR_CAMERA_OFFSET_X = None  # signed chassis X; measure (negative for a rear camera)
+REAR_CAMERA_OFFSET_X = -0.0865  # m, 로봇 중심에서 후방 카메라까지, 뒤가 - (simulation/config.yaml의 REAR_CAM_X)
 REAR_CAMERA_PITCH_DEG = -8.0  # downward, approximate
 REAR_CAMERA_YAW_DEG = 180.0
 REAR_CAMERA_ROLL_DEG = 0.0  # approximate after upright-image correction

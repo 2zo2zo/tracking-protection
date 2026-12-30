@@ -343,3 +343,56 @@ def test_virtual_hailo_yolo(view, monkeypatch, capsys):
     assert "best_cone.onnx" in capsys.readouterr().out
     with pytest.raises(RuntimeError, match="HEF_MODELS"):
         hailo_yolo.HailoYolo("other.hef", labels=["helmet"])
+
+
+def test_choose_yolo_model_while_running(view, monkeypatch, capsys):
+    """화면의 YOLO 버튼으로 바꾸면 켜 둔 detector와 hailo_yolo가 다음 물음부터 그 모델로 찾는다."""
+    import hailo_yolo
+    import sim.models
+    from detector.__main__ import choosable
+    monkeypatch.setattr(sim.models, "ASK_PERIOD", 0.0)
+    w, board = view.sim.world, view.sim.board
+    w.x, w.y = 0.75, -0.123
+    for i, o in enumerate(w.workers):
+        o.x, o.y = (1.55, -0.32) if i == 0 else (0.1, -0.5)
+    lens = w.cameras["front"][0]
+    w.cones[:] = [Cone(*w.to_track(lens + 0.8, -0.02))]
+    usual = []
+    net = choosable(view.cfg, lambda image: usual.append(1) or [])
+    cone, all80 = hailo_yolo.HailoYolo("best_cone.hef", 0.5, ["cone"]), hailo_yolo.HailoYolo(score_th=0.5)
+    try:
+        image = while_drawing(view, lambda: cv2.VideoCapture(0).read()[1])
+        before = while_drawing(view, lambda: cone.detect(image))
+        assert board.yolo == "지금 2개" and view.yolo_button["text"] == "YOLO 지금 2개"
+        assert while_drawing(view, lambda: net(image)) == [] and usual == [1]
+        view.next_yolo()
+        assert board.yolo == "합친 640" and view.yolo_button["text"] == "YOLO 합친 640"
+        found = while_drawing(view, lambda: net(image))
+        assert usual == [1] and {n for n, _, _ in found} == {"person", "cone"}
+        after, people = while_drawing(view, lambda: (cone.detect(image), all80.detect(image)))
+        assert [n for n, _, _ in after] == ["cone"] and "cone" not in [n for n, _, _ in people] and "person" in [n for n, _, _ in people]
+        assert after[0][1] != before[0][1]                          # 다른 모델이 답했다
+        sides = [0, 2, 3]       # 라바콘 모델은 윗부분을 자르는 때가 많아 윗변은 견주지 않는다
+        assert np.allclose(np.take(after[0][2], sides), np.take(before[0][2], sides), atol=12)      # 여백을 뺀 원래 영상의 자리로 돌려준다
+        padded = cv2.copyMakeBorder(image, 80, 80, 0, 0, cv2.BORDER_CONSTANT, value=(114, 114, 114))      # 팀의 coneleng.py처럼
+        box = while_drawing(view, lambda: cone.detect(padded))[0][2]
+        assert np.allclose(np.subtract(box, (0, 80, 0, 80)), after[0][2], atol=3)
+        wide = cv2.resize(image[60:420], (1280, 720))               # 후방처럼 비율이 다른 영상
+        box = while_drawing(view, lambda: cone.detect(wide))[0][2]
+        assert np.allclose(np.divide(box, 2) + (0, 60, 0, 60), after[0][2], atol=12)
+        assert "YOLO 모델을 바꿈: 합친 640" in capsys.readouterr().out
+        view.next_yolo()
+        while_drawing(view, lambda: net(image))
+        assert board.yolo == "지금 2개" and usual == [1, 1]
+    finally:
+        board.yolo = "지금 2개"
+        w.cones.clear()
+
+
+def test_missing_model_is_not_offered(view):
+    """모델 파일이 없는 사람에게는 고를 수 있는 것만 나온다."""
+    from sim.models import choices, first
+    cfg = {"SIM": {"PARTS": {"YOLO_MODELS": {"지금 2개": None, "없음": "models/none.onnx"}, "YOLO_START": "없음"}}}
+    assert list(choices(cfg)) == ["지금 2개"]
+    with pytest.raises(RuntimeError, match="YOLO_START"):
+        first(cfg)

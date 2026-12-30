@@ -97,11 +97,11 @@ WORKER_TRACKER:             # worker_tracker 프로그램
   GATE_CHI2: 13.8           # 예측 오차를 고려해 같은 사람으로 볼 기준 (coordinate.py gate_chi2)
   MATCH_MAX: 0.45           # m, 위 기준을 쓰더라도 이보다 멀면 새 ID
   FEET_EDGE: 2              # px, 박스 아래가 화면 끝에서 이 안이면 발이 잘린 것 (coordinate.py edge_margin)
-  ACCEL_NOISE: 0.2          # m/s^2, 걸음이 바뀌는 정도
+  ACCEL_NOISE: 0.1          # m/s^2, 걸음이 바뀌는 정도
   INIT_SPEED_STD: 0.3       # m/s, 처음 속도를 모르는 정도
   ZONE_HYSTERESIS: 0.03     # m, 구간을 벗어날 때의 여유
-  APPROACH_SPEED_MIN: 0.05  # m/s, 이보다 빨라야 접근
-  APPROACH_SPEED_SIGMA: 2.0 # 속도가 추정 오차의 몇 배여야 접근으로 볼지
+  APPROACH_SPEED_MIN: 0.07  # m/s, 이보다 빨라야 접근
+  APPROACH_SPEED_SIGMA: 2.5 # 속도가 추정 오차의 몇 배여야 접근으로 볼지
   ULTRASONIC_BLOCK: 0.15    # m, 우측 초음파 차단 확인
   MOVE_ACCEL_NOISE: 0.5     # m/s^2, move_probs용 필터의 걸음이 바뀌는 정도. 클수록 빨리 반응한다
   MOVE_SPEEDS: [0.08, 0.14, 0.20]  # m/s, 걷는 사람의 속도로 가정하는 값
@@ -334,6 +334,10 @@ SIM:
     HEF_MODELS:           # 코드가 hailo_yolo로 이 이름의 .hef를 열면 대신 쓸 ONNX 모델 (sim/parts/hailo_yolo.py)
       default: models/yolov8n.onnx          # 파일을 정하지 않았을 때
       best_cone.hef: models/best_cone.onnx  # 합친 모델도 "이름.hef: models/이름.onnx"로 한 줄 더한다
+    YOLO_MODELS:          # 시뮬레이터 창의 YOLO 버튼(Y)으로 고를 것. null = 위와 DETECTOR의 모델들, 파일 = COCO 80종 뒤에 라바콘을 더한 합친 모델 하나
+      지금 2개: null
+      합친 640: models/yolov8n_cone81_640.onnx
+    YOLO_START: 지금 2개   # 켤 때의 모델
     BUZZER_SOUND: true    # PC 스피커로 부저 소리 내기
   WEATHER:              # 기상환경 (sim/weather.py). 세기는 모두 실제로 잰 값이 아니라 정한 값이다. 켤 때는 늘 맑음
     SEED: null            # 숫자를 넣으면 매번 같은 모양과 순서로 나온다

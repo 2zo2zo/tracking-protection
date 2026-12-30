@@ -2,6 +2,7 @@
 
 쓰는 법과 결과의 모양이 같다: HailoYolo(hef_path, score_th, labels).detect(BGR 영상) -> [(이름, 신뢰도, (x1, y1, x2, y2)), ...]
 PC는 .hef를 실행할 수 없어 짝이 되는 ONNX 모델을 쓴다 (config.yaml의 SIM: PARTS: HEF_MODELS).
+화면의 YOLO 버튼으로 합친 모델을 고르면, 부른 종류를 모두 합친 모델에서 찾는다 (sim/models.py). 코드는 그대로 둔다.
 짝이 없으면 일반 YOLO와 라바콘 모델을 둘 다 돌려, 사람, 차량, 라바콘을 합쳐 학습한 모델인 것처럼 답한다.
 """
 import importlib.util
@@ -11,6 +12,7 @@ from pathlib import Path
 import cv2
 
 from sim.board import ROOT, load_config     # config로 부르면 실행하는 코드의 config.py와 섞인다
+from sim.models import CONE, Chosen
 
 # 파일 위치로 부른다. 실행하는 코드에 detector라는 폴더가 있어도 섞이지 않게
 _spec = importlib.util.spec_from_file_location("_sim_yolo", ROOT / "detector" / "yolo.py")
@@ -41,6 +43,11 @@ class HailoYolo:
             using = pairs[name]
         else:
             using = self._stand_in(name, pairs["default"])
+        if all(k in COCO or k == "cone" for k in self.labels):
+            names = {COCO.index(k) if k in COCO else CONE: k for k in self.labels}
+            usual = self.finders
+            self.finders = [Chosen(cfg, _yolo, lambda image: [x for find in usual for x in find(image)], names,
+                                   [self.score_th] * len(names), range(len(names)), "hailo_yolo")]
         print(f"[시뮬레이터] AI HAT+ 모델 {name} 대신 {using}을(를) PC에서 씁니다.", flush=True)
 
     def _model(self, onnx, names, fill=False):

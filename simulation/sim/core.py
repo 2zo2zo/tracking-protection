@@ -12,6 +12,7 @@ from bus import Publisher, Subscriber
 from sim.board import Board
 from sim.cones import Cones
 from sim.crowd import Crowd
+from sim.models import choices, first
 from sim.traffic import Traffic, kmh
 from sim.weather import Weather
 from sim.world import World
@@ -44,6 +45,7 @@ class Sim:
                     self.pubs[p] = Publisher(cfg, p)
             if real or parts_drive:
                 self.board = Board(cfg)
+                self.board.yolo = first(cfg)
         except RuntimeError:
             self._close_pubs()
             raise
@@ -96,6 +98,12 @@ class Sim:
             self.world.home_robot()
         elif self.can_home:
             self.board.home = "wanted"
+
+    def next_yolo(self):
+        """detector와 가상 hailo_yolo가 쓸 모델을 다음 것으로. 둘 다 없으면(시뮬레이터가 탐지를 대신하면) 바꿀 것이 없다."""
+        if self.board:
+            names = list(choices(self.cfg))
+            self.board.yolo = names[(names.index(self.board.yolo) + 1) % len(names)]
 
     def _receive(self):
         for channel, msg in self.sub.poll():

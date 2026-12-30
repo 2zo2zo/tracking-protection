@@ -565,7 +565,7 @@ class View3D:
             cars = len(objects) - people - cones
             short = title.rsplit(" ", 1)[0]     # 화각까지 쓰면 창을 넘칠 수 있다
             self.pip_text[name].setText(f"{short}  YOLO {people}명" + (f" 차량 {cars}" if cars else "")
-                                        + (f" 라바콘 {cones}" if cones else ""))
+                                        + (f" 라바콘 {cones} ({max(o['conf'] for o in objects if o['cls'] == 'cone'):.2f})" if cones else ""))
 
     # ---------- 글자와 버튼 ----------
     def _text(self, parent, x, y, scale=0.042, align=TextNode.ALeft, color=(0.1, 0.1, 0.12, 1)):
@@ -595,9 +595,10 @@ class View3D:
         kw = {"text_font": self.font} if self.font else {}
         cones = [("라바콘 -", self.sim.cones.remove, []), ("라바콘 +", self.sim.cones.add, [])]
         reset, home = [("초기화", self.reset_scene, [])], [("로봇 위치 초기화", self.home_robot, [])]
+        yolo = [("YOLO 모델", self.next_yolo, [])]     # 글자는 _show_yolo가 바꾼다
         weather = [(n, self.set_weather, [n]) for n in self.sim.weather.names]
-        # 위에서부터 기상환경, 시점과 작업자, 차량(차속 글자)·라바콘(개수 글자)·초기화. 로봇 위치 초기화는 초기화의 위
-        for row, x, z in ((names, 0.035, 0.245), (cars, 0.035, 0.135), (cones, 2.10, 0.135), (reset, 2.86, 0.135), (weather, 0.035, 0.355), (home, 2.86, 0.245)):
+        # 위에서부터 기상환경, 시점과 작업자, 차량(차속 글자)·라바콘(개수 글자)·초기화. 로봇 위치 초기화는 초기화의 위, YOLO 모델은 기상환경의 옆
+        for row, x, z in ((names, 0.035, 0.245), (cars, 0.035, 0.135), (cones, 2.10, 0.135), (reset, 2.86, 0.135), (weather, 0.035, 0.355), (home, 2.86, 0.245), (yolo, 2.06, 0.355)):
             for name, call, args in row:
                 half = max(0.10, 0.02 + 0.0225 * len(name))     # 글자가 길면 버튼도 넓게
                 self.buttons.append(DirectButton(
@@ -610,6 +611,8 @@ class View3D:
             if row is cones:
                 self.cone_text = self._text(b.a2dBottomLeft, x + 0.01, z, 0.045)
         self.button = {n[0]: b for n, b in zip(names + cars + cones + reset + weather + home, self.buttons)}
+        self.yolo_button = self.buttons[-1]
+        self._show_yolo()
         if not self.sim.can_home:
             self.button["로봇 위치 초기화"]["frameColor"] = BUTTON_OFF
         self.track_button = self.button["추적 표시"]
@@ -620,7 +623,7 @@ class View3D:
         self._show_weather()
         self.help_text = self._text(b.a2dBottomLeft, 0.04, 0.035, 0.038)
         self.help_text.setText(
-            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · H: 초기화 · G: 날씨 · 스페이스: 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · O/P: 라바콘 +/- · L: 라인 색 · T: 추적 · 왼쪽 드래그: 옮기기 · 오른쪽: 시점 · 휠: 확대"
+            ("R: 로봇 제자리" if self.sim.direct else "로봇이 스스로 이동" if self.sim.auto else "방향키 이동 · Q/E 회전") + " · H: 초기화 · G: 날씨 · 스페이스: 움직임 · +/-: 인원 · V/N/B: 차량 추가/연속/멈춤 · [ ]/M: 차속/무작위 · O/P: 라바콘 +/- · L: 라인 색 · T: 추적 · Y: YOLO 모델 · 왼쪽 드래그: 옮기기 · 오른쪽: 시점 · 휠: 확대"
             + (" · 0~3: 경고 시험" if self.sim.risk_test else ""))
         self.help_text.setScale(min(0.038, (2 * WINDOW_RATIO - 0.08) / self.help_text.textNode.getWidth()))      # 길어도 창 안에
 
@@ -751,6 +754,16 @@ class View3D:
         self.sim.home_robot()
 
     # ---------- 기상환경 ----------
+    def next_yolo(self):
+        """YOLO 모델 바꾸기. 작업자, 라바콘, 로봇은 그대로라 같은 장면을 비교할 수 있다."""
+        self.sim.next_yolo()
+        self._show_yolo()
+
+    def _show_yolo(self):
+        board = self.sim.board
+        self.yolo_button["text"] = f"YOLO {board.yolo}" if board else "YOLO 안 씀"
+        self.yolo_button["frameColor"] = BUTTON if board else BUTTON_OFF
+
     def set_weather(self, name):
         self.sim.weather.set(name)
 
@@ -982,6 +995,7 @@ class View3D:
             b.accept(key + "-repeat", self.turn_camera, by)
         b.accept("c", self.sim.world.home_camera)
         b.accept("r", self.home_robot)
+        b.accept("y", self.next_yolo)
         for key, by in (("+", 1), ("=", 1), ("shift-=", 1), ("-", -1)):
             b.accept(key, self.change_crowd, [by])
         if self.sim.risk_test:

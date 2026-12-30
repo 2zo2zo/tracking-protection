@@ -23,6 +23,8 @@ CUTIN_WORKERS = "tracking.cutin_workers"
 # 판단 데이터
 MODE = "decision.mode"
 VEHICLE_RISK = "decision.vehicle_risk"
+REQUEST_MODE = "request.mode"
+STATUS_MAIN = "status.main"
 
 # 제어 데이터
 WHEELS = "control.wheels"
@@ -90,6 +92,28 @@ FIELDS = {
         "risk_level": int,          # VEHICLE_RISK의 level. None = 끊김
     },
     MODE: {"mode": {"STOP", "MANUAL", "AUTO"}},
+    REQUEST_MODE: {                 # 웹이 보내는 모드 요청. 같은 요청을 10 Hz로 반복해서 보냄
+        "seq": int,                 # 요청 번호. 버튼을 누를 때마다 바뀜
+        "mode": {"STOP", "MANUAL", "AUTO"},
+        "t": (0, math.inf),         # 버튼을 누른 시각 [s]. 반복해서 보낼 때도 바꾸지 않음
+    },
+    STATUS_MAIN: {                  # main의 상태. 웹 화면에 보여 줌
+        "t": (0, math.inf),
+        "mode": {"STOP", "MANUAL", "AUTO"},      # 보정 중에도 고른 모드 그대로
+        "ready": bool,              # 전방 각도 보정이 끝났는지
+        "web_on": bool,             # 지금 모드를 웹에서 켰는지
+        "web_seq": int,             # 마지막으로 처리한 요청 번호
+        "cutin": str,               # 모드 1 끼어들기 상태
+        "follow": str,              # 모드 1 추종 이유
+        "auto": str,                # 모드 2 라인추종 상태
+        "direction": int,           # 모드 2 진행 방향. 1 앞, -1 뒤
+        "guard": str,               # 모드 2 방호 이유
+        "led": {"OFF", "RED", "YELLOW"},
+        "beep": bool,
+        "front_error": str,         # 오류가 없으면 ""
+        "rear_error": str,
+        "ai_error": str,
+    },
     VEHICLE_RISK: {                 # 1차로 뒤에서 오는 차량. level 0이면 나머지는 None
         "t": (0, math.inf),         # 보낸 시간 [s]
         "level": int,               # 0 없음, 1 주의, 2 경고, 3 위험

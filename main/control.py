@@ -9,6 +9,7 @@
 # 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
 #     simulation/team_input이 받는 값 (simulation/docs/main_requests.md): perception.detections (사람·차량 네모칸),
 #     perception.lane_pose (카메라별 차선 기준 자세), control.wheels (바퀴 모터값)
+import json
 import math
 import sys
 import threading
@@ -16,6 +17,7 @@ import time
 from pathlib import Path
 
 import cv2
+import zmq
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "coordinate")]
@@ -26,7 +28,7 @@ from auto.driving.auto_drive import AutoDrive, lane_robot
 from auto.driving.cone import find_cone, hide_cones
 from communication.interface import recv, send
 from communication.MQ import MQ
-from communication.topics import (CAR, CONES, DETECTIONS, LANE, LANE_POSE, MODE, REAR_WORKERS, TARGET, ULTRASONICS, VEHICLE_RISK, WHEELS,
+from communication.topics import (CAR, CONES, DETECTIONS, LANE, LANE_POSE, MODE, REAR_WORKERS, REQUEST_MODE, STATUS_MAIN, TARGET, ULTRASONICS, VEHICLE_RISK, WHEELS,
                                   WORKER_LINE_DISTANCE, WORKER_LINE_TIME, WORKER_POSITION, WORKER_VISIBLE, WORKERS)
 from manual.cutin.cutin import CutIn
 from manual.cutin.ultrasonic import Ultrasonic
@@ -47,6 +49,10 @@ RED, YELLOW = 0, 3   # Raspbot_Lib의 LED 색 번호
 WARN_HZ, DANGER_HZ = 2, 5            # 차량 경고 LED가 1초에 깜빡이는 횟수: 2단계, 3단계 (simulation/alarm과 같은 값)
 RISK_KEEP = 1.0      # 차량 경고가 끊겨도 마지막 단계를 유지하는 시간 [s]. 넘으면 끊김 = 빨강 계속 (simulation/vehicle_risk/README.md)
 BEEP_EVERY, BEEP_TIME = 0.5, 0.12    # 차량 경고 2단계 부저: 이 간격으로, 이만큼 울림 [s]
+WEB_KEEP = 1.0       # 웹에서 켠 모드는 웹 요청이 이 시간 동안 끊기면 정지 [s]
+VIDEO_ADDR = "tcp://127.0.0.1:5572"   # 웹에 카메라 영상을 보내는 주소
+VIDEO_HZ, VIDEO_W, VIDEO_Q = 10, 640, 70      # 카메라당 초당 장수, 폭 [px], JPEG 품질
+WEB_FRESH = 0.5      # 버튼을 누른 지 이보다 오래된 모드 시작 요청은 무시 [s]
 MODES = ("STOP", "MANUAL", "AUTO")           # AUTO = auto 폴더 기능, MANUAL = manual 폴더 기능
 SIZE = {"front": (640, 480), "rear": (1280, 720)}      # 찍는 크기. 보정 파일을 만든 크기와 같아야 거리가 맞음
 REAR_SENSOR = (2304, 1296)      # 후방 센서를 읽는 방식. 화각 전체를 씀 (안 정하면 가운데만 읽어 확대될 수 있고, 그러면 calib_rear.npz와 안 맞아 거리가 틀림)
@@ -156,6 +162,37 @@ class Finder(Worker):
         return n, [b for b in boxes if b[0] == "person"] if time.monotonic() - t < BOX_TIME else []
 
 
+class Video(Worker):
+    """웹에 카메라 영상을 보냄. [카메라 이름, {"t": 찍은 시간}, JPEG]. 웹이 받고 있는 카메라만 압축하므로 안 볼 때는 부담이 없음."""
+
+    def __init__(self, cams):
+        super().__init__()
+        self.label, self.cams = "웹 영상", cams
+
+    def work(self):
+        sock = zmq.Context.instance().socket(zmq.XPUB)       # XPUB = 누가 받고 있는지 알 수 있음
+        sock.setsockopt(zmq.LINGER, 0)
+        sock.setsockopt(zmq.SNDHWM, 2)                       # 밀리면 쌓지 않고 버림
+        want, sent = set(), {}
+        try:
+            sock.bind(VIDEO_ADDR)
+            while not self.stopped.wait(1 / VIDEO_HZ):
+                while sock.poll(0):
+                    m = sock.recv()
+                    (want.add if m[:1] == b"\x01" else want.discard)(m[1:].decode())
+                for name in want & self.cams.keys():
+                    n, t, frame = self.cams[name].latest
+                    if frame is None or sent.get(name) == n:
+                        continue
+                    sent[name], h = n, round(frame.shape[0] * VIDEO_W / frame.shape[1])
+                    small = frame if frame.shape[1] == VIDEO_W else cv2.resize(frame, (VIDEO_W, h))
+                    ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, VIDEO_Q])
+                    if ok:
+                        sock.send_multipart([name.encode(), json.dumps({"t": t}).encode(), jpg.tobytes()])
+        finally:
+            sock.close()
+
+
 def load_person():
     from hailo_yolo import HailoYolo                 # 키트의 YOLOv8 (AI 칩)
     yolo = HailoYolo()
@@ -228,8 +265,9 @@ class Control:
             self.side = None
         self.cams = {"front": Cam("전방 카메라", open_front, SIZE["front"]), "rear": Cam("후방 카메라", open_rear, SIZE["rear"])}
         self.person = Finder("사람 찾기", load_person, self.cams)
+        self.video = Video(self.cams)                # 웹에 보내는 카메라 영상
         self.mq, self.cache = MQ((WORKERS, REAR_WORKERS, LANE, CAR, CONES, ULTRASONICS, TARGET, MODE, VEHICLE_RISK,
-                                  WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)), {}
+                                  WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME, REQUEST_MODE)), {}
         self.link = receive.RiskLink(MQ(receive.TOPICS))             # 위험한 작업자 고르기 → TARGET
         self.auto_link = auto_receive.SimLink(MQ(auto_receive.TOPICS))      # 뒤차 위험, 추적 중인 작업자 (받기만 함)
         self.cut_mq = MQ(CutIn.TOPICS)
@@ -243,9 +281,10 @@ class Control:
         self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
         self.scenes = {name: None for name in self.cams}     # 카메라: (번호, 화면, 사람, 라바콘). 화면이 없으면 None
         self.next_send = 0.0
+        self.web_on, self.web_seq = False, None      # 지금 모드를 웹에서 켰는지, 마지막으로 처리한 요청 번호
 
     def set_mode(self, mode):
-        self.mode = mode
+        self.mode, self.web_on = mode, False         # 웹에서 켠 것이면 web()이 다시 True로 바꿈
         print(f"[control] 모드: {mode}", flush=True)
         self.wheels([0] * 4)                         # 모드가 바뀌면 일단 정지
 
@@ -316,6 +355,31 @@ class Control:
         self.worker_line_distance = recv(self.mq, self.cache, WORKER_LINE_DISTANCE)
         self.worker_line_time = recv(self.mq, self.cache, WORKER_LINE_TIME)
 
+    def web(self):
+        """웹 요청 처리. STOP은 항상, 모드 시작은 방금 누른 새 요청만 받음. 웹에서 켠 모드는 웹이 끊기면 정지."""
+        r = recv(self.mq, self.cache, REQUEST_MODE, timeout=WEB_KEEP)
+        if r is None or None in r.values():
+            if self.web_on:
+                print("[control] 웹 연결이 끊겨 정지", flush=True)
+                self.set_mode("STOP")
+            return
+        if r["seq"] == self.web_seq:                 # 이미 처리한 요청이 반복해서 온 것
+            return
+        self.web_seq = r["seq"]
+        if r["mode"] == "STOP":
+            self.set_mode("STOP")
+        elif self.views["front"].ready and 0 <= time.monotonic() - r["t"] <= WEB_FRESH:
+            self.set_mode(r["mode"])
+            self.web_on = True
+
+    def status(self):
+        """STATUS_MAIN으로 보낼 값."""
+        return dict(t=time.monotonic(), mode=self.mode, ready=bool(self.views["front"].ready), web_on=self.web_on, web_seq=self.web_seq,
+                    cutin=str(self.cut.state), follow=str(self.follow.why or ""), auto=str(self.auto.tracker.state),
+                    direction=int(self.auto.tracker.direction), guard=str(self.guard.why or ""),
+                    led={None: "OFF", RED: "RED", YELLOW: "YELLOW"}[self.lit[0]], beep=bool(self.lit[1]),
+                    front_error=self.cams["front"].error, rear_error=self.cams["rear"].error, ai_error=self.person.error)
+
     def cone_boxes(self, name):
         """받은 라바콘을 (받은 시간, [(이름, 점수, 네모)])로. 전방 카메라 값만 들어옴."""
         if name != "front" or self.cones is None:
@@ -352,17 +416,19 @@ class Control:
 
     def start(self):
         """카메라 읽기와 사람 찾기를 시작."""
-        for w in (*self.cams.values(), self.person):
+        for w in (*self.cams.values(), self.person, self.video):
             w.start()
 
     def step(self):
         """한 바퀴: 값 받기 → 초음파·모드 보내기 → 바퀴 → LED·부저 → 물체·바퀴 값 보내기 → 좌표 계산."""
         self.receive()
+        self.web()
         now = time.monotonic()
         if now >= self.next_send:
             self.next_send, self.side_d = now + 1 / SEND_HZ, self.read_side()
             send(self.mq, ULTRASONICS, side_f=None, side_d=self.side_d)
             send(self.mq, MODE, mode=self.mode if self.views["front"].ready else "STOP")      # 각도 보정 중에는 모두 정지
+            send(self.mq, STATUS_MAIN, **self.status())
         self.drive()
         self.alarm()
         self.report()
@@ -370,7 +436,7 @@ class Control:
 
     def close(self):
         self.set_mode("STOP")                        # 바퀴부터 정지
-        for w in (self.person, *reversed(self.cams.values())):       # 물체 찾기를 먼저 끄고 카메라를 닫음
+        for w in (self.video, self.person, *reversed(self.cams.values())):       # 물체 찾기를 먼저 끄고 카메라를 닫음
             w.stop()
         self.cut.close()
         self.guard.reset()

@@ -272,7 +272,7 @@ python3 auto/driving/test_gain.py --drive   # 주행하며 기록, 게인 조정
 ## 9. 실차 시험 이후 추가한 내용과 로직 변화
 
 - 기간: 12/28 ~ 12/30, 실차 주행 기록 42회
-- 코드 위치: `dev` 브랜치 (PR #40, #56)
+- 코드 위치: `dev`와 `feat/line-tracking` 브랜치 (PR #40, #56)
 
 ### 구조 변화
 

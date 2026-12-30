@@ -1,15 +1,17 @@
-# 모드 2 방호(auto/avoidance_side) 후진 테스트 — main 없이 후방 카메라 좌표와 guard.py만 연결해서 실행 (전진은 avoidance_side_test.py)
+# 후방 차선 피팅 점검 — 실물에서는 후방 카메라 미리보기만 표시하고, 모터를 구동하지 않음
+# --sim은 가상 로봇으로 후진 방호 로직을 시험함 (전진은 avoidance_side_test.py)
 #
-# 동작: 가만히 서 있다가, 뒤에 왼쪽 테이프에 가까운 작업자가 있으면 처음 있던 줄로 곧장 후진해서 그 옆에 섬 (라인 추적은 안 함)
+# 실물 동작: 후방 프레임의 차선 검출 후보, 피팅 조건 및 사람 인식을 화면에 표시
+# 가상 동작: 가만히 서 있다가, 뒤에 왼쪽 테이프에 가까운 작업자가 있으면 가상으로 후진해서 그 옆에 섬
 #
 # 실행: 이 파일을 열고 F5 (또는 python3 test_code/avoidance_side_rear_test.py)
-#   로봇(Raspbot_Lib 있음)이면 실제로 후진하고, PC면 가상 로봇과 가상 작업자로 실행함
+#   로봇(Raspbot_Lib 있음)이면 후방 영상 미리보기만, PC면 가상 로봇과 가상 작업자로 실행함
 #   옵션 (안 써도 됨)
 #     --sim        로봇에서도 가상 실행만 (바퀴 안 움직임)
 #     --no-window  화면 없이 실행 (터미널에만 나옴)
 #
-# 화면: 오른쪽 = 후방 카메라 (방호 판단에 씀), 아래 = 상태와 이유. 화면을 누르고 q = 종료, r = 멈춘 것 풀기
-# 주의: 임시값은 정지 거리를 0으로 침. 처음엔 바퀴를 띄우고, 다음엔 사람 대신 모형으로 확인. Ctrl+C를 누르면 정지.
+# 화면: 오른쪽 = 후방 카메라 및 피팅 진단. q = 종료
+# 가상 화면에서 q = 종료, r = 가상 정지 해제
 import argparse
 import importlib.util
 import math
@@ -52,13 +54,57 @@ class Robot(base.Robot):
 
     def rear_image(self):
         img = self.shot.copy()
-        self.coord.draw_on_image(img, self.res.lane, self.rear_proc.H)
+        lane = self.res.lane
+        self.coord.draw_on_image(img, lane, self.rear_proc.H, lane_debug=True)
+        robot = self.res.robot
+        diagnostics = (
+            self.coord.lane_debug_text(lane),
+            f"points L/R: {lane.n_left}/{lane.n_right}; raw fits L/R: "
+            f"{int(lane.raw_left is not None)}/{int(lane.raw_right is not None)}",
+            f"robot ok={robot['ok']} y={robot['y']} psi={robot['psi_deg']} "
+            f"frame={img.shape[1]}x{img.shape[0]} calib={self.rear_proc.img_size}",
+        )
+        for i, text in enumerate(diagnostics):
+            y = 35 + 34 * i
+            cv2.putText(img, text, (16, y), base.FONT, 0.8, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(img, text, (16, y), base.FONT, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
         for b in self.boxes:
             cv2.rectangle(img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 220, 0), 3)
         for w in self.res.workers:
             if w.src == "meas" and w.u is not None and self.res.lane.ok:      # 뒤를 보므로 y의 좌우가 반대
                 cv2.putText(img, f"{(LINE_Y + w.y) * 100:.0f}cm", (max(0, int(w.u) - 50), min(int(w.v) + 45, 710)), base.FONT, 1.5, (0, 0, 255), 3)
         return img
+
+
+def fit_preview(dev, window=True):
+    """Show rear lane-fit diagnostics without invoking the guard or driving."""
+    last_print = 0.0
+    dev.wheels([0] * 4)
+    try:
+        while True:
+            dev.data()
+            lane, robot = dev.res.lane, dev.res.robot
+            points = f"points L/R={lane.n_left}/{lane.n_right}"
+            fits = f"raw fits L/R={int(lane.raw_left is not None)}/{int(lane.raw_right is not None)}"
+            pose = f"robot ok={robot['ok']} y={robot['y']} psi={robot['psi_deg']}"
+            if window:
+                lines = (
+                    "FIT PREVIEW ONLY - WHEELS HELD STOPPED",
+                    dev.coord.lane_debug_text(lane),
+                    f"{points}; {fits}",
+                    pose,
+                )
+                cv2.imshow("avoidance_side_rear_fit", base.render(dev, lines, (0, 255, 255)))
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+            elif time.monotonic() >= last_print:
+                print(dev.coord.lane_debug_text(lane), points, fits, pose, flush=True)
+                last_print = time.monotonic() + 1.0
+    finally:
+        dev.wheels([0] * 4)
+        dev.close()
+        if window:
+            cv2.destroyAllWindows()
 
 
 class Virtual(base.Virtual):
@@ -82,7 +128,7 @@ class Virtual(base.Virtual):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="모드 2 방호(auto/avoidance_side) 후진 테스트")
+    ap = argparse.ArgumentParser(description="후방 차선 피팅 점검 / 가상 후진 방호 테스트")
     ap.add_argument("--sim", action="store_true", help="로봇에서도 가상 실행만")
     ap.add_argument("--no-window", action="store_true", help="화면 없이 실행")
     a = ap.parse_args()
@@ -96,11 +142,10 @@ def main():
             signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
     try:
         dev = Robot()
-        print("실제 로봇: 3초 뒤 시작. 뒤로 움직임 (정지: Ctrl+C)", flush=True)
-        time.sleep(3)
-        base.run(dev, window, -1)
+        print("실물 후방 피팅 미리보기 (바퀴 정지 유지, 종료: q)", flush=True)
+        fit_preview(dev, window)
     except KeyboardInterrupt:
-        print("정지")
+        print("미리보기 종료")
     return 0
 
 

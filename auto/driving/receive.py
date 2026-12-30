@@ -8,7 +8,7 @@ from communication.topics import VEHICLE_RISK, WORKER_LINE_DISTANCE, WORKER_LINE
 TOPICS = (VEHICLE_RISK, WORKER_POSITION, WORKER_VISIBLE, WORKER_LINE_DISTANCE, WORKER_LINE_TIME)
 LEFT_LINE = 0.295     # 차선 가운데에서 왼쪽 테이프까지 [m]. coordinate.py의 LANE_WIDTH / 2와 같아야 함
 LANE_OUT = 0.25       # 차선 밖으로 이보다 멀리 나간 사람은 작업자로 안 봄 [m] (coordinate.py의 lane_margin)
-REAR_X = 0.191        # 전방 카메라에서 후방 카메라까지 [m] (simulation/config.yaml의 FRONT_CAM_X - REAR_CAM_X)
+REAR_X = 0.16         # 전방 카메라에서 후방 카메라까지 [m], CoordinateProcessor.REAR_X와 동일
 
 
 class SimLink:

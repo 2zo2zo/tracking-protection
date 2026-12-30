@@ -54,11 +54,17 @@ def find_cone(dets, H, lane, frame_shape, img_size):
 
 
 def hide_cones(frame, dets):
-    """라바콘 자리를 회색으로 가린 사본. 라바콘이 빨간 테이프와 같은 색이라 선으로 섞이는 것을 막는다."""
+    """라바콘 자리를 회색으로 가린 사본. 라바콘이 빨간 테이프와 같은 색이라 선으로 섞이는 것을 막는다.
+    박스 전체가 아니라 라바콘 모양(위가 좁음)만 가려, 바로 옆의 라인은 덜 지운다 (실차: 라바콘 옆에서 라인을 놓쳐 멈춤)."""
+    import cv2
+    import numpy as np
     out = frame.copy()
     for _, _, (x1, y1, x2, y2) in dets:
-        m = HIDE_PAD * max(x2 - x1, y2 - y1)             # 박스가 조금 작거나 직전 프레임 것이어도 덮이게
-        out[max(0, int(y1 - m)):max(0, int(y2 + m)), max(0, int(x1 - m)):max(0, int(x2 + m))] = 114
+        w, h, c = x2 - x1, y2 - y1, (x1 + x2) / 2
+        m = HIDE_PAD * max(w, h)                         # 박스가 조금 작거나 직전 프레임 것이어도 덮이게
+        top, foot = 0.2 * w + m, y2 - 0.15 * h           # 꼭대기의 반폭, 바닥판의 윗면
+        cv2.fillPoly(out, [np.int32([(x1 - m, y2 + m), (x2 + m, y2 + m), (x2 + m, foot), (c + top, y1 - m),
+                                     (c - top, y1 - m), (x1 - m, foot)])], (114, 114, 114))
     return out
 
 
@@ -115,7 +121,7 @@ def _demo():
         strip(s * LANE_WIDTH / 2 - .005, s * LANE_WIDTH / 2 + .005, (40, 40, 200))
     dets = [box(cone_x, 0.5)]
     x1, y1, x2, y2 = map(int, dets[0][2])
-    cv2.rectangle(scene, (x1, y1), (x2, y2), (50, 65, 205), -1)
+    cv2.fillPoly(scene, [np.int32([(x1, y2), (x2, y2), ((x1 + x2) / 2 + 0.15 * (x2 - x1), y1), ((x1 + x2) / 2 - 0.15 * (x2 - x1), y1)])], (50, 65, 205))
     keep = scene.copy()
 
     def err(img):

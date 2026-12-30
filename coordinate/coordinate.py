@@ -19,12 +19,13 @@
 #
 # 다른 모듈에서 쓰기
 #     from coordinate.coordinate import CoordinateProcessor      # 또는 sys.path에 coordinate 폴더를 넣고 import coordinate
-#     proc = CoordinateProcessor()                                # 같은 폴더의 calib.npz 사용
-#     res = proc.process(frame, detections, t=time.time())
+#     proc = CoordinateProcessor()                                # 같은 폴더의 calib_front.npz 사용
+#     res = proc.process(frame, detections, t=time.monotonic())
 #     res.primary      # Worker(id, x, y, vx, vy, src, in_lane, ...) 또는 None
 #     res.robot        # {"ok", "y"(차선 중앙 기준 로봇 횡위치, 왼쪽 +), "psi_deg", "lane_width", "lane_mode", "pitch_dv_px"}
-#     res.to_dict()    # avoidance_rear / avoidance_side 로 넘길 dict (JSON 가능)
-#   한 줄로: coordinate.process(frame, detections, t)  (처음 부를 때 calib.npz로 자동 생성)
+#     res.to_dict()    # auto/avoidance_rear / auto/avoidance_side 로 넘길 dict (JSON 가능)
+#   ZeroMQ로 보내기: CoordinateProcessor(calib, mq=MQ()) → process()할 때마다 LANE, WORKERS를 보냄. 받는 쪽은 recv(mq, cache, LANE)
+#   한 줄로: coordinate.process(frame, detections, t)  (처음 부를 때 calib_front.npz로 자동 생성)
 #
 # detections (tracing → coordinate) 형식, 아무거나:
 #     [{"bbox": [x1, y1, x2, y2], "score": 0.9, "cls": 0, "id": 3}, ...]   # score·cls·id 생략 가능
@@ -35,7 +36,7 @@
 #
 # 명령 (레포 최상위에서)
 #     python coordinate/coordinate.py tune --source 0                       # 테이프 색 맞추기 → TAPE_COLOR에 반영
-#     python coordinate/coordinate.py calibrate --source 0 --x1 0.75 --x2 1.65  # 4점 클릭 → coordinate/calib.npz
+#     python coordinate/coordinate.py calibrate --source 0 --x1 0.75 --x2 1.65  # 4점 클릭 → coordinate/calib_front.npz
 #     python coordinate/coordinate.py run --source 0 [--tracing 모듈:함수] --show   # 차선·좌표 확인 (JSON 출력)
 # 필요 패키지: numpy, opencv-python  (라즈베리파이 카메라 모듈이면 picamera2)
 import argparse
@@ -71,11 +72,11 @@ CAMERA = dict(
     width=640,
     height=480,
     mount_yaw_deg=8.35,  # 카메라가 로봇 정면에서 틀어져 달린 각도 [°] (왼쪽 +, 사진 3장 맞춤값).
-                         # 4점 캘리브레이션에서 로봇 ψ를 구할 때만 쓰고, calib.npz 안에는 이미 들어 있음.
+                         # 4점 캘리브레이션에서 로봇 ψ를 구할 때만 쓰고, calib_front.npz 안에는 이미 들어 있음.
 )
 
-# ---- 캘리브레이션 파일 (이 파일과 같은 폴더의 calib.npz) ----
-CALIB_FILE = os.path.join(_HERE, "calib.npz")
+# ---- 캘리브레이션 파일 (이 파일과 같은 폴더의 calib_front.npz) ----
+CALIB_FILE = os.path.join(_HERE, "calib_front.npz")
 
 # ---- 차선(흰 우드락 + 양쪽 가장자리 빨간 테이프) ----
 BOARD_WIDTH = 0.60       # 빨간 테이프 '바깥쪽 끝' 사이 거리 [m] (실측)
@@ -87,7 +88,7 @@ TAPE_X = LANE_WIDTH / 2                 # 테이프 중심선 x = ±TAPE_X
 # ---- BEV 격자 (로봇 기준 바닥 좌표) ----
 BEV = dict(
     x_min=-0.60, x_max=0.60,   # 횡 범위 [m] (차선 반폭 + 로봇이 옆으로 비킨 만큼 여유)
-    y_min=0.35, y_max=2.50,    # 종 범위 [m]  카메라 높이 ≈ 11 cm라 약 0.33 m 안쪽은 화면 밖
+    y_min=0.15, y_max=2.50,    # 종 범위 [m]  화면에 안 보이는 가까운 바닥은 알아서 뺌. 라바콘이 앞을 가려도 가까운 라인으로 이어 보게 0.35에서 줄임
     res=0.005,                 # 1 px = 5 mm (폭 1 cm 테이프는 약 2 px)
 )
 
@@ -102,6 +103,7 @@ TAPE_COLOR = dict(
     near_board=True,     # 흰 우드락 바로 옆의 빨간색만 테이프로 인정
 )
 BOARD_COLOR = dict(s_max=55, v_min=150)   # 흰 우드락 (채도 낮고 밝음). 그늘이 지면 v_min을 낮춤
+SIDE_COLOR = dict(BOARD_COLOR)            # 테이프의 어느 쪽이 흰 판인지 볼 때의 흰색. BOARD_COLOR를 넓혀도 회색 바닥이 섞이지 않게 따로 둠
 
 # ---- 차선 피팅 ----
 LANE_FIT = dict(
@@ -111,6 +113,8 @@ LANE_FIT = dict(
     margin_wide=0.10,  # 1차 탐색 반폭 [m] (이전 프레임/초기 추정 주변)
     margin_tight=0.03, # 2차 탐색 반폭 [m] (1차 피팅선 주변)
     min_rows=40,       # 한쪽 피팅에 필요한 최소 점(행) 수 (BEV 1행 = 5 mm)
+    short_rows=25,     # 위 조건에 모자랄 때, 이만큼은 이어지면 짧은 라인으로 인정 (라바콘이 그 너머를 가림)
+    side_reach=0.80,   # 첫 프레임에 차선 가운데에서 이만큼 벗어난 곳까지 찾음 [m] (판 밖으로 나간 경우)
     width_tol=0.12,    # 측정 차선 폭이 LANE_WIDTH ±12% 밖이면 한쪽만 믿음
     smooth=0.4,        # 프레임 간 지수 평활 (0 = 안 함, 1 = 안 바뀜)
 )
@@ -236,6 +240,7 @@ class LaneDetector:
         self.kw = max(1, int(round(config.TAPE_WIDTH / r)))       # 테이프 폭 [px]
         self._set_H(self.H0)
         w, h = self.size
+        self.white = np.zeros((h, w), np.float32)               # 테이프 오른쪽이 희면 +1, 왼쪽이 희면 -1에 가까움 (features()가 채움)
         self.col_x = bev["x_min"] + np.arange(w) * r            # 열 → x [m] (OpenCV 픽셀 중심 = 정수 좌표)
         self.row_y = bev["y_max"] - np.arange(h) * r            # 행 → y [m]
         self.prev = None
@@ -251,6 +256,7 @@ class LaneDetector:
     # ---------- 1) BEV + 빨간 테이프 마스크 + 테이프 폭 가로 평균 ----------
     def features(self, frame):
         bev = cv2.warpPerspective(frame, self.M, self.size, flags=cv2.INTER_LINEAR)
+        self.white = self._white_side(bev)
         m = tape_mask_hsv(bev)
         m[~self.valid] = 0
         # 테이프는 흰 우드락 가장자리에 붙어 있으므로, 흰 판에서 테이프 폭 2배 안에 있는 빨간색만 인정
@@ -267,6 +273,14 @@ class LaneDetector:
         score = cv2.blur(m.astype(np.float32) / 255.0, (self.kw, 1))  # 0~1, 테이프 중심에서 최대
         return bev, m, score
 
+    def _white_side(self, bev):
+        """테이프에서 1.5~6.5 cm 떨어진 곳의 흰색 비율, 오른쪽 - 왼쪽. 왼쪽 테이프는 오른쪽이, 오른쪽 테이프는 왼쪽이 흰 판이다."""
+        hsv, c = cv2.cvtColor(bev, cv2.COLOR_BGR2HSV), config.SIDE_COLOR
+        white = ((hsv[..., 1] <= c["s_max"]) & (hsv[..., 2] >= c["v_min"])).astype(np.float32)
+        n, off = int(round(0.05 / self.r)), int(round(0.04 / self.r))
+        pad = np.pad(cv2.blur(white, (n, 3), borderType=cv2.BORDER_CONSTANT), ((0, 0), (off, off)))
+        return pad[:, 2 * off:] - pad[:, :-2 * off]
+
     # ---------- 2) 예측선 주변에서 행마다 테이프 중심 ----------
     def _points(self, score, poly, margin):
         h, w = score.shape
@@ -279,7 +293,7 @@ class LaneDetector:
         # 같은 최대값이 여러 칸이면 그 가운데를 쓴다 (테이프보다 넓게 보일 때 대비)
         best = s[np.arange(h), j]
         eq = s >= best[:, None] - 1e-6
-        jc = np.array([np.flatnonzero(r).mean() if r.any() else 0 for r in eq])
+        jc = eq @ np.arange(eq.shape[1]) / eq.sum(1)
         col = np.clip(np.round(cpred + offs[0] + jc).astype(int), 0, w - 1)
         ok = (best >= config.TAPE_COLOR["min_cover"]) & self.valid[np.arange(h), col]
         return self.col_x[col[ok]], self.row_y[ok]
@@ -291,7 +305,7 @@ class LaneDetector:
         if near.sum() >= f["min_rows"]:
             xs, ys = xs[near], ys[near]
         if xs.size < f["min_rows"] or (ys.max() - ys.min()) < 0.3:
-            return None
+            return self._fit_short(xs, ys)
         poly = np.polyfit(ys, xs, deg)
         res = np.abs(np.polyval(poly, ys) - xs)                      # 이상점 제거 후 재피팅
         keep = res < max(0.015, 2.5 * np.median(res))
@@ -303,6 +317,21 @@ class LaneDetector:
             k = float(np.sign(poly[0]) * kmax)
             poly = np.array([k, float(np.median(xs - k * ys))])
         return poly
+
+    def _fit_short(self, xs, ys):
+        """라바콘이 그 너머를 가려 라인이 짧게만 보일 때 (실차: 라바콘 옆에서 라인을 놓쳐 멈춤)."""
+        f = config.LANE_FIT
+        if f["degree"] != 1:
+            return None
+        if xs.size >= f["short_rows"] and np.ptp(ys) >= 0.15:
+            poly = np.polyfit(ys, xs, 1)
+            if abs(poly[0]) <= np.tan(np.radians(f["psi_max_deg"])):
+                return poly
+        # 더 짧으면 기울기는 못 믿으므로, 직전 기울기를 0으로 줄여 가며 옆 위치만 잼. 보던 라인을 이어서 볼 때만
+        if self.prev is None or not self.prev.ok or xs.size < 10 or ys.mean() > 0.7:
+            return None
+        k = 0.8 * self.prev.center[0]
+        return np.array([k, np.median(xs - k * ys)])
 
     def _track_side(self, score, guess):
         f = config.LANE_FIT
@@ -357,6 +386,25 @@ class LaneDetector:
         return float(vp[1] / vp[2])
 
     def _detect_once(self, frame):
+        res = self._find(frame)
+        if self._wrong_side(res):                                    # 이어서 보던 것이 반대쪽 테이프였음 → 처음부터 다시 찾음
+            self.prev = None
+            res = self._find(frame)
+            if self._wrong_side(res):
+                self.prev, res = None, LaneResult(bev=res.bev, mask=res.mask)
+        return res
+
+    def _wrong_side(self, res):
+        """테이프 하나만 보고 정한 왼쪽/오른쪽이 흰 판의 위치와 반대인지 (실차: 왼쪽을 오른쪽으로 착각해 판 밖으로 나감)."""
+        if res.mode not in ("left_only", "right_only"):
+            return False
+        left = res.mode == "left_only"
+        p = res.pts_left if left else res.pts_right
+        c = np.clip(np.round((p[:, 0] - self.b["x_min"]) / self.r).astype(int), 0, self.white.shape[1] - 1)
+        rows = np.clip(np.round((self.b["y_max"] - p[:, 1]) / self.r).astype(int), 0, self.white.shape[0] - 1)
+        return len(p) > 0 and np.mean(self.white[rows, c] * (1 if left else -1) < -0.5) > 0.5
+
+    def _find(self, frame):
         bev, mask, score = self.features(frame)
         W = config.LANE_WIDTH
         if self.prev is not None and self.prev.ok:                   # 이전 결과 주변에서 찾기
@@ -404,25 +452,27 @@ class LaneDetector:
 
     def _init_guess(self, mask):
         """BEV 전체의 빨간 픽셀로 '폭 W만큼 떨어진 평행한 두 직선' x = ±W/2 + s + k·y 를 찾는다 (s: 이동, k: 기울기).
-        로봇이 차선 중앙에서 ±0.4 m 벗어나 있거나 차선에 대해 ψ 한계(±10°)까지 틀어져 있어도 첫 프레임에 잡힌다."""
+        로봇이 차선 중앙에서 크게 벗어나 있거나 차선에 대해 ψ 한계(±10°)까지 틀어져 있어도 첫 프레임에 잡힌다."""
         deg = config.LANE_FIT["degree"]
         rr, cc = np.nonzero(mask)
         W = config.LANE_WIDTH
         if len(rr) < 10:
             k_best, s_best = 0.0, 0.0
         else:
-            xs, ys = self.col_x[cc], self.row_y[rr]
+            xs, ys, side = self.col_x[cc], self.row_y[rr], self.white[rr, cc]
             nb = len(self.col_x)
-            best = (-1, 0.0, 0.0)
-            shifts = np.arange(-0.40, 0.40 + 1e-9, self.r)
+            best = (-1.0, 0.0, 0.0)
+            reach = config.LANE_FIT["side_reach"]
+            shifts = np.arange(-reach, reach + 1e-9, self.r)
             kmax = np.tan(np.radians(config.LANE_FIT.get("psi_max_deg", 20) + 3))
             for k in np.arange(-kmax, kmax + 1e-9, 0.01):            # 기울기 tan(±(ψ한계 + 3°))
-                xp = xs - k * ys                                      # 기울기만큼 펴서 세로선으로
-                hist = np.bincount(np.clip(((xp - self.b["x_min"]) / self.r).astype(int), 0, nb - 1), minlength=nb)
-                hist = np.convolve(hist, np.ones(self.kw + 2), "same")
-                il = np.clip(np.round((-W / 2 + shifts - self.b["x_min"]) / self.r).astype(int), 0, nb - 1)
-                ir = np.clip(np.round((W / 2 + shifts - self.b["x_min"]) / self.r).astype(int), 0, nb - 1)
-                sc = hist[il] + hist[ir]
+                col = np.round((xs - k * ys - self.b["x_min"]) / self.r).astype(int)      # 기울기만큼 펴서 세로선으로
+                sc = -0.01 * np.abs(shifts)                           # 비기면 차선 가운데에 가까운 쪽
+                for x0, use in ((-W / 2, side > -0.5), (W / 2, side < 0.5)):       # 흰 판이 반대쪽에 있는 점은 뺌
+                    ok = use & (col >= 0) & (col < nb)
+                    hist = np.convolve(np.bincount(col[ok], minlength=nb), np.ones(self.kw + 2), "same")
+                    i = np.round((x0 + shifts - self.b["x_min"]) / self.r).astype(int)
+                    sc = sc + np.where((i >= 0) & (i < nb), hist[np.clip(i, 0, nb - 1)], 0)
                 m = int(np.argmax(sc))
                 if sc[m] > best[0]:
                     best = (sc[m], k, shifts[m])
@@ -715,9 +765,17 @@ class CoordinateResult:
 
 
 class CoordinateProcessor:
-    def __init__(self, calib=None, H=None, img_size=None):
+    REAR_X = 0.16    # 전방 카메라에서 후면 카메라까지 앞뒤 거리 [m]
+
+    def __init__(self, calib=None, H=None, img_size=None, mq=None, rear=False):
+        self.mq = mq                         # 넘기면 process()마다 좌표를 ZeroMQ로 보냄
+        self.rear = rear                     # 후면 카메라면 True → LANE, WORKERS 대신 REAR_WORKERS를 보냄
+        self.to_worker = np.eye(3)           # 바닥 위치 → 작업자 위치 (따로 없으면 그대로)
         if H is None:
             H, img_size = load_calib(calib)
+            d = np.load(calib or config.CALIB_FILE)
+            if "H_worker" in d:              # 작업자 발 높이용 행렬이 따로 있는 파일 (calib_rear.npz)
+                self.to_worker = d["H_worker"] @ np.linalg.inv(H)
         self.img_size = tuple(img_size)
         self.lane_det = LaneDetector(H, self.img_size)
         self.tracks = MultiTracker(**config.TRACK)
@@ -730,7 +788,7 @@ class CoordinateProcessor:
         return self.lane_det.H
 
     def process(self, frame, detections=None, t=None):
-        t = time.time() if t is None else float(t)
+        t = time.monotonic() if t is None else float(t)
         dt = 1 / 15 if self.last_t is None else float(np.clip(t - self.last_t, 1e-3, 0.5))
         self.last_t = t
 
@@ -758,7 +816,7 @@ class CoordinateProcessor:
                 u, v = u * sx, v * sy
                 if v >= self.img_size[1] - 1 - p["edge_margin"]:      # 발이 화면 아래로 잘림 → 바닥 좌표 못 믿음
                     continue
-                m = image_to_lane(self.H, u, v, lane, self.last_e)
+                m = image_to_lane(self.to_worker @ self.H, u, v, lane, self.last_e)
                 if m["x"] is None or m["yv"] <= 0.05:
                     continue
                 m.update(id=d.track_id, score=d.score)
@@ -781,7 +839,24 @@ class CoordinateProcessor:
         robot = {"ok": lane.ok, "y": None if lane.e is None else -lane.e,
                  "psi_deg": None if lane.psi is None else float(np.degrees(lane.psi)),
                  "lane_width": lane.width, "lane_mode": lane.mode, "pitch_dv_px": float(self.lane_det.dv)}
+        if self.mq is not None:
+            self._send(robot, workers if detections is not None else None)
         return CoordinateResult(t=t, robot=robot, workers=workers, primary=primary, lane=lane)
+
+    def _send(self, robot, workers):
+        """perception.lane은 매 화면, perception.workers는 사람을 새로 찾은 화면에서만 보냄 (workers None = 새로 안 찾음)."""
+        from communication.interface import send
+        from communication.topics import LANE, REAR_WORKERS, WORKERS
+        if self.rear:                        # 뒤를 보므로 앞뒤와 좌우가 모두 반대
+            if workers is not None:
+                send(self.mq, REAR_WORKERS, lane_detected=bool(robot["ok"]),
+                     workers=[dict(id=w.id, x=-float(w.x) - self.REAR_X, y=-float(w.y)) for w in workers if w.src == "meas"])
+            return
+        y = float(robot["y"]) if robot["ok"] and robot["y"] is not None else None
+        send(self.mq, LANE, robot_y=y, robot_d=None if y is None else config.LANE_WIDTH / 2 - y,      # 왼쪽 테이프까지
+             lane_detected=y is not None)
+        if workers is not None:              # 이번 화면에 실제로 보인 사람만 (예측만 한 사람은 뺌)
+            send(self.mq, WORKERS, workers=[dict(id=w.id, x=float(w.x), y=float(w.y)) for w in workers if w.src == "meas"])
 
 
 # ====================================================================================================
@@ -888,7 +963,7 @@ def cmd_calibrate(argv=None):
     ap.add_argument("--x2", "--y2", dest="y2", type=float, default=1.65, help="먼 두 점까지 정면 거리 x [m] (예: 우드락 끝)")
     ap.add_argument("--points", default=None, help='화면 없이: "u,v u,v u,v u,v" (클릭 순서와 같음)')
     ap.add_argument("--aligned", action="store_true", help="로봇이 차선 중앙에 나란히 있다고 보고 자세 보정 안 함")
-    ap.add_argument("--out", default=config.CALIB_FILE)   # 기본: 이 파일 옆 calib.npz
+    ap.add_argument("--out", default=config.CALIB_FILE)   # 기본: 이 파일 옆 calib_front.npz
     a = ap.parse_args(argv)
 
     cam = Camera(a.source, config.CAMERA["width"], config.CAMERA["height"])

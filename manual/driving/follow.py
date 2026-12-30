@@ -1,62 +1,63 @@
-# 작업자 추종(PPC) → 모터값. PPC → cutin → PPC : cutin이 막는 동안에는 reset()만 부르고, 끝나면 새로 추종 시작
+# 작업자 추종 → 모터값. 추종 판단은 모두 팀 코드(PPC.py, floor_trial.py, follow_input.py)가 하고, 여기서는 값을 넘기고 바퀴 값으로 바꾸기만 함
+# PPC → cutin → PPC : 추종하지 않는 동안에는 watch()만 부르고, 끝나면 새로 추종 시작
 import math
 import time
+from collections import deque
 
-from manual.cutin.command import Command
-from manual.cutin.config import LANE_MARGIN, NORMAL_SPEED, RETURN_GAP
-from manual.cutin.wheels import motor_values
-from .motor_command import motor_command
-from .PPC import Config, Mode1Controller, yaw_command
-
-CONFIG = Config(danger_width=LANE_MARGIN)      # 위험 기준을 cutin과 같은 20cm로
-INSIDE = 0.02      # 추종 범위로 돌아올 때 안쪽으로 더 들어갈 거리 [m]
-NEAR = 0.08        # 추종 범위를 이만큼까지 넘으면 멈추지 않고 계속 추종. 더 넘으면 멈추고 옆으로 돌아옴 [m]
-KEEP = 0.3         # 작업자를 잠깐 놓치거나 값이 늦으면 직전 모터값을 유지하는 시간 [s]. 넘으면 정지. 끊기면 올리고, 놓친 뒤 너무 가면 내림
+from .follow_input import FollowInput
+from .PPC import Mode1Controller
 
 
 class Follow:
     def __init__(self):
-        self.reset()
+        self.trial, self.input, self.why = None, None, ""
+        self.recent, self.past = deque(maxlen=3), None      # 최근 3화면의 좌표, 그 화면들을 확인하는 동안의 시간 (None = 지금)
 
     def reset(self):
-        self.ppc, self.why = Mode1Controller(CONFIG), ""
-        self.good, self.good_t = None, 0.0      # 마지막으로 정상 추종한 모터값과 그 시간 (None = 유지할 값 없음)
+        if self.trial:
+            self.trial.close()
+        self.trial, self.why = None, ""
 
-    def step(self, data, side_d):
+    def watch(self, data):
+        """추종하지 않는 동안 (정지, 끼어들기) 부름. 최근 화면만 기억해 두어 시작할 때 기다리지 않게 함."""
+        self.reset()
+        self.is_new(data)
+
+    def is_new(self, data):
+        """새 화면이면 기억하고 True."""
+        if not data or self.recent and data["t"] == self.recent[-1]["t"]:
+            return False
+        self.recent.append(data)
+        return True
+
+    def clock(self):
+        return time.monotonic() if self.past is None else self.past
+
+    def start(self):
+        """추종 시작. 연속 추종, 놓치면 다시 찾아 출발, 가까우면 후진, 차선에 맞춰 회전."""
+        seen = [d for d in self.recent if time.monotonic() - self.recent[-1]["t"] < 0.25]      # 마지막 화면이 오래됐으면 안 씀
+        self.past = seen[0]["t"] - 0.001 if seen else None
+        self.trial = Mode1Controller.for_floor(clock=self.clock, continuous=True, auto_resume=True, allow_reverse=True, lane_yaw=True)
+        self.input = FollowInput(self.trial, wall=self.clock)
+        self.trial.arm()
+        for d in seen:                               # 팀 코드의 3화면 확인을 기억해 둔 화면으로 바로 함
+            self.past = d["t"]
+            self.feed(d)
+        self.past = None
+
+    def feed(self, data):
+        robot = data["robot"]
+        workers = [dict(id=w["id"], x=w["x_robot"], y=w["y_robot"], visible=w["src"] == "meas") for w in data["workers"]]
+        psi = robot["psi_deg"] if robot["ok"] else None
+        self.input.update(dict(t=data["t"], workers=workers), dict(t=data["t"], valid=psi is not None, angle=math.radians(psi or 0.0)))
+
+    def step(self, data, side_d=None):
         """data = coordinate 결과의 to_dict(). 모터값 4개 (좌전, 좌후, 우전, 우후)를 돌려줌."""
-        result = self.ppc.update(self.near_edge(data), now=time.monotonic())
-        if result.state == "HANDOVER" or result.reason == "check_worker_id":     # cutin에 넘김 / 작업자가 바뀜 → 새로 시작
-            self.reset()
-        self.why = result.reason
-        if result.reason in ("no_measurement", "invalid_time") and self.good and time.monotonic() - self.good_t <= KEEP:
-            return self.good
-        self.good = None
-        if result.reason == "outside_follow_area":
-            return self.go_inside(data["robot"], side_d)
-        if result.state != "FOLLOW":
-            return [0] * 4
-        x, y, _ = motor_command(result)
-        w = yaw_command(data["robot"]["psi_deg"])
-        self.good, self.good_t = [x - y - w, x + y - w, x + y + w, x - y + w], time.monotonic()
-        return self.good
-
-    @staticmethod
-    def near_edge(data):
-        """추종 범위를 NEAR 이내로 넘었으면 로봇이 범위 끝에 있는 것으로 바꾼 data. 아니면 그대로."""
-        robot = data["robot"] if data else {}
-        if not robot.get("ok") or robot["lane_width"] is None:
-            return data
-        half, y = robot["lane_width"] / 2, robot["y"]
-        edge = min(max(y, CONFIG.margin - half), half - CONFIG.danger_width - CONFIG.margin)
-        return data if abs(edge - y) > NEAR else dict(data, robot=dict(robot, y=edge))
-
-    @staticmethod
-    def go_inside(robot, side_d):
-        """끼어든 뒤 차선 쪽에 서 있으면 추종 범위까지 옆으로 돌아옴. 오른쪽에 사람이 있으면 기다림."""
-        if robot["lane_width"] is None:              # 차선이 한쪽만 보여 폭을 모름 → 정지
-            return [0] * 4
-        half, y = robot["lane_width"] / 2, robot["y"]
-        low, high = CONFIG.margin - half + INSIDE, half - CONFIG.danger_width - CONFIG.margin - INSIDE
-        if y > high and side_d is not None and side_d <= RETURN_GAP:
-            return [0] * 4
-        return motor_values(Command(0.0, min(max(y, low), high), NORMAL_SPEED), y, math.radians(robot["psi_deg"]))
+        new = self.is_new(data)
+        if self.trial is None:
+            self.start()
+        elif new:                                    # 새 화면일 때만 계산. 새 화면이 0.25초 없으면 팀 코드가 정지시킴
+            self.feed(data)
+        self.why = self.trial.status
+        x, y, w = self.trial.command
+        return [x - y - w, x + y - w, x + y + w, x - y + w]

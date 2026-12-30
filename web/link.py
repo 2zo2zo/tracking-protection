@@ -18,7 +18,7 @@ class Link(threading.Thread):
         from communication import topics        # --root로 정한 프로젝트의 것
         self.topics, self.cfg, self.store, self.control = topics, cfg, store, control
         self.on_frame, self.on_boxes = on_frame, on_boxes
-        self.names = [t for t in topics.FIELDS if t != getattr(topics, "REQUEST_MODE", None)]
+        self.names = [t for t in topics.FIELDS if not t.startswith("request.")]
         self.stopped, self.wanted = threading.Event(), queue.SimpleQueue()
         self.cameras = frozenset()
         self.last_t, self.warned = {}, {}
@@ -75,6 +75,9 @@ class Link(threading.Thread):
         request = self.control.tick(time.monotonic())
         if request:
             send(mq, self.topics.REQUEST_MODE, **request)
+        estop = self.control.tick_estop(time.monotonic())
+        if estop:
+            send(mq, self.topics.REQUEST_ESTOP, **estop)
 
     def receive(self, mq):
         """하나씩 꺼내 확인하고 카메라별로 저장한다 (receive_latest는 전방·후방 중 하나를 잃는다)."""
@@ -92,6 +95,8 @@ class Link(threading.Thread):
                 if self.store.put(topic, sent, data, now):
                     if topic == getattr(self.topics, "STATUS_MAIN", None):
                         self.control.on_status(data, sent)
+                    elif topic == getattr(self.topics, "STATUS_ESTOP", None):
+                        self.control.on_estop(data, sent)
                     elif topic == self.topics.DETECTIONS:
                         self.on_boxes(data["camera"])
                     elif topic == self.topics.WHEELS:

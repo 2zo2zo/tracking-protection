@@ -7,6 +7,7 @@ const clock = () => performance.now() / 1000;       // 이 브라우저 안에�
 const STATE_LOST = 1.0, RECONNECT = 2.5, STOP_RETRY = 10;
 let hello = null, state = null, stateAt = -99;
 let stopWait = null;                                // 아직 서버가 받았다고 답하지 않은 STOP {at}
+let estopWait = null;                               // 아직 서버가 받았다고 답하지 않은 긴급 정지 {at}
 let note = null;                                    // 버튼 옆에 잠깐 보이는 말 {text, bad, until}
 let token = sessionStorage.getItem("token");
 
@@ -54,10 +55,12 @@ const control = new Socket("/ws", (text) => {
 }, () => {
   if (token) control.send({ type: "resume", token });
   if (stopWait && clock() - stopWait.at < STOP_RETRY) control.send({ type: "stop" });
+  if (estopWait) control.send({ type: "estop" });   // 긴급 정지는 늦게라도 보낸다
 });
 
 function replied(m) {
   if (m.to === "stop") stopWait = null;
+  if (m.to === "estop") estopWait = null;
   if (m.to === "login" && m.ok) {
     sessionStorage.setItem("token", token = m.token);
     ask.close();
@@ -128,6 +131,28 @@ function stop() {
 $("#stop").addEventListener("pointerdown", (e) => { if (e.button === 0) stop(); });
 $("#stop").addEventListener("click", (e) => { if (e.detail === 0 || clock() - pressed > 1) stop(); });   // 키보드
 
+// ---- 긴급 정지: 닿자마자 보낸다. 해제는 1초 길게 (급해서 두 번 눌러도 풀리지 않게) ----
+const estop = $("#estop");
+let releasing = null;
+const stopped = () => Boolean(alive() && state.control.estop?.on);
+function keep() { clearTimeout(releasing); releasing = null; estop.classList.remove("hold"); }
+function pushEstop() {
+  if (!stopped()) {
+    estopWait ??= { at: clock() };
+    control.send({ type: "estop" });
+    return render();
+  }
+  if (releasing) return;
+  estop.classList.add("hold");
+  releasing = setTimeout(() => {
+    keep();
+    if (!control.send({ type: "release" })) say("연결이 끊겨 해제하지 않았습니다", true);
+  }, (hello?.hold ?? 1) * 1000);
+}
+estop.addEventListener("pointerdown", (e) => { if (e.button === 0) pushEstop(); });
+estop.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) e.preventDefault(), pushEstop(); });
+for (const name of ["pointerup", "pointercancel", "pointerleave", "blur", "keyup"]) estop.addEventListener(name, keep);
+
 // ---- 모드: 1초 길게 ----
 let hold = null;
 function letGo() {
@@ -176,6 +201,9 @@ ask.querySelector("form").onsubmit = (e) => {
 const alive = () => state !== null && clock() - stateAt <= STATE_LOST;
 
 function alertText(s, c, running) {
+  if (estopWait && clock() - estopWait.at > (hello?.confirm ?? 1) || c?.estop?.late === "on") return ["긴급 정지가 로봇에 전달되지 않았습니다. 로봇 화면의 EMERGENCY STOP을 누르거나 전원을 끄세요"];
+  if (c?.estop?.late) return ["긴급 정지가 해제되지 않았습니다. 다시 누르세요"];
+  if (c?.estop?.on) return ["긴급 정지 중입니다. 해제하고 모드를 다시 시작해야 움직입니다"];
   if (stopWait && clock() - stopWait.at > (hello?.confirm ?? 1)) return ["STOP이 로봇에 전달되지 않았습니다. 로봇 화면의 STOP을 누르세요"];
   if (!s) return [state ? "웹 서버와 연결이 끊겼습니다. 지금 로봇 상태를 알 수 없습니다" : "웹 서버에 연결하는 중입니다"];
   const r = c.request;
@@ -205,7 +233,12 @@ function render() {
   cams.rear.el.classList.toggle("r2", level === 2);
   cams.rear.el.classList.toggle("r3", level >= 3);
 
-  const able = Boolean(c?.mine && c.linked && c.main && s.status?.ready);
+  const locked = stopped();
+  estop.classList.toggle("on", locked);
+  setText(estop.querySelector("b"), locked ? "긴급 정지 해제" : "긴급 정지");
+  setText(estop.querySelector("small"), locked ? "1초 동안 누르기" : "");
+  if (!locked) keep();
+  const able = Boolean(c?.mine && c.linked && c.main && s.status?.ready && !locked);
   for (const b of $$(".go")) {
     b.disabled = !able;
     b.classList.toggle("on", mode === b.dataset.mode);

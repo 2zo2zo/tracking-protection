@@ -5,7 +5,7 @@ from collections import defaultdict, deque
 
 TRACKS = (("tracking.worker_position", None), ("tracking.worker_visible", "visible"),
           ("tracking.worker_line_distance", "dist_to_line"), ("tracking.worker_line_time", "time_to_line"))
-LONG = {"decision.vehicle_risk", "status.main", "perception.detections"}
+LONG = {"decision.vehicle_risk", "status.main", "status.estop", "perception.detections"}
 BY_CAMERA = {"perception.detections", "perception.lane_pose"}
 NAMES = {
     "perception.workers": "작업자 (전방)", "perception.rear_workers": "작업자 (후방)", "perception.lane": "차선",
@@ -14,7 +14,7 @@ NAMES = {
     "tracking.worker_position": "추적 위치", "tracking.worker_visible": "추적 보임",
     "tracking.worker_line_distance": "라인까지 거리", "tracking.worker_line_time": "라인 도달 시간",
     "tracking.cutin_workers": "끼어들기용 작업자", "decision.mode": "모드", "decision.vehicle_risk": "차량 경고",
-    "control.wheels": "바퀴", "status.main": "main 상태",
+    "control.wheels": "바퀴", "status.main": "main 상태", "status.estop": "긴급 정지",
 }
 
 

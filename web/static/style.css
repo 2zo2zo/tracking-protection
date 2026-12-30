@@ -61,6 +61,11 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; } dt { color
 #bar { grid-area: bar; display: flex; gap: 10px; align-items: stretch; padding: 8px; background: var(--panel); }
 #stop { flex: 0 0 26%; min-height: 64px; background: var(--stop); border-color: #ff7b81; font-size: 28px; font-weight: 800; letter-spacing: .04em; }
 #stop:active { background: #fff; color: var(--stop); }
+#estop { position: relative; overflow: hidden; flex: 0 0 22%; min-height: 64px; background: #ff1a1a; border: 4px solid #ffd21f; touch-action: none; }
+#estop b, #estop small { position: relative; display: block; } #estop b { font-size: 24px; font-weight: 800; } #estop small:empty { display: none; }
+#estop i { position: absolute; inset: 0; background: var(--go); transform: scaleX(0); transform-origin: left; }
+#estop.hold i { transform: scaleX(1); transition: transform var(--hold, 1s) linear; }
+#estop.on { background: #ffd21f; color: #1a1500; }
 #modes { display: flex; gap: 8px; flex: 1; }
 .go { position: relative; flex: 1; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4px; touch-action: none; }
 .go i { position: absolute; inset: 0; background: var(--go); transform: scaleX(0); transform-origin: left; }
@@ -89,7 +94,7 @@ body.full #info, body.full #tabs { display: none; }
   .cards { grid-template-columns: minmax(0, 1fr); }
   #map { max-width: 260px; }
   #bar { display: grid; grid-template-columns: 1fr 1.5fr; gap: 6px; padding: 6px; }
-  #stop { min-height: 72px; } #side { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  #estop { grid-column: 1 / -1; } #stop { min-height: 72px; } #side { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   #say { order: 3; flex-basis: 100%; }
   body.full #stage { flex: 1; } body.full .cam { flex: 1; aspect-ratio: auto; }
 }
@@ -104,7 +109,8 @@ body.full #info, body.full #tabs { display: none; }
   #tabs button { padding: 0 4px; min-height: 36px; } #tabs [data-to=both] { flex-basis: 100%; }
   #stage { grid-area: stage; padding: 0; } dialog { top: 4px; padding: 10px; } .cam { border-radius: 0; }
   #bar { flex-direction: column; padding: 5px; gap: 6px; overflow: hidden; }
-  #stop { flex: 0 0 84px; min-height: 0; font-size: 26px; } #modes { flex: 1; flex-direction: column; min-height: 0; }
+  #estop { flex: 0 0 64px; min-height: 0; padding: 0 4px; } #estop b { font-size: 14px; }
+  #stop { flex: 0 0 64px; min-height: 0; font-size: 26px; } #modes { flex: 1; flex-direction: column; min-height: 0; }
   #side { flex: 0 0 auto; font-size: 11px; } #login { min-height: 34px; padding: 0 4px; }
   #alert { position: fixed; bottom: 0; z-index: 2; font-size: 15px; padding: 5px 8px;
     left: calc(132px + env(safe-area-inset-left)); right: calc(132px + env(safe-area-inset-right)); }

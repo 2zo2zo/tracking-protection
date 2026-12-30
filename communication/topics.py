@@ -25,6 +25,8 @@ MODE = "decision.mode"
 VEHICLE_RISK = "decision.vehicle_risk"
 REQUEST_MODE = "request.mode"
 STATUS_MAIN = "status.main"
+REQUEST_ESTOP = "request.estop"
+STATUS_ESTOP = "status.estop"
 
 # 제어 데이터
 WHEELS = "control.wheels"
@@ -113,6 +115,16 @@ FIELDS = {
         "front_error": str,         # 오류가 없으면 ""
         "rear_error": str,
         "ai_error": str,
+    },
+    REQUEST_ESTOP: {                # 웹이 보내는 긴급 정지 요청. 처리됐다는 답(STATUS_ESTOP의 seq)이 올 때까지 10 Hz로 반복
+        "seq": int,                 # 요청 번호. 버튼을 누를 때마다 바뀜
+        "on": bool,                 # True 긴급 정지, False 해제
+        "t": (0, math.inf),         # 버튼을 누른 시각 [s]. 반복해서 보낼 때도 바꾸지 않음
+    },
+    STATUS_ESTOP: {                 # main/stop.py의 상태. main이 멈춰 있어도 옴
+        "t": (0, math.inf),
+        "on": bool,                 # 긴급 정지 중인지
+        "seq": int,                 # 마지막으로 처리한 요청 번호
     },
     VEHICLE_RISK: {                 # 1차로 뒤에서 오는 차량. level 0이면 나머지는 None
         "t": (0, math.inf),         # 보낸 시간 [s]

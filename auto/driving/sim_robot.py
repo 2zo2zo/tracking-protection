@@ -15,7 +15,7 @@ import random
 from collections import deque
 
 import driving
-from driving import LineTracker, D0
+from driving import D0, LineCore as LineTracker      # 여기의 가상 로봇은 PWM 이 다르므로 상태 머신만 시험. 실측 PWM 은 sim_auto.py
 
 DT, SUB = 0.05, 5                    # 제어 주기 [s], 한 주기를 나눠 계산하는 수
 LANE_LEN, W = 3.0, 0.58              # 차선 길이, 테이프 중심선 사이 폭 [m]
@@ -99,13 +99,14 @@ def simulate(secs=60, pwm_min=50, k_err=1.0, offset=(0.0, 0.0), tracker=LineTrac
     const: 바꿔서 시험할 driving.py 상수.  over: 바꿀 로봇의 진짜 값 (TRUE)
     """
     true = {**TRUE, **over}
-    use = {"PWM_MIN": pwm_min, "PWM_PER_MPS_X": true["kx"] * k_err, "PWM_PER_MPS_Y": true["ky"] * k_err,
+    use = {"A_D": 0.03, "A_PSI": math.radians(5), "B_PSI": math.radians(2),      # 이 가짜 로봇은 연속으로 천천히 돌 수 있어 좁은 기준으로 시험
+           "PWM_MIN": pwm_min, "PWM_PER_MPS_X": true["kx"] * k_err, "PWM_PER_MPS_Y": true["ky"] * k_err,
            "PWM_PER_RADPS": true["kr"] * k_err, **(const or {})}
     saved = {n: getattr(driving, n) for n in use}
     try:
         for name, v in use.items():
             setattr(driving, name, v)
-        t = tracker()
+        t = tracker(speed=0.15)              # 이 가짜 로봇의 PWM 값에 맞춘 속도
         r = SimRobot(y=W / 2 - D0 + offset[0], psi_deg=offset[1], **over)
         n, drive, stops, first, flips = round(secs / DT), 0, 0, None, 0
         ys, ps, last, last_dir, ends = [], [], "DRIVE", 1, []

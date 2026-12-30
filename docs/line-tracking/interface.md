@@ -51,7 +51,7 @@
 | `DriveCommand` | 통합 → 모터 | `vx`, `vy`, `wz` | **방호 중(YIELD)에는 `None`** → 방호 명령을 모터로 |
 | `DriveStatus` | 통합 | `state`, `direction`, `returned`, `lane_ok`, `alarm` | `returned`: RETURN → DRIVE 때 한 번 True. `alarm`: 복귀 실패, 또는 라바콘을 비킬 자리가 없어 정지 |
 
-모터 구동은 교수님 자료 `raspbot_setup/files/examples/mecanum.py`의 `bot.Ctrl_Muto(바퀴, PWM)`를 쓴다. `to_pwm(cmd)`가 바퀴별 PWM(−255~255)을 돌려준다. 역기구학 식은 같은 파일의 `drive()`와 같고, 데드밴드 보정(`PWM_MIN`)을 바퀴마다 넣기 위해 `drive()` 대신 쓴다.
+모터 구동은 교수님 자료 `raspbot_setup/files/examples/mecanum.py`의 `bot.Ctrl_Muto(바퀴, PWM)`를 쓴다. `to_pwm(cmd)`가 바퀴별 PWM(−255~255)을 돌려준다. 역기구학 식은 같은 파일의 `drive()`와 같고, `LineTracker`의 명령에는 실차에서 정한 바퀴 PWM(`cmd.pwm`)이 들어 있어 그대로 돌려준다. `vx, vy, wz`로 직접 만든 명령만 `PWM_MIN`과 속도 계수로 계산한다.
 
 ## 5. 상태 머신
 
@@ -110,10 +110,24 @@ PI(−ψ) = −K_PSI·ψ − ∫ KI_PSI·ψ dt       (적분항 ±I_PSI_MAX, 합
 
 명령값 적분이라 바퀴 슬립만큼 오차가 있다. 차선이 보이는 순간 카메라 기준으로 넘어간다.
 
+### LineTracker: 실차에서 고친 것 (2026-12-29)
+
+상태 머신은 `LineCore`이고, AUTO가 쓰는 `LineTracker`는 여기에 아래를 더한 것이다. `update()`와 `to_pwm()`을 부르는 방법은 같다.
+
+| 문제 (실차) | 고친 방법 |
+|---|---|
+| 느린 회전·횡이동에서 바퀴가 안 돎 | 고정 PWM으로 짧게 움직이고 쉬기를 반복. 기다리지 않고 프레임 단위로 켜고 꺼서 방호가 늦어지지 않음 |
+| 전진은 오른쪽, 후진은 왼쪽으로 비스듬히 감 | 달리면서 방향별로 몸을 몇 도 틀어 상쇄 (`LEAN_MAX`까지) |
+| 라바콘에 라인이 가려 멈춤 | 움직인 양으로 옆 위치를 계산해 이어 감 (`GONE_X`, `GONE_Y`까지). 카메라가 끊긴 것이면 정지 |
+| 가려져 짧게 보인 라인을 차선 끝으로 착각 | 라바콘 너머가 안 보이는 것은 끝으로 보지 않음 |
+| 후진할 때 라바콘을 못 봄 | 전진하며 3번 이상 본 라바콘의 위치를 기억해 비켜 감 |
+
+앞뒤 위치는 보낸 PWM과 속도표로 어림한다 (엔코더 없음). 앞쪽 차선 끝에 올 때마다 다시 맞춘다.
+
 ### AVOID, PASS: 라바콘 회피
 
-1. 로봇이 지나갈 길(라바콘까지 옆 거리 16 cm 이내)에 있는 라바콘이 `AVOID_DIST` 안에 들어오면 전진을 끊고 라인 안쪽(왼쪽 라인이면 오른쪽)으로 비킨다. `dist`가 `None`이면 바로 비킨다. DRIVE, ALIGN 어느 상태에서든 시작한다
-2. 비킬 위치 = 라바콘 중심에서 `ROBOT_HALF_W + CONE_HALF + CONE_GAP`(약 19 cm). 반대쪽 라인을 넘어야 하면 비키지 않고 HOLD + alarm
+1. 로봇이 지나갈 길(라바콘까지 옆 거리 약 15.5 cm 이내)에 있는 라바콘이 `AVOID_DIST` 안에 들어오면 전진을 끊고 라인 안쪽(왼쪽 라인이면 오른쪽)으로 비킨다. `dist`가 `None`이면 바로 비킨다. DRIVE, ALIGN 어느 상태에서든 시작한다
+2. 비킬 위치 = 라바콘 중심에서 `ROBOT_HALF_W + CONE_HALF + CONE_GAP`(약 17 cm). 반대쪽 라인을 넘어야 하면 비키지 않고 HOLD + alarm
 3. 라바콘의 앞뒤 위치는 전진 명령을 적분해 계산하고, 카메라에 보이면 고친다. 로봇 뒤끝이 라바콘을 지나 `PASS_EXTRA`만큼 더 가면 끝
 4. 지나가는 중이나 직후에 차선 끝에서 방향이 바뀌면, 라바콘이 카메라 사각지대의 가장 먼 끝에 있다고 보고 다시 지나간다
 5. 방호가 끼어들면 YIELD → RETURN. 로봇이 아직 라바콘 안쪽 옆에 있으면 비킨 위치로 복귀해 이어서 지나간다. **방호로 라바콘 바깥쪽에 가 있었으면 복귀하며 부딪힐 수 있다**
@@ -124,7 +138,7 @@ PI(−ψ) = −K_PSI·ψ − ∫ KI_PSI·ψ dt       (적분항 ±I_PSI_MAX, 합
 from driving import LineTracker, to_pwm
 from mecanum import bot, MOTOR
 
-tracker = LineTracker(follow_side=+1, d0=0.15, speed=0.15)
+tracker = LineTracker(follow_side=+1, d0=0.15)
 # 라바콘 회피를 쓸 때 (진행 방향 카메라만. 후진이면 rear 에 같은 방법으로)
 # front = {**res.robot, "cone": find_cone(detect(frame), proc.H, res.lane, frame.shape, proc.img_size)}
 cmd, status = tracker.update(front, rear, takeover, resume, guard_cmd, dt)
@@ -133,7 +147,7 @@ if cmd is not None:
         bot.Ctrl_Muto(MOTOR[wheel], v)
 
 @dataclass
-class DriveCommand: vx: float = 0.0; vy: float = 0.0; wz: float = 0.0
+class DriveCommand: vx: float = 0.0; vy: float = 0.0; wz: float = 0.0; pwm: dict = None
 @dataclass
 class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; alarm: bool
 ```
@@ -144,26 +158,28 @@ class DriveStatus:  state: str; direction: int; returned: bool; lane_ok: bool; a
 |---|---|---|
 | `FOLLOW_SIDE` | +1 | 기본으로 따라갈 라인 (왼쪽) |
 | `D0` | 0.15 m | 라인(테이프 중심선)과의 목표 간격 |
-| `SPEED` | 0.15 m/s | 종방향 속도 |
-| `A_D` / `B_D` | 0.03 / 0.01 m | 거리 보정 시작 / 끝 |
-| `A_PSI` / `B_PSI` | 5° / 2° | 헤딩 보정 시작 / 끝 |
+| `SPEED` | 0.2166 m/s | 종방향 속도 = 전진 PWM 10의 속도 |
+| `A_D` / `B_D` | 0.045 / 0.01 m | 거리 보정 시작 / 끝. 라바콘을 피하는 동안의 시작은 `A_D_CONE` 0.03 m |
+| `A_PSI` / `B_PSI` | 7° / 3.5° | 헤딩 보정 시작 / 끝. 화면이 느리면 끝 기준을 더 넓힘 |
 | `K_Y` / `K_PSI` | 1.5 / 2.0 [1/s] | 횡·요 P 게인 |
 | `KI_Y` / `KI_PSI` | 0.4 / 0.8 [1/s²] | 횡·요 I 게인 |
 | `I_Y_MAX` / `I_PSI_MAX` | 0.06 m/s / 0.2 rad/s | 적분항 상한 (없앨 수 있는 쏠림의 최대 크기) |
 | `V_LAT_MAX` / `WZ_MAX` | 0.15 m/s / 0.8 rad/s | 횡이동·회전 최대 |
 | `ACC_MAX` / `ALPHA_MAX` | 0.5 m/s² / 2.0 rad/s² | 명령 변화율 제한 (vx·vy / wz) |
 | `X_END` / `END_FRAMES` | 0.80 m / 5 | 라인이 이보다 짧게 5프레임 보이면 차선 끝까지 남은 거리를 세기 시작. 좌표 전처리가 차선으로 인정하는 최소 길이(약 0.65 m)보다 커야 함 |
-| `END_STOP` | 0.25 m | 카메라에서 차선 끝까지 이만큼 남으면 방향 반전. 엔코더가 없어 여유를 둔 값, 실차에서 확인 후 줄일 것 |
+| `END_STOP` | 0.30 m | 카메라에서 차선 끝까지 이만큼 남으면 방향 반전. 엔코더가 없어 여유를 둔 값, 실차에서 확인 후 줄일 것 |
 | `X_LEARN` / `X_SKIP` | 1.5 / 0.10 m | 라인이 `X_LEARN`보다 짧게 보이면, 줄어드는 양으로 실제 속도를 배움. 방향을 바꾼 뒤 `X_SKIP`만큼은 제외 |
 | `LOST_SEC` | 0.15 s | 차선을 이 시간까지 놓친 것은 직전 명령을 유지하고, 넘으면 HOLD |
 | `V_SEARCH` | 0.05 m/s | 복귀 중 차선 찾기 횡속도 |
 | `LANE_WIDTH` | 0.58 m | `lane_width`가 없을 때 (coordinate.LANE_WIDTH) |
 | `AVOID_DIST` | 0.30 m | 카메라에서 라바콘까지 이 거리 안이면 회피 시작 |
-| `CONE_GAP` | 0.05 m | 지나갈 때 로봇과 라바콘 사이 틈 |
+| `CONE_GAP` | 0.03 m | 지나갈 때 로봇과 라바콘 사이 틈 |
 | `CONE_HALF` | 0.057 m | 라바콘 반폭 (바닥판 8×8 cm의 대각선 절반) |
 | `ROBOT_HALF_W` / `ROBOT_HALF_L` | 0.083 / 0.105 m | 로봇 폭 / 길이의 절반 |
-| `PATH_MARGIN` / `LINE_GAP` | 0.02 / 0.02 m | 지나갈 길의 여유 / 반대쪽 라인과 남길 틈 |
-| `PASS_EXTRA` | 0.20 m | 다 지나갔다고 보기 전에 더 가는 거리. 속도 오차에 대한 여유 |
+| `PATH_MARGIN` / `LINE_GAP` | 0.015 / 0.02 m | 지나갈 길의 여유 / 반대쪽 라인과 남길 틈 |
+| `PASS_EXTRA` / `PASS_BACK` | −0.02 / 0.07 m | 다 지나갔다고 보기 전에 더 가는 거리 (전진 / 후진). 음수는 라바콘 대각선 반폭으로 셈하므로 가능 |
 | `BLOCK_SEC` | 1.0 s | 비킬 자리가 없어 멈춘 뒤 라바콘이 이 시간 동안 안 보이면 다시 주행 |
-| `PWM_MIN` | 0 (미측정) | 바퀴가 돌기 시작하는 최소 PWM. 0이면 보정 안 함. `test_pwm.py`로 측정 |
+| `PWM_X` / `PWM_BACK` / `PWM_Y` / `PWM_W` | 10 / 16 / 12 / 40 | `LineTracker`가 쓰는 전진 / 후진 / 횡이동 / 제자리 회전 PWM (실차에서 정함) |
+| `CAM_DELAY` / `MOTOR_LAG` | 0.15 / 0.08 s (가정) | 화면이 늦는 시간 / 바퀴 속도가 따라오는 시간. 라바콘 위치를 기억할 때 씀 |
+| `PWM_MIN` | 0 | (직접 만든 명령에만) 바퀴가 돌기 시작하는 최소 PWM. 0이면 보정 안 함. `test_pwm.py`로 측정 |
 | `PWM_PER_MPS_X` / `PWM_PER_MPS_Y` / `PWM_PER_RADPS` | 400 / 400 / 16 (임시) | 전진 / 횡이동 / 회전 속도당 `PWM_MIN` 위로 더할 PWM. `test_speed.py`로 측정 |

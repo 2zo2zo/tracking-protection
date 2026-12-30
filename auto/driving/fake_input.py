@@ -10,7 +10,7 @@
 
 import math
 import driving
-from driving import DriveCommand, LineTracker, D0, B_D, B_PSI, to_pwm
+from driving import DriveCommand, D0, B_D, B_PSI, to_pwm, LineCore as LineTracker      # 상태 머신만 시험. 실측 PWM 은 sim_auto.py
 
 DT = 0.05
 LANE_LEN = 3.0          # 직선 차선 길이 [m] (사각형 구역의 한 변)

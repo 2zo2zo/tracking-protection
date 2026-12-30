@@ -50,7 +50,7 @@ class Screen:
         lane, car, target = c.lane or {}, c.car or {}, c.target or {}
         people, behind = ("--" if m is None else " ".join(
             [str(len(m["workers"]))] + [f"#{w['id']} {cm(w['x'])}/{cm(w['y'])}" for w in m["workers"][:3]]) for m in (c.workers, c.rear_workers))
-        cones = "--" if c.cones is None else len(c.cones["cones"])
+        cones = "--" if c.mode != "AUTO" or c.cone_off else sum(len(s[3]) for s in c.scenes.values() if s)      # AUTO에서만 찾음
         who = "--" if target.get("target_id") is None else \
             f"#{target['target_id']} {cm(target.get('target_x'))}/{cm(target.get('target_y'))}"
         mode = "MODE --" if c.got_mode is None else LABEL.get(c.got_mode["mode"], c.got_mode["mode"])
@@ -101,7 +101,7 @@ class Screen:
         cv2.putText(img, f"SIDE {side}", (16, VIEW_H + 34), FONT, 1.0, (255, 255, 255), 2)
         for i, line in enumerate(self.received_text()):
             cv2.putText(img, line, (16, VIEW_H + 58 + 20 * i), FONT, 0.5, (255, 255, 255), 1)
-        off = [text for bad, text in ((self.control.person.error, "PERSON AI OFF"), (self.control.cones is None, "NO CONE DATA")) if bad]
+        off = [text for bad, text in ((self.control.person.error, "PERSON AI OFF"), (self.control.cone_off, "CONE AI OFF")) if bad]
         cv2.putText(img, "  ".join(off), (16, VIEW_H + 122), FONT, 0.6, (0, 0, 255), 2)
         for m, (x1, y1, x2, y2) in self.buttons.items():
             on = (0, 0, 200) if m == "STOP" else (0, 150, 0)

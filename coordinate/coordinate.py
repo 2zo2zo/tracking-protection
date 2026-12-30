@@ -88,7 +88,7 @@ TAPE_X = LANE_WIDTH / 2                 # 테이프 중심선 x = ±TAPE_X
 # ---- BEV 격자 (로봇 기준 바닥 좌표) ----
 BEV = dict(
     x_min=-0.60, x_max=0.60,   # 횡 범위 [m] (차선 반폭 + 로봇이 옆으로 비킨 만큼 여유)
-    y_min=0.35, y_max=2.50,    # 종 범위 [m]  카메라 높이 ≈ 11 cm라 약 0.33 m 안쪽은 화면 밖
+    y_min=0.15, y_max=2.50,    # 종 범위 [m]  화면에 안 보이는 가까운 바닥은 알아서 뺌. 라바콘이 앞을 가려도 가까운 라인으로 이어 보게 0.35에서 줄임
     res=0.005,                 # 1 px = 5 mm (폭 1 cm 테이프는 약 2 px)
 )
 
@@ -103,6 +103,7 @@ TAPE_COLOR = dict(
     near_board=True,     # 흰 우드락 바로 옆의 빨간색만 테이프로 인정
 )
 BOARD_COLOR = dict(s_max=55, v_min=150)   # 흰 우드락 (채도 낮고 밝음). 그늘이 지면 v_min을 낮춤
+SIDE_COLOR = dict(BOARD_COLOR)            # 테이프의 어느 쪽이 흰 판인지 볼 때의 흰색. BOARD_COLOR를 넓혀도 회색 바닥이 섞이지 않게 따로 둠
 
 # ---- 차선 피팅 ----
 LANE_FIT = dict(
@@ -112,6 +113,8 @@ LANE_FIT = dict(
     margin_wide=0.10,  # 1차 탐색 반폭 [m] (이전 프레임/초기 추정 주변)
     margin_tight=0.03, # 2차 탐색 반폭 [m] (1차 피팅선 주변)
     min_rows=40,       # 한쪽 피팅에 필요한 최소 점(행) 수 (BEV 1행 = 5 mm)
+    short_rows=25,     # 위 조건에 모자랄 때, 이만큼은 이어지면 짧은 라인으로 인정 (라바콘이 그 너머를 가림)
+    side_reach=0.80,   # 첫 프레임에 차선 가운데에서 이만큼 벗어난 곳까지 찾음 [m] (판 밖으로 나간 경우)
     width_tol=0.12,    # 측정 차선 폭이 LANE_WIDTH ±12% 밖이면 한쪽만 믿음
     smooth=0.4,        # 프레임 간 지수 평활 (0 = 안 함, 1 = 안 바뀜)
 )
@@ -237,6 +240,7 @@ class LaneDetector:
         self.kw = max(1, int(round(config.TAPE_WIDTH / r)))       # 테이프 폭 [px]
         self._set_H(self.H0)
         w, h = self.size
+        self.white = np.zeros((h, w), np.float32)               # 테이프 오른쪽이 희면 +1, 왼쪽이 희면 -1에 가까움 (features()가 채움)
         self.col_x = bev["x_min"] + np.arange(w) * r            # 열 → x [m] (OpenCV 픽셀 중심 = 정수 좌표)
         self.row_y = bev["y_max"] - np.arange(h) * r            # 행 → y [m]
         self.prev = None
@@ -252,6 +256,7 @@ class LaneDetector:
     # ---------- 1) BEV + 빨간 테이프 마스크 + 테이프 폭 가로 평균 ----------
     def features(self, frame):
         bev = cv2.warpPerspective(frame, self.M, self.size, flags=cv2.INTER_LINEAR)
+        self.white = self._white_side(bev)
         m = tape_mask_hsv(bev)
         m[~self.valid] = 0
         # 테이프는 흰 우드락 가장자리에 붙어 있으므로, 흰 판에서 테이프 폭 2배 안에 있는 빨간색만 인정
@@ -268,6 +273,14 @@ class LaneDetector:
         score = cv2.blur(m.astype(np.float32) / 255.0, (self.kw, 1))  # 0~1, 테이프 중심에서 최대
         return bev, m, score
 
+    def _white_side(self, bev):
+        """테이프에서 1.5~6.5 cm 떨어진 곳의 흰색 비율, 오른쪽 - 왼쪽. 왼쪽 테이프는 오른쪽이, 오른쪽 테이프는 왼쪽이 흰 판이다."""
+        hsv, c = cv2.cvtColor(bev, cv2.COLOR_BGR2HSV), config.SIDE_COLOR
+        white = ((hsv[..., 1] <= c["s_max"]) & (hsv[..., 2] >= c["v_min"])).astype(np.float32)
+        n, off = int(round(0.05 / self.r)), int(round(0.04 / self.r))
+        pad = np.pad(cv2.blur(white, (n, 3), borderType=cv2.BORDER_CONSTANT), ((0, 0), (off, off)))
+        return pad[:, 2 * off:] - pad[:, :-2 * off]
+
     # ---------- 2) 예측선 주변에서 행마다 테이프 중심 ----------
     def _points(self, score, poly, margin):
         h, w = score.shape
@@ -280,7 +293,7 @@ class LaneDetector:
         # 같은 최대값이 여러 칸이면 그 가운데를 쓴다 (테이프보다 넓게 보일 때 대비)
         best = s[np.arange(h), j]
         eq = s >= best[:, None] - 1e-6
-        jc = np.array([np.flatnonzero(r).mean() if r.any() else 0 for r in eq])
+        jc = eq @ np.arange(eq.shape[1]) / eq.sum(1)
         col = np.clip(np.round(cpred + offs[0] + jc).astype(int), 0, w - 1)
         ok = (best >= config.TAPE_COLOR["min_cover"]) & self.valid[np.arange(h), col]
         return self.col_x[col[ok]], self.row_y[ok]
@@ -292,7 +305,7 @@ class LaneDetector:
         if near.sum() >= f["min_rows"]:
             xs, ys = xs[near], ys[near]
         if xs.size < f["min_rows"] or (ys.max() - ys.min()) < 0.3:
-            return None
+            return self._fit_short(xs, ys)
         poly = np.polyfit(ys, xs, deg)
         res = np.abs(np.polyval(poly, ys) - xs)                      # 이상점 제거 후 재피팅
         keep = res < max(0.015, 2.5 * np.median(res))
@@ -304,6 +317,21 @@ class LaneDetector:
             k = float(np.sign(poly[0]) * kmax)
             poly = np.array([k, float(np.median(xs - k * ys))])
         return poly
+
+    def _fit_short(self, xs, ys):
+        """라바콘이 그 너머를 가려 라인이 짧게만 보일 때 (실차: 라바콘 옆에서 라인을 놓쳐 멈춤)."""
+        f = config.LANE_FIT
+        if f["degree"] != 1:
+            return None
+        if xs.size >= f["short_rows"] and np.ptp(ys) >= 0.15:
+            poly = np.polyfit(ys, xs, 1)
+            if abs(poly[0]) <= np.tan(np.radians(f["psi_max_deg"])):
+                return poly
+        # 더 짧으면 기울기는 못 믿으므로, 직전 기울기를 0으로 줄여 가며 옆 위치만 잼. 보던 라인을 이어서 볼 때만
+        if self.prev is None or not self.prev.ok or xs.size < 10 or ys.mean() > 0.7:
+            return None
+        k = 0.8 * self.prev.center[0]
+        return np.array([k, np.median(xs - k * ys)])
 
     def _track_side(self, score, guess):
         f = config.LANE_FIT
@@ -358,6 +386,25 @@ class LaneDetector:
         return float(vp[1] / vp[2])
 
     def _detect_once(self, frame):
+        res = self._find(frame)
+        if self._wrong_side(res):                                    # 이어서 보던 것이 반대쪽 테이프였음 → 처음부터 다시 찾음
+            self.prev = None
+            res = self._find(frame)
+            if self._wrong_side(res):
+                self.prev, res = None, LaneResult(bev=res.bev, mask=res.mask)
+        return res
+
+    def _wrong_side(self, res):
+        """테이프 하나만 보고 정한 왼쪽/오른쪽이 흰 판의 위치와 반대인지 (실차: 왼쪽을 오른쪽으로 착각해 판 밖으로 나감)."""
+        if res.mode not in ("left_only", "right_only"):
+            return False
+        left = res.mode == "left_only"
+        p = res.pts_left if left else res.pts_right
+        c = np.clip(np.round((p[:, 0] - self.b["x_min"]) / self.r).astype(int), 0, self.white.shape[1] - 1)
+        rows = np.clip(np.round((self.b["y_max"] - p[:, 1]) / self.r).astype(int), 0, self.white.shape[0] - 1)
+        return len(p) > 0 and np.mean(self.white[rows, c] * (1 if left else -1) < -0.5) > 0.5
+
+    def _find(self, frame):
         bev, mask, score = self.features(frame)
         W = config.LANE_WIDTH
         if self.prev is not None and self.prev.ok:                   # 이전 결과 주변에서 찾기
@@ -405,25 +452,27 @@ class LaneDetector:
 
     def _init_guess(self, mask):
         """BEV 전체의 빨간 픽셀로 '폭 W만큼 떨어진 평행한 두 직선' x = ±W/2 + s + k·y 를 찾는다 (s: 이동, k: 기울기).
-        로봇이 차선 중앙에서 ±0.4 m 벗어나 있거나 차선에 대해 ψ 한계(±10°)까지 틀어져 있어도 첫 프레임에 잡힌다."""
+        로봇이 차선 중앙에서 크게 벗어나 있거나 차선에 대해 ψ 한계(±10°)까지 틀어져 있어도 첫 프레임에 잡힌다."""
         deg = config.LANE_FIT["degree"]
         rr, cc = np.nonzero(mask)
         W = config.LANE_WIDTH
         if len(rr) < 10:
             k_best, s_best = 0.0, 0.0
         else:
-            xs, ys = self.col_x[cc], self.row_y[rr]
+            xs, ys, side = self.col_x[cc], self.row_y[rr], self.white[rr, cc]
             nb = len(self.col_x)
-            best = (-1, 0.0, 0.0)
-            shifts = np.arange(-0.40, 0.40 + 1e-9, self.r)
+            best = (-1.0, 0.0, 0.0)
+            reach = config.LANE_FIT["side_reach"]
+            shifts = np.arange(-reach, reach + 1e-9, self.r)
             kmax = np.tan(np.radians(config.LANE_FIT.get("psi_max_deg", 20) + 3))
             for k in np.arange(-kmax, kmax + 1e-9, 0.01):            # 기울기 tan(±(ψ한계 + 3°))
-                xp = xs - k * ys                                      # 기울기만큼 펴서 세로선으로
-                hist = np.bincount(np.clip(((xp - self.b["x_min"]) / self.r).astype(int), 0, nb - 1), minlength=nb)
-                hist = np.convolve(hist, np.ones(self.kw + 2), "same")
-                il = np.clip(np.round((-W / 2 + shifts - self.b["x_min"]) / self.r).astype(int), 0, nb - 1)
-                ir = np.clip(np.round((W / 2 + shifts - self.b["x_min"]) / self.r).astype(int), 0, nb - 1)
-                sc = hist[il] + hist[ir]
+                col = np.round((xs - k * ys - self.b["x_min"]) / self.r).astype(int)      # 기울기만큼 펴서 세로선으로
+                sc = -0.01 * np.abs(shifts)                           # 비기면 차선 가운데에 가까운 쪽
+                for x0, use in ((-W / 2, side > -0.5), (W / 2, side < 0.5)):       # 흰 판이 반대쪽에 있는 점은 뺌
+                    ok = use & (col >= 0) & (col < nb)
+                    hist = np.convolve(np.bincount(col[ok], minlength=nb), np.ones(self.kw + 2), "same")
+                    i = np.round((x0 + shifts - self.b["x_min"]) / self.r).astype(int)
+                    sc = sc + np.where((i >= 0) & (i < nb), hist[np.clip(i, 0, nb - 1)], 0)
                 m = int(np.argmax(sc))
                 if sc[m] > best[0]:
                     best = (sc[m], k, shifts[m])

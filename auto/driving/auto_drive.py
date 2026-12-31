@@ -41,6 +41,7 @@ class AutoDrive:
 
     def reset(self):
         self.tracker, self.values, self.t, self.last = LineTracker(), [0] * 4, None, time.monotonic()
+        self.y = self.short = None      # 멈추기 직전의 옆 위치, 선을 놓친 뒤에 본 짧은 선의 길이 [m]
 
     def step(self, front, rear, guard=None):
         """front, rear = lane_robot() 결과. 모터값 4개 (좌전, 좌후, 우전, 우후)를 돌려줌.
@@ -52,6 +53,16 @@ class AutoDrive:
         if new or now - self.last >= STALE:              # 새 화면마다 한 번. 끊기면 차선을 놓친 것으로 → 정지
             cmd, _ = self.tracker.update(*((front, rear) if new else (None, None)), takeover=guard is not None,
                                          guard_cmd=guard[1] if guard else (0.0, 0.0), dt=now - self.last)
+            t, other = self.tracker, rear if self.tracker.direction > 0 else front
+            if new:
+                self.short = None if robot["ok"] else robot["x_far"] or self.short
+            # 차선 끝에서 선을 놓쳐 1초 넘게 멈춤 (선이 짧게만 보였고, 반대쪽 카메라에는 보임) → 돌아서서 계속 왕복. 중간에서 놓치면 선이 아예 안 보이므로 기다림
+            if new and t.state == "HOLD" and t._hold > 1.0 and (self.short or 9) < driving.X_END and other and other["ok"] and now - other["t"] < STALE:
+                t._turn()
+            if t.state == "HOLD":                        # 멈춰도 위치를 기억. 잊으면 라바콘에 일부 가린 왼쪽 선을 오른쪽 선으로 착각함
+                t._y = self.y
+            else:
+                self.y = t._y
             pwm = to_pwm(cmd) if cmd is not None else {}
             self.values, self.last = [pwm.get(w, 0) for w in ("FL", "RL", "FR", "RR")], now
             if new:

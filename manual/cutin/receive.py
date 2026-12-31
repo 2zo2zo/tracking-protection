@@ -21,7 +21,7 @@ class Receiver:
         self.side_d = None        # 오른쪽 초음파 거리 [m]
         self.cones = None         # 새로 받은 라바콘 [(앞 x, 로봇 기준 y)] (None = 새 값 없음)
         self._cone_stamp = None
-        self.rear = None          # 새로 받은 뒤쪽 사람, 가려진 사람 포함 [(x 로봇 기준, y 차선 기준)] (None = 새 값 없음)
+        self.rear = None          # 새로 받은 뒤쪽 사람, 지금 보이는 사람만 [(x 로봇 기준, y 차선 기준)] (None = 새 값 없음)
         self._rear_stamp = None
         self.risk_level = None    # 뒤차 위험 단계 (None = 끊김). 받기만 함: 끼어들기는 이 값으로 바뀌지 않음
         self.safe = False         # 전방에 작업자가 보이는데 모두 차선에서 20cm 넘게 떨어졌는지
@@ -56,6 +56,6 @@ class Receiver:
         self.rear = None
         if self.new and got is not None and got["rear_ok"] and self._cache[CUTIN_WORKERS]["timestamp"] != self._rear_stamp:
             self._rear_stamp = self._cache[CUTIN_WORKERS]["timestamp"]
-            self.rear = [(w["x"], w["y"]) for w in workers if w["x"] < 0]
+            self.rear = [(w["x"], w["y"]) for w in workers if w["x"] < 0 and w["visible"]]
         self.side_ok = ultrasonics is not None
         self.side_d = ultrasonics["side_d"] if self.side_ok else None

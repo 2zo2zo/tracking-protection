@@ -44,6 +44,7 @@ CALIB = {"front": ROOT / "coordinate" / "calib_front.npz", "rear": ROOT / "coord
 coord.BOARD_COLOR.update(s_max=100, v_min=80)      # 어두운 흰 바닥에서도 테이프를 찾게 (cutin_test.py와 같은 값)
 KINDS = ("person", "car", "motorcycle", "bus", "truck")      # YOLO 결과에서 남기는 물체. 추종·방호에는 사람만 넘김
 BOX_TIME = 1.0       # 이보다 오래된 네모칸은 지움 [s]
+OPEN_TIME, OPEN_SIDE = 0.5, 3.9      # AUTO 방호가 5cm 정지한 뒤 초음파가 이 시간[s] 동안 못 재면 옆이 비었다고(3.9 m) 알려 줌. 너무 일찍 출발하면 시간을 올림
 PITCH_WAIT = 5.0     # 시작할 때 전방 각도 보정을 기다리는 시간 [s]. 넘으면 매 화면 보정하며 바로 움직임 (그만큼 거리가 덜 정확할 수 있음)
 SEND_HZ = 10         # 모드·초음파 값을 읽고 보내는 횟수 [Hz]
 RED, YELLOW = 0, 3   # Raspbot_Lib의 LED 색 번호
@@ -279,6 +280,7 @@ class View:
 class Control:
     def __init__(self, bot):
         self.bot, self.mode, self.side_d = EStop(bot), MODES[0], None      # 바퀴는 긴급 정지(stop.py)를 거쳐야만 움직임
+        self.open_since = None                       # AUTO 방호: 5cm 정지 뒤 초음파가 못 재기 시작한 시간
         self.bot.start()
         try:
             self.side = Ultrasonic()                 # 오른쪽 옆 초음파 (GPIO 23/24)
@@ -331,6 +333,7 @@ class Control:
             print("[control] 긴급 정지 중이라 모드를 시작하지 않음", flush=True)
             return
         self.mode, self.web_on = mode, False         # 웹에서 켠 것이면 web()이 다시 True로 바꿈
+        coord.config.LANE_FIT["psi_max_deg"] = 35.0 if mode == "MANUAL" else 10.0      # 모드 1은 많이 틀어져도 각도를 잼. 모드 2는 라바콘을 테이프로 착각하지 않게 10도
         print(f"[control] 모드: {mode}", flush=True)
         self.wheels([0] * 4)                         # 모드가 바뀌면 일단 정지
 
@@ -354,7 +357,18 @@ class Control:
         if self.mode == "AUTO":
             rear = self.views["rear"]
             self.guard.risk_level = self.auto_link.risk_level
-            guard = self.guard.step(*self.auto_link.views(front.data, rear.data), self.auto.tracker.direction, self.side_d)
+            side = self.side_d
+            if self.guard.why != "waiting_for_right_clear" or side is not None:
+                self.open_since = None
+            else:                                    # 5cm 정지 뒤 초음파가 못 잼 (옆이 트이면 못 잼) → 계속되면 떠난 것으로 봄
+                self.open_since = self.open_since or time.monotonic()
+                if time.monotonic() - self.open_since >= OPEN_TIME:
+                    side = OPEN_SIDE
+            guard = self.guard.step(*self.auto_link.views(front.data, rear.data), self.auto.tracker.direction, side)
+            if self.guard.why == "worker_not_beside":      # 작업자 자리를 지나쳤는데 옆에 없음 → 방호를 끝내고 라인 추적으로
+                self.guard.reset()
+            if self.guard.why == "no_lane" and not self.guard._held:      # 막는 중이 아니면 라인을 놓친 처리는 driving.py에 맡김 (라인 끝: 반대쪽 카메라로 이어 가서 돌아섬)
+                guard = None
             self.wheels(self.auto.step(front.robot, rear.robot, guard))
         elif not self.cut.active:      # 끼어드는 중이 아님 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))

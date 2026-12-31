@@ -1,4 +1,4 @@
-# 막은 뒤 후진 (BACK, LINE): 모드 2의 라인 추적으로 바퀴를 움직여 차선 가운데를 따라 테이프 끝까지 감. cutin.py의 back_wheels()가 씀
+# 막은 뒤 후진 (BACK, LINE): 모드 2의 라인 추적으로 바퀴를 움직여 왼쪽 테이프를 따라 끝까지 감. cutin.py의 back_wheels()가 씀
 #
 # auto/driving/driving.py(김주형)를 그대로 베껴 온 것 (2026-12-31). 원본을 고쳐도 여기는 안 바뀜.
 # 새로 쓴 것은 맨 아래 "끼어들기에 연결"의 BackDrive뿐이고, with_late와 from_rear_end는 auto/driving/auto_drive.py에서 베낌.
@@ -809,7 +809,7 @@ class BackDrive:
 
     def reset(self):
         """후진 시작 준비. 후진하지 않는 동안 계속 부름."""
-        self.tracker = LineTracker(d0=LINE_MIN)      # 왼쪽 테이프에서 LINE_MIN 안쪽 = 차선 가운데
+        self.tracker = LineTracker(d0=LINE_MIN)      # 왼쪽 테이프에서 LINE_MIN 안쪽
         self.tracker.direction = -1
         self.values, self.t, self.last = [0] * 4, None, time.monotonic()
 

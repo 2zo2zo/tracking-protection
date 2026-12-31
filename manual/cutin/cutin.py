@@ -93,7 +93,7 @@ class CutIn:
 
     def back_wheels(self, front, rear):
         """막은 뒤 후진 중(BACK, LINE)이면 모터값 4개, 아니면 None. step() 다음에 매번 부름. front, rear = auto/driving의 lane_robot() 결과.
-        차선 가운데로 옮겨 테이프 끝까지 후진 (back_drive.py). 끝에 닿으면 끼어들기 끝."""
+        왼쪽 테이프에서 LINE_MIN 안쪽 줄로 테이프 끝까지 후진 (back_drive.py). 끝에 닿으면 끼어들기 끝."""
         if self.state not in ("BACK", "LINE"):
             self._drive.reset()
             return None
@@ -140,7 +140,7 @@ class CutIn:
 
     def _start_back(self, t):
         self.state, self._back_t = "BACK", self._clock
-        self._line_y = min(self.robot_y, self._lane_y - LINE_MIN)      # 비스듬히 차선 가운데로 간 뒤 지킬 줄 (_start_line과 같은 규칙)
+        self._line_y = min(self.robot_y, self._lane_y - LINE_MIN)      # 후진할 줄 (_start_line과 같은 규칙)
         self._forget()
         return self._back_cmd(t) or Command(None, None, 0.0)
 
@@ -212,11 +212,11 @@ class CutIn:
         return Command(None, None, 0.0)
 
     def _start_line(self, robot_y):
-        """복귀 시작: 비스듬히 차선 가운데로 간 뒤 테이프를 따라 끝까지 후진. 후면 카메라를 안 쓰면 여기서 해제."""
+        """복귀 시작: 테이프를 따라 끝까지 후진. 후면 카메라를 안 쓰면 여기서 해제."""
         if self._rear is None:
             return self.release()
         self.state = "LINE"
-        self._line_y = min(robot_y, self._lane_y - LINE_MIN)      # 차선 가운데 (이미 더 오른쪽이면 그 줄 그대로)
+        self._line_y = min(robot_y, self._lane_y - LINE_MIN)      # 테이프에서 LINE_MIN 안쪽 (이미 더 오른쪽이면 그 줄 그대로)
         self._forget()
         self._line.start(self._ox, self._clock)
         self._avoid.start_back()

@@ -333,6 +333,7 @@ class Control:
             print("[control] 긴급 정지 중이라 모드를 시작하지 않음", flush=True)
             return
         self.mode, self.web_on = mode, False         # 웹에서 켠 것이면 web()이 다시 True로 바꿈
+        coord.config.LANE_FIT["psi_max_deg"] = 35.0 if mode == "MANUAL" else 10.0      # 모드 1은 많이 틀어져도 각도를 잼. 모드 2는 라바콘을 테이프로 착각하지 않게 10도
         print(f"[control] 모드: {mode}", flush=True)
         self.wheels([0] * 4)                         # 모드가 바뀌면 일단 정지
 

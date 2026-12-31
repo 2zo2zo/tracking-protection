@@ -366,6 +366,8 @@ class Control:
             guard = self.guard.step(*self.auto_link.views(front.data, rear.data), self.auto.tracker.direction, side)
             if self.guard.why == "worker_not_beside":      # 작업자 자리를 지나쳤는데 옆에 없음 → 방호를 끝내고 라인 추적으로
                 self.guard.reset()
+            if self.guard.why == "no_lane" and not self.guard._held:      # 막는 중이 아니면 라인을 놓친 처리는 driving.py에 맡김 (라인 끝: 반대쪽 카메라로 이어 가서 돌아섬)
+                guard = None
             self.wheels(self.auto.step(front.robot, rear.robot, guard))
         elif not self.cut.active:      # 끼어드는 중이 아님 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))

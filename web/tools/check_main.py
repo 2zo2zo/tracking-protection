@@ -263,7 +263,7 @@ async def check_video(pair):
          f"모터 0까지 {took * 1000:.0f} ms, 정상 브라우저 {len(b.frames) - n}장, 느린 브라우저 {len(slow.frames)}장")
 
     labels = {x["label"] for f in b.found[k:] if f["found"] for x in f["found"]["boxes"]}
-    note("모드 2에서도 검출에는 사람과 차량만 있음 (라바콘은 토픽으로 안 나옴)", labels == {"person", "car"}, str(sorted(labels)))
+    note("모드 2에서 검출에 사람, 차량, 라바콘이 모두 있음", labels == {"person", "car", "cone"}, str(sorted(labels)))
 
     pair.now.screen("front off")
     await until(lambda: b.state["video"]["front"]["age"] > 1.2 and b.state["status"]["front_error"])

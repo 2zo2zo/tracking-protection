@@ -1,4 +1,4 @@
-# 라바콘 인식 단독 테스트 : 카메라 → dataset/coneleng.py → ZeroMQ로 보내고 다시 받은 값을 화면에 표시
+# 사람·차량·라바콘 인식 단독 테스트 : 카메라 → dataset/coneleng.py → 라바콘은 ZeroMQ로 보내고 다시 받은 값을, 사람과 차량은 찾은 그대로 화면에 표시
 
 # 12.24 최초 생성
 
@@ -33,7 +33,10 @@ def look_front():
     bot.Ctrl_Servo(2, 10)    # 틸트
 
 
-def draw(frame, data, fps):
+def draw(frame, data, fps, others):
+    for label, score, (x1, y1, x2, y2) in others:
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 200, 0), 2)
+        cv2.putText(frame, f"{label} {score:.2f}", (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 200, 0), 2)
     for c in data["cones"]:
         x1, y1, x2, y2 = c["bbox"]
         text = "too close?" if c["d"] is None else f"{c['d'] * 100:.0f}cm"
@@ -66,7 +69,7 @@ def main():
                 told = now
                 print("받은 값:", got, flush=True)
             if got:
-                draw(frame, got, fps)
+                draw(frame, got, fps, [d for d in cone.seen if d[0] != "cone"])
             cv2.imshow("cone_test", frame)
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break

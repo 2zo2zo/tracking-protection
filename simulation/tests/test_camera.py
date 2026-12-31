@@ -278,6 +278,15 @@ def test_hailo_merged_model():
     assert [(name, conf) for name, conf, _ in y.parse(result, (640, 640, 0, 80, 1.0), 640, 480)] == [("person", 0.4), ("cone", 0.6)]
     with pytest.raises(RuntimeError, match="2가지"):
         y.parse(result[:2], (640, 640, 0, 80, 1.0), 640, 480)
+    # COCO 80종 뒤에 라바콘(80번)을 더한 모델 (config.yaml의 HEF_LABELS)
+    y.labels = load_config()["DETECTOR"]["HEF_LABELS"]
+    y.classes = classes_of(y.labels)
+    y.conf = limits({"CONF": 0.35, "CONE_CONF": 0.5}, y.classes)
+    result = [np.zeros((0, 5)) for _ in range(81)]
+    result[0] = result[2] = result[16] = result[80] = np.array([[*box, 0.6]])
+    assert [name for name, _, _ in y.parse(result, (640, 640, 0, 80, 1.0), 640, 480)] == ["person", "car", "cone"]
+    with pytest.raises(RuntimeError, match="81가지"):
+        y.parse(result[:80], (640, 640, 0, 80, 1.0), 640, 480)
     with pytest.raises(RuntimeError, match="traffic"):
         classes_of(["person", "traffic"])
 
@@ -315,6 +324,7 @@ def test_onnx_merged_model(monkeypatch):
 def test_virtual_hailo_yolo(view, monkeypatch, capsys):
     """로봇 코드의 hailo_yolo를 그대로 부른다: 기본 모델, 라바콘 모델, 아직 없는 합친 모델."""
     import hailo_yolo
+    monkeypatch.setattr(view.sim.board, "yolo", "지금 2개")      # 모델을 따로 쓰는 방식을 본다. 합친 모델은 test_choose_yolo_model_while_running
     w = view.sim.world
     monkeypatch.setattr(w, "cones", [])
     w.x = 0.75
@@ -358,6 +368,8 @@ def test_choose_yolo_model_while_running(view, monkeypatch, capsys):
     lens = w.cameras["front"][0]
     w.cones[:] = [Cone(*w.to_track(lens + 0.8, -0.02))]
     usual = []
+    assert board.yolo == "합친 640"                                  # 켤 때의 모델 (config.yaml의 YOLO_START)
+    view.next_yolo()
     net = choosable(view.cfg, lambda image: usual.append(1) or [])
     cone, all80 = hailo_yolo.HailoYolo("best_cone.hef", 0.5, ["cone"]), hailo_yolo.HailoYolo(score_th=0.5)
     try:
@@ -385,7 +397,7 @@ def test_choose_yolo_model_while_running(view, monkeypatch, capsys):
         while_drawing(view, lambda: net(image))
         assert board.yolo == "지금 2개" and usual == [1, 1]
     finally:
-        board.yolo = "지금 2개"
+        board.yolo = "합친 640"
         w.cones.clear()
 
 

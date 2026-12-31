@@ -212,7 +212,9 @@ def main():
 
         print(f"X offset: {pipeline.offset*100:+.1f} cm")
 
-    model = HailoYolo(score_th=args.score)
+    # 사람, 차량, 라바콘을 합친 모델 (81종): 0 = 사람, 80 = 라바콘
+    hef = Path(__file__).resolve().parents[2] / "dataset" / "yolov8n_cone81_640.hef"
+    model = HailoYolo(hef_path=str(hef), score_th=args.score, labels=["person"] + [str(i) for i in range(1, 80)] + ["cone"])
     web = None
     trial = None
     cam = cv2.VideoCapture(args.source)

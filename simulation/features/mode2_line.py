@@ -23,7 +23,8 @@ class ConeFinder(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.yolo = HailoYolo(SET["CONE_MODEL"], score_th=CFG["DETECTOR"]["CONE_CONF"], labels=["cone"])
+        self.yolo = HailoYolo(SET["CONE_MODEL"], score_th=CFG["DETECTOR"]["CONE_CONF"],
+                              labels=[str(i) for i in range(80)] + ["cone"])      # 합친 모델: 0~79 = COCO, 80 = 라바콘
         self.lock, self.job, self.result, self.stopped = threading.Lock(), None, (None, 0, []), threading.Event()
 
     def ask(self, side, frame):
@@ -38,7 +39,7 @@ class ConeFinder(threading.Thread):
             if job is None:
                 self.stopped.wait(0.005)
                 continue
-            found, n = self.yolo.detect(job[1]), n + 1
+            found, n = [d for d in self.yolo.detect(job[1]) if d[0] == "cone"], n + 1
             self.result = job[0], n, found
 
     def close(self):

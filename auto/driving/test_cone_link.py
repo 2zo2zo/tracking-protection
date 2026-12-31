@@ -28,26 +28,26 @@ def scene(H, size):
 
 class Yolo:                                               # 키트의 hailo_yolo.HailoYolo
     def __init__(self, hef_path=None, score_th=0.5, labels=None):
-        self.cone, self.close = labels == ["cone"], lambda: None
+        self.labels, self.cone, self.close = labels, "cone" in (labels or []), lambda: None
 
     def detect(self, square):
-        """coneleng 은 640x480 의 위아래를 80줄, control 은 후방 640x360 의 위아래를 60줄씩 채워 640x640 으로 준다."""
+        """coneleng 은 위아래를 채워 정사각형으로 준다: 전방 640x480 → 640x640, 후방 1280x720 → 1280x1280."""
         if not self.cone:
             return [("person", 0.9, (10, 10, 20, 40)), ("dog", 0.9, (0, 0, 9, 9))]
-        assert square.shape == (640, 640, 3), square.shape
-        name = "rear" if (square[85] == 114).all() else "front"
-        return [("cone", 0.9, BOX[name])] if CONES else []
+        name = {(640, 640, 3): "front", (1280, 1280, 3): "rear"}[square.shape]
+        found = [(self.labels[i], 0.9, (300, 200, 340, 400)) for i in (0, 2, 16)]      # 합친 모델은 한 번에 모두 찾음: 사람, 차, 개
+        return found + [(self.labels[80], 0.9, BOX[name])] * CONES
 
 
 sys.modules["hailo_yolo"] = types.SimpleNamespace(HailoYolo=Yolo)
 import control  # noqa: E402
 
 BOX = {}
-for name, (x, y) in AT.items():                           # 바닥의 라바콘 자리 → 640x640 화면의 네모 (높이 12 cm, 폭 8 cm)
+for name, (x, y) in AT.items():                           # 바닥의 라바콘 자리 → 정사각형으로 채운 화면의 네모 (높이 12 cm, 폭 8 cm)
     H, size = control.coord.load_calib(control.CALIB[name])
-    k = size[0] / 640
+    pad = (size[0] - size[1]) // 2
     (x1, v), (x2, _) = (control.coord.vehicle_to_img(H, x + s, y) for s in (-0.04, 0.04))
-    BOX[name] = x1 / k, (v - 1.5 * (x2 - x1)) / k + (80 if name == "front" else 140), x2 / k, v / k + (80 if name == "front" else 140)
+    BOX[name] = x1, v - 1.5 * (x2 - x1) + pad, x2, v + pad
 
 
 def main():
@@ -64,7 +64,7 @@ def main():
         for n in range(1, 8):
             CONES = n <= 2
             found = detect(frame)
-            assert [b[0] for b in found] == ["person"] + ["cone"] * CONES, found
+            assert [b[0] for b in found] == ["person", "car"] + ["cone"] * CONES, found
             cones = [b for b in found if b[0] == "cone"]
             view.update(frame, 0, [], cones, n)
             robots.append(view.robot)
@@ -80,7 +80,7 @@ def main():
     f, r = control.AutoDrive.step.__globals__["from_rear_end"], robots[1]
     assert abs(r["cone"]["dist"] - f(r)["cone"]["dist"] - 0.048) < 1e-6 and abs(r["y"] + r["cone"]["dy"] - f(r)["y"] - f(r)["cone"]["dy"]) < 1e-6
     c.mode = "MANUAL"
-    assert [b[0] for b in detect(frame)] == ["person"], "AUTO 가 아니면 라바콘을 찾지 않음"
+    assert [b[0] for b in detect(frame)] == ["person", "car", "cone"], "모드 1 에서도 셋 다 찾아야 함"
     close()
     # 카메라 → 찾기 → 바퀴까지: 번호와 시간이 이어지는지
     cam = types.SimpleNamespace(read=lambda: (5, scene(*control.coord.load_calib(control.CALIB["front"]))), when=lambda n: 1.0)
@@ -91,7 +91,7 @@ def main():
         time.sleep(0.02)
     finder.stop()
     assert finder.cones("front")[0] == 5 and len(finder.cones("front")[1]) == 1 and [b[0] for b in finder.boxes("front")[1]] == ["person"]
-    # 라바콘 모델을 못 켜도 사람은 계속 찾음
+    # 합친 모델을 못 켜도 키트의 기본 모델로 사람은 계속 찾음
     sys.modules["dataset.coneleng"] = None
     detect, close = c.load_yolo()
     assert c.cone_off and [b[0] for b in detect(frame)] == ["person"]

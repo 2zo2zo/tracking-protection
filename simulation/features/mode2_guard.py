@@ -59,7 +59,8 @@ def main():
     H, size = transform.load_front_calibration()
     robot, window, camera = Robot(), Window("mode2 guard"), FrontCamera()
     guard = make_guard(module, set_led=robot.led, set_buzzer=robot.buzzer)
-    sonar, yolo = cutin.RightUltrasonicSensor(), HailoYolo(score_th=SET["PERSON_CONF"])
+    sonar = cutin.RightUltrasonicSensor()
+    yolo = HailoYolo(SET["PERSON_MODEL"], score_th=SET["PERSON_CONF"], labels=["person"] + [str(i) for i in range(1, 81)])     # 합친 모델: 0 = 사람
     proc = coordinate.CoordinateProcessor(H=H, img_size=size)
     stopped_at, stop_reason = None, ""
     try:

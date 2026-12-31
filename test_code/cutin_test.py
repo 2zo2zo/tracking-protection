@@ -13,7 +13,7 @@
 #     --rear     (PC만) 작업자를 로봇 뒤에 둠
 #     --cone     (PC만) --rear에 더해 후진하는 길에 라바콘을 둠
 #     --walk     (PC만) 작업자가 앞으로 걷는 속도 [m/s], 기본 0.05
-#     --tracing  "모듈:함수" (frame → 사람 박스 리스트). 없으면 키트의 hailo_yolo로 "person"을 찾음
+#     --tracing  "모듈:함수" (frame → 사람 박스 리스트). 없으면 dataset/coneleng.py의 모델로 "person"을 찾음
 #
 # 로봇 실행 전 준비
 #   - 카메라는 시작할 때 팬 90, 틸트 10으로 맞춰짐 (이 각도의 보정 파일을 씀). 손으로 돌리면 거리가 틀림
@@ -113,8 +113,8 @@ class Robot:
             mod, fn = tracing.split(":")
             self.detect = getattr(importlib.import_module(mod), fn)
         else:
-            from hailo_yolo import HailoYolo
-            yolo = self.yolo = HailoYolo(score_th=0.5)     # 사람을 학습한 YOLOv8 (키트 기본 모델)
+            from dataset.coneleng import ConeLength
+            yolo = self.yolo = ConeLength()               # 사람, 차량, 라바콘을 한 번에 찾는 모델 (AI HAT)
             self.detect = lambda f: [(*box, score) for label, score, box in yolo.detect(f) if label == "person"]
         self.coord = coord
         self.lane_y = coord.LANE_WIDTH / 2                # 왼쪽 테이프 y (가운데가 0)
@@ -149,7 +149,7 @@ class Robot:
             return
         try:
             from dataset.coneleng import ConeLength
-            self.cones = ConeLength()                     # 라바콘을 학습한 모델 (AI HAT)
+            self.cones = self.yolo or ConeLength()        # 사람을 찾는 모델과 같은 것
         except Exception as e:
             print(f"★ 라바콘 찾기를 못 켬 ({e}) → 후진할 때 라바콘을 못 피함", flush=True)
 
@@ -323,7 +323,7 @@ class Robot:
         self.sonar.close()
         if self.rear_cam is not None:
             self.rear_cam.close()
-        if self.cones is not None:
+        if self.cones is not None and self.cones is not self.yolo:
             self.cones.close()
         if self.yolo is not None:
             self.yolo.close()

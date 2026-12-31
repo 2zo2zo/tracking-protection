@@ -3,7 +3,7 @@
 import math
 
 from .command import valid
-from .config import END_FRAMES, END_STOP, LINE_GONE, LINE_LOST, REAR_BACK, X_END, X_LEARN, X_SKIP
+from .config import END_FRAMES, END_STOP, LINE_GONE, LINE_LOST, REAR_BACK, REAR_RIGHT, X_END, X_LEARN, X_SKIP
 
 
 class BackLine:
@@ -36,7 +36,7 @@ class BackLine:
             if self._left is None and self._near:        # 끝이 가까워 보이다가 너무 짧아져 차선으로 안 잡힘
                 self._left = self._far
             return
-        self._line, self._seen_t = (-line["y"], math.radians(line["psi_deg"]), line["lane_mode"] == "both"), now
+        self._line, self._seen_t = (REAR_RIGHT - line["y"], math.radians(line["psi_deg"]), line["lane_mode"] == "both"), now
         far = line["x_far"]
         if not valid(far):
             return

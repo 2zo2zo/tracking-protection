@@ -57,7 +57,7 @@ class CutIn:
         self._t = self._seen_t = None   # 마지막 프레임 시간, 차선이 마지막으로 보인 시간 [s]
         self._lane_ok = 0         # 유실 후 연속 정상 인식 프레임 수
         self._back_t = 0.0        # 물러나기 시작한 시간 [s]
-        self._line_y = 0.0        # 테이프를 따라 후진할 줄 y
+        self._line_y = 0.0        # 후진할 줄 y (BACK, LINE)
         self._lost_t = 0.0        # 작업자를 놓치기 시작한 시간 [s]
         self._cam_t = 0.0         # 끼어드는 작업자를 카메라로 마지막에 본 시간 [s]
         self._safe_t = None       # 멈춰 기다리는 동안 안전한 작업자만 보이기 시작한 시간 [s]
@@ -127,6 +127,7 @@ class CutIn:
 
     def _start_back(self, t):
         self.state, self._back_t = "BACK", self._clock
+        self._line_y = min(self.robot_y, self._lane_y - LINE_MIN)      # 물러나는 동안 지킬 줄 (_start_line과 같은 규칙). 지금 자리를 따라가면 옆으로 밀려 차선을 넘음
         self._forget()
         return self._back_cmd(t) or Command(None, None, 0.0)
 
@@ -365,7 +366,7 @@ class CutIn:
         dt = t - self._back_t if valid(t) else -1.0
         if not 0 <= dt < LOST_BACK:
             return None
-        return Command(-LOOKAHEAD, self.robot_y, NORMAL_SPEED)
+        return Command(-LOOKAHEAD, self._line_y, NORMAL_SPEED)
 
     def _judge(self, worker_x, worker_y, lane_y, robot_y, t, worker_id, safe):
         """이번 프레임에 잰 값으로 상태와 명령을 정함."""

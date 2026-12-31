@@ -24,7 +24,7 @@ from .avoid import ConeAvoider
 from .back_drive import BackDrive
 from .back_line import BackLine
 from .command import Command, valid
-from .config import (LANE_INSIDE, LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES,
+from .config import (CENTER_LINE, CENTER_MAX, LANE_INSIDE, LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES,
                      ARRIVE_TOL, SLOW_X, SIDE_LEAD, SIDE_LIMIT, WORKER_LOST_FRAMES, SIDE_DETECT, SIDE_STOP, PASS_MAX, HANDOFF_X, LANE_DELAY,
                      SIDE_AWAY, BESIDE_X,
                      LOST_TIME, LOST_BACK, SAFE_TIME, KEEP_TIME, CHASE_MAX, LOOKAHEAD, LINE_MIN, LINE_PSI_GAIN, PSI_GAIN, REAR_TOL, KF_CAM_R_FWD, KF_Q_ACC)
@@ -60,6 +60,7 @@ class CutIn:
         self._lane_ok = 0         # 유실 후 연속 정상 인식 프레임 수
         self._back_t = 0.0        # 물러나기 시작한 시간 [s]
         self._line_y = 0.0        # 후진할 줄 y (BACK, LINE)
+        self._center_t = 0.0      # 후진이 끝나고 차선 가운데로 옮기기 시작한 시간 [s]
         self._lost_t = 0.0        # 작업자를 놓치기 시작한 시간 [s]
         self._cam_t = 0.0         # 끼어드는 작업자를 카메라로 마지막에 본 시간 [s]
         self._safe_t = None       # 멈춰 기다리는 동안 안전한 작업자만 보이기 시작한 시간 [s]
@@ -92,14 +93,19 @@ class CutIn:
         return self._avoid.dodging if self.state == "LINE" else ""
 
     def back_wheels(self, front, rear):
-        """막은 뒤 후진 중(BACK, LINE)이면 모터값 4개, 아니면 None. step() 다음에 매번 부름. front, rear = auto/driving의 lane_robot() 결과.
-        왼쪽 테이프에서 LINE_MIN 안쪽 줄로 테이프 끝까지 후진 (back_drive.py). 끝에 닿으면 끼어들기 끝."""
-        if self.state not in ("BACK", "LINE"):
+        """막은 뒤 후진 중(BACK, LINE)이거나 가운데로 옮기는 중(CENTER)이면 모터값 4개, 아니면 None. step() 다음에 매번 부름. front, rear = auto/driving의 lane_robot() 결과.
+        왼쪽 테이프에서 LINE_MIN 안쪽 줄로 테이프 끝까지 후진 (back_drive.py). 끝에 닿으면 오른쪽으로 옮겨 차선 가운데에 서고 끼어들기 끝."""
+        if self.state not in ("BACK", "LINE", "CENTER"):
             self._drive.reset()
             return None
+        if self.state == "CENTER" and not self._drive.centering:
+            self._drive.center()
         values = self._drive.step(front, rear, stop=not (self._cmd and self._cmd.speed))
         if self._drive.done:
-            self.release()
+            if self.state == "CENTER":
+                self.release()
+            else:
+                self._start_center()
         return values
 
     def close(self):
@@ -194,7 +200,9 @@ class CutIn:
             self._trk.start_side(side_y)
             return None
 
-        if self.state == "LINE":                     # 테이프를 따라 후진 (끝에 닿으면 _judge에서 끝냄)
+        if self.state == "CENTER":
+            return self._center_cmd(robot_y)
+        if self.state == "LINE":                     # 테이프를 따라 후진 (끝에 닿으면 _judge에서 가운데로 옮기기 시작)
             return self._line_cmd()
         if self.state == "BACK":                     # 다 물러남 → 테이프를 따라 후진
             return self._start_line(robot_y)
@@ -221,6 +229,17 @@ class CutIn:
         self._line.start(self._ox, self._clock)
         self._avoid.start_back()
         return self._line_cmd()
+
+    def _start_center(self):
+        """후진 끝 → 오른쪽으로 옮겨 차선 가운데로. 다 옮기면 끼어들기 끝."""
+        self.state, self._center_t = "CENTER", self._clock
+        self._cmd = Command(None, None, 0.0)
+        return self._cmd
+
+    def _center_cmd(self, robot_y):
+        """가운데로 옮기기. 오른쪽에 사람이 가까이 있으면 기다림."""
+        near = valid(self.side_d) and 0 <= self.side_d <= RETURN_GAP and not self._avoid.beside(self._trk.side_y(robot_y, self.side_d), self._ox)
+        return Command(None, None, 0.0) if near else Command(0.0, self._lane_y - CENTER_LINE, NORMAL_SPEED)
 
     def _line_cmd(self):
         if not self._line.go(self._clock):
@@ -323,7 +342,7 @@ class CutIn:
 
     def _around_cones(self, cmd):
         """명령대로 가면 라바콘에 부딪힐 때 피하는 명령으로 바꿈."""
-        if self.state == "IDLE" or self.robot_y is None:
+        if self.state in ("IDLE", "CENTER") or self.robot_y is None:
             return cmd
         if self.state == "LINE":                     # 후진: 오른쪽 → 뒤로 → 왼쪽
             busy = valid(self.side_d) and 0 <= self.side_d <= RETURN_GAP and not self._avoid.beside(self._trk.side_y(self.robot_y, self.side_d), self._ox)
@@ -384,7 +403,10 @@ class CutIn:
     def _judge(self, worker_x, worker_y, lane_y, robot_y, t, worker_id, safe):
         """이번 프레임에 잰 값으로 상태와 명령을 정함."""
         side_d = self.side_d
-        if self.state == "LINE" and self._line.end(self._clock, self._front_ok):      # 테이프 끝 → 끼어들기 끝, PPC가 이어받음
+        if self.state == "LINE" and self._line.end(self._clock, self._front_ok):      # 테이프 끝 → 차선 가운데로
+            self.lane_stop = False
+            return self._start_center()
+        if self.state == "CENTER" and self._clock - self._center_t >= CENTER_MAX:      # 못 옮김 → 그 자리에서 끝, PPC가 이어받음
             self.lane_stop = False
             return self.release()
         if not valid(robot_y):                      # 차선 유실 → 정지, 카운트·마지막 작업자 초기화 (state 유지)
@@ -411,7 +433,7 @@ class CutIn:
         seen_y = worker_y if cam else side_y                                   # 매 프레임 옆 간격: 카메라 먼저, 안 보이면 초음파
         self.gap = None if seen_y is None else robot_y - seen_y
 
-        if self.state in ("BACK", "SEARCH", "LINE"):
+        if self.state in ("BACK", "SEARCH", "LINE", "CENTER"):
             cmd = self._after(cam, beside, side_y, side_out, robot_y, t, safe)
             if cmd is not None or self.state == "IDLE":
                 return cmd

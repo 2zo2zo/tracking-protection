@@ -1,4 +1,4 @@
-# 막은 뒤 후진 (BACK, LINE): 모드 2의 라인 추적으로 바퀴를 움직여 왼쪽 테이프를 따라 끝까지 감. cutin.py의 back_wheels()가 씀
+# 막은 뒤 후진 (BACK, LINE): 모드 2의 라인 추적으로 바퀴를 움직여 왼쪽 테이프를 따라 끝까지 간 뒤, 오른쪽으로 옮겨 차선 가운데에 섬 (CENTER). cutin.py의 back_wheels()가 씀
 #
 # auto/driving/driving.py(김주형)를 그대로 베껴 온 것 (2026-12-31). 원본을 고쳐도 여기는 안 바뀜.
 # 새로 쓴 것은 맨 아래 "끼어들기에 연결"의 BackDrive뿐이고, with_late와 from_rear_end는 auto/driving/auto_drive.py에서 베낌.
@@ -8,7 +8,7 @@ import math
 import time
 from dataclasses import dataclass, field
 
-from .config import LINE_MIN, REAR_BACK, REAR_RIGHT
+from .config import CENTER_LINE, LINE_MIN, REAR_BACK, REAR_RIGHT
 
 # ---- 설정 (임시값, 실차 시험으로 조정) ----
 FOLLOW_SIDE = +1                     # +1 왼쪽 라인, -1 오른쪽 라인
@@ -782,7 +782,7 @@ class LineTracker(LineCore):
 
 # ---- 끼어들기에 연결 ---------------------------------------------------
 CAM_INSIDE = 0.10      # 카메라가 찍어서 넘겨줄 때까지 늦는 시간 [s] (가정, 미측정)
-STALE = 0.4            # 후방 카메라의 새 화면이 이 시간 동안 없으면 정지 [s]
+STALE = 0.4            # 보고 있는 카메라의 새 화면이 이 시간 동안 없으면 정지 [s]
 
 
 def with_late(robot, now):
@@ -811,22 +811,32 @@ class BackDrive:
         """후진 시작 준비. 후진하지 않는 동안 계속 부름."""
         self.tracker = LineTracker(d0=LINE_MIN)      # 왼쪽 테이프에서 LINE_MIN 안쪽
         self.tracker.direction = -1
+        self.centering = self.arrived = False
         self.values, self.t, self.last = [0] * 4, None, time.monotonic()
+
+    def center(self):
+        """후진 끝 → 전방 카메라를 보며 옆으로만 옮겨 차선 가운데로."""
+        self.reset()
+        self.tracker, self.centering = LineTracker(d0=CENTER_LINE), True
 
     @property
     def done(self):
-        """테이프 끝까지 와서 추적기가 앞으로 돌아서려고 하는지."""
-        return self.tracker.direction > 0
+        """후진: 테이프 끝까지 와서 추적기가 앞으로 돌아서려고 하는지. 가운데로 옮기는 중: 가운데에 섰는지."""
+        return self.arrived if self.centering else self.tracker.direction > 0
 
     def step(self, front, rear, stop=False):
         """front, rear = lane_robot() 결과. 모터값 4개 (좌전, 좌후, 우전, 우후)를 돌려줌. stop = 끼어들기가 멈추라고 하는 중 (뒤에 사람 등)."""
         now = time.monotonic()
         front, rear = (with_late(r, now) for r in (front, from_rear_end(rear)))
-        new = rear is not None and rear["t"] != self.t and now - rear["t"] < STALE
+        if self.centering:                           # 옆으로만 가므로 앞의 라바콘은 안 봄
+            front = front and {**front, "cone": None}
+        eye = front if self.centering else rear
+        new = eye is not None and eye["t"] != self.t and now - eye["t"] < STALE
         if new or now - self.last >= STALE:          # 새 화면마다 한 번. 끊기면 차선을 놓친 것으로 → 정지
-            cmd, _ = self.tracker.update(*((front, rear) if new else (None, None)), takeover=stop, dt=now - self.last)
+            cmd, st = self.tracker.update(*((front, rear) if new else (None, None)), takeover=stop, dt=now - self.last)
             pwm = to_pwm(cmd) if cmd is not None else {}
             self.values, self.last = [pwm.get(w, 0) for w in ("FL", "RL", "FR", "RR")], now
             if new:
-                self.t = rear["t"]
+                self.t = eye["t"]
+            self.arrived = self.centering and not stop and st.lane_ok and st.state == "DRIVE"      # 다 옮겨서 달리려고 함
         return [0] * 4 if stop or self.done else self.values

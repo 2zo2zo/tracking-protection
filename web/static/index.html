@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14171a">
+<title>안전 로봇</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-view="front">
+<header id="top">
+  <div id="net" class="chip bad" role="status">연결 중</div>
+  <div id="mode" class="chip mode">모드 --</div>
+  <div id="risk" class="chip risk lost"><span role="status">차량 경고 끊김</span> <small>경고만, 주행은 바뀌지 않음</small></div>
+  <div id="tracker" class="chip" role="status" hidden>작업자 추적 끊김 · 카메라 값으로 방호</div>
+  <div class="tools">
+    <button id="boxes" class="tool" aria-pressed="true">박스</button>
+    <button id="full" class="tool" aria-pressed="false">전체 화면</button>
+  </div>
+</header>
+
+<main id="main">
+  <nav id="tabs" aria-label="카메라 선택">
+    <button data-to="front">전방</button><button data-to="rear">후방</button><button data-to="both">둘 다 보기</button>
+  </nav>
+  <section id="stage" aria-label="카메라">
+    <figure class="cam" data-cam="front">
+      <canvas width="640" height="480" aria-label="전방 카메라 영상"></canvas>
+      <figcaption>전방</figcaption><span class="meter"></span><div class="lostmsg"></div>
+    </figure>
+    <figure class="cam" data-cam="rear">
+      <canvas width="640" height="360" aria-label="후방 카메라 영상"></canvas>
+      <figcaption>후방</figcaption><span class="meter"></span><div class="lostmsg"></div>
+    </figure>
+  </section>
+  <details id="info" open>
+    <summary>자세한 정보</summary>
+    <div class="cards">
+      <section><h2>로봇 주변</h2><canvas id="map" width="300" height="300" aria-label="로봇 중심 지도"></canvas><p id="mapnote" class="note"></p></section>
+      <section><h2>추적 중인 작업자</h2><div id="workers"></div></section>
+      <section><h2>로봇 상태</h2><dl id="robot"></dl></section>
+      <section><h2>수신 상태</h2><div id="topics"></div></section>
+    </div>
+  </details>
+</main>
+
+<div id="alert" role="alert" hidden></div>
+
+<footer id="bar">
+  <button id="estop"><i></i><b>긴급 정지</b><small></small></button>
+  <button id="stop">STOP</button>
+  <div id="modes">
+    <button class="go" data-mode="MANUAL"><i></i><b>모드 1</b><small>작업자 추종</small></button>
+    <button class="go" data-mode="AUTO"><i></i><b>모드 2</b><small>라인 방호</small></button>
+  </div>
+  <div id="side">
+    <button id="login" disabled>연결 중</button>
+    <p id="say" aria-live="polite"></p>
+    <p id="warn">웹 STOP은 비상 정지가 아닙니다</p>
+  </div>
+</footer>
+
+<dialog id="ask">
+  <form method="dialog">
+    <h2>조종 로그인</h2>
+    <p>모드를 시작할 사람 한 명만 로그인합니다. STOP은 로그인 없이 누를 수 있습니다.</p>
+    <label>비밀번호<input id="pw" type="password" autocomplete="off" maxlength="200"></label>
+    <p id="askerr" role="alert"></p>
+    <div class="row"><button type="button" id="cancel">취소</button><button type="submit" id="ok">로그인</button></div>
+  </form>
+</dialog>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

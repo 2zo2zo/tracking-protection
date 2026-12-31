@@ -308,7 +308,7 @@ class Control:
         self.web_on, self.web_seq = False, None      # 지금 모드를 웹에서 켰는지, 마지막으로 처리한 요청 번호
 
     def load_yolo(self):
-        """사람, 차량, 라바콘을 한 번에 찾는 AI 칩 모델 하나. 라바콘은 AUTO일 때만 씀. 켜지 못하면 키트의 기본 모델로 사람과 차량만 찾음."""
+        """사람, 차량, 라바콘을 한 번에 찾는 AI 칩 모델 하나. 모든 모드에서 셋 다 인식함. 켜지 못하면 키트의 기본 모델로 사람과 차량만 찾음."""
         try:
             from dataset.coneleng import ConeLength
             yolo, self.cone_off = ConeLength(), False
@@ -318,7 +318,7 @@ class Control:
             yolo, self.cone_off = HailoYolo(), True
 
         def detect(frame):
-            return [d for d in yolo.detect(frame) if d[0] in KINDS or d[0] == "cone" and self.mode == "AUTO"]
+            return [d for d in yolo.detect(frame) if d[0] in KINDS or d[0] == "cone"]
         return detect, yolo.close
 
     def set_mode(self, mode):
@@ -448,7 +448,7 @@ class Control:
             if frame is None:
                 self.scenes[name] = None
                 continue
-            (pn, persons), (cn, cones) = self.person.boxes(name), self.person.cones(name) if self.mode == "AUTO" else self.cone_boxes(name)
+            (pn, persons), (cn, cones) = self.person.boxes(name), self.person.cones(name) if self.mode == "AUTO" or not self.cone_off else self.cone_boxes(name)
             if not self.views[name].ready and self.scenes[name] is not None and n == self.scenes[name][0][0]:
                 continue                             # 각도 보정 중에는 같은 화면을 두 번 세지 않음
             key = (n, pn, len(persons))              # 라바콘만 새로 찾은 것은 다음 화면에서 함께 (같은 화면을 두 번 계산하면 그만큼 늦어짐)

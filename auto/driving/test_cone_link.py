@@ -80,7 +80,7 @@ def main():
     f, r = control.AutoDrive.step.__globals__["from_rear_end"], robots[1]
     assert abs(r["cone"]["dist"] - f(r)["cone"]["dist"] - 0.048) < 1e-6 and abs(r["y"] + r["cone"]["dy"] - f(r)["y"] - f(r)["cone"]["dy"]) < 1e-6
     c.mode = "MANUAL"
-    assert [b[0] for b in detect(frame)] == ["person", "car"], "AUTO 가 아니면 라바콘을 찾지 않음"
+    assert [b[0] for b in detect(frame)] == ["person", "car", "cone"], "모드 1 에서도 셋 다 찾아야 함"
     close()
     # 카메라 → 찾기 → 바퀴까지: 번호와 시간이 이어지는지
     cam = types.SimpleNamespace(read=lambda: (5, scene(*control.coord.load_calib(control.CALIB["front"]))), when=lambda n: 1.0)

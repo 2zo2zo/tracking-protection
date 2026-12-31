@@ -90,9 +90,9 @@ def detect(frame):
     return found
 
 
-def cone(mode):
-    """새 main처럼 모드 2에서만 라바콘을 찾은 것으로 한다. 토픽으로 나오면 안 된다."""
-    return [("cone", 0.8, (20, 20, 40, 50))] if mode == "AUTO" else []
+def cone():
+    """main처럼 모든 모드에서 라바콘도 찾은 것으로 한다. 검출 토픽으로 나와야 한다."""
+    return [("cone", 0.8, (20, 20, 40, 50))]
 
 
 encode = cv2.imencode
@@ -107,7 +107,7 @@ cv2.imencode = counted
 control.open_front, control.open_rear = camera("front"), camera("rear")
 by_method = hasattr(control.Control, "load_yolo")       # 새 main은 Control.load_yolo, 예전 main은 load_person으로 AI 칩을 켠다
 if by_method:
-    control.Control.load_yolo = lambda self: (lambda frame: detect(frame) + cone(self.mode), lambda: None)
+    control.Control.load_yolo = lambda self: (lambda frame: detect(frame) + cone(), lambda: None)
 else:
     control.load_person = lambda: (detect, lambda: None)
 if os.name == "nt":     # button.py는 윈도우면 창을 연다. 로봇처럼 모니터가 없는 것으로 보이게

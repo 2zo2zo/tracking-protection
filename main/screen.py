@@ -15,7 +15,7 @@ LABEL = {"STOP": "STOP", "MANUAL": "MODE 1", "AUTO": "MODE 2"}      # 화면에 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
-def draw(view, frame, persons, cones):
+def draw(view, frame, persons, cones, cars=()):
     """화면에 차선과 네모칸을 그려서 돌려줌. view = control.py의 View (계산된 값)."""
     img = frame.copy()
     k = frame.shape[1] / 640                         # 큰 화면은 줄여서 보여 주므로 글자와 선을 그만큼 크게
@@ -23,7 +23,7 @@ def draw(view, frame, persons, cones):
     coord.draw_on_image(img, view.lane, view.proc.H)
     if not view.lane.ok:
         cv2.putText(img, "NO LANE", (round(10 * k), round(60 * k)), FONT, 0.8 * k, (0, 140, 255), thick)
-    for found, color in ((persons, (0, 220, 0)), (cones, (0, 140, 255))):
+    for found, color in ((persons, (0, 220, 0)), (cones, (0, 140, 255)), (cars, (255, 160, 0))):
         for label, score, b in found:
             x1, y1, x2, y2 = map(int, b)
             cv2.rectangle(img, (x1, y1), (x2, y2), color, thick)

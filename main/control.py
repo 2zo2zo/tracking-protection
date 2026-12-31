@@ -7,7 +7,7 @@
 # AUTO이면 라인 추적(auto/driving)이 왼쪽 테이프를 따라 왕복하며 라바콘을 피하고(전방·후방 화면에서 직접 찾음), 작업자가 위험하면 방호(auto/avoidance_side)가 끼어들거나 정지
 # MANUAL이면 작업자 추종(PPC) → 위험하면 끼어들기(cutin) → 끝나면 다시 추종. STOP을 누르거나 끝내면 바로 정지
 # 보내는 값: decision.mode (mode), sensor.ultrasonics (side_d [m], 못 재면 None)
-#     simulation/team_input이 받는 값 (simulation/docs/main_requests.md): perception.detections (사람·차량 네모칸),
+#     simulation/team_input이 받는 값 (simulation/docs/main_requests.md): perception.detections (사람·차량·라바콘 네모칸),
 #     perception.lane_pose (카메라별 차선 기준 자세), control.wheels (바퀴 모터값)
 import json
 import math
@@ -163,6 +163,11 @@ class Finder(Worker):
         n, t, boxes, _ = self.found[name]
         return n, [b for b in boxes if b[0] == "person"] if time.monotonic() - t < BOX_TIME else []
 
+    def cars(self, name):
+        """차량 네모들. 화면에 그리기만 함. 오래됐으면 빈 목록."""
+        n, t, boxes, _ = self.found[name]
+        return [b for b in boxes if b[0] in KINDS and b[0] != "person"] if time.monotonic() - t < BOX_TIME else []
+
     def cones(self, name):
         """(화면 번호, 라바콘 네모들). 오래됐으면 (0, 빈 목록)."""
         n, t, boxes, _ = self.found[name]
@@ -303,7 +308,7 @@ class Control:
         self.auto = AutoDrive()                                      # 라인 추적
         self.guard = SideGuard(lambda on: self.want.update(guard=on), lambda on: self.want.update(beep=on))      # AUTO 방호
         self.views = {name: View(name, self.mq) for name in self.cams}      # 좌표는 coordinate가 보냄 → receive()로 받음
-        self.scenes = {name: None for name in self.cams}     # 카메라: (번호, 화면, 사람, 라바콘). 화면이 없으면 None
+        self.scenes = {name: None for name in self.cams}     # 카메라: (번호, 화면, 사람, 라바콘, 차량). 화면이 없으면 None
         self.next_send = 0.0
         self.web_on, self.web_seq = False, None      # 지금 모드를 웹에서 켰는지, 마지막으로 처리한 요청 번호
 
@@ -457,7 +462,7 @@ class Control:
                 self.person.stamp(self.views[name].robot, name, cam.when(n))
                 if self.scenes[name] is None or n != self.scenes[name][0][0]:      # 새 화면일 때만
                     send(self.mq, LANE_POSE, t=cam.when(n), camera=name, **self.views[name].pose)
-                self.scenes[name] = key, frame, persons, cones
+                self.scenes[name] = key, frame, persons, cones, self.person.cars(name)
 
     def report(self):
         """team_input에 보냄. 바퀴는 매 바퀴(STOP이어도), 물체는 YOLO가 새 화면을 끝냈을 때 한 번 (없으면 빈 목록, 멈추면 안 보냄)."""
@@ -467,7 +472,7 @@ class Control:
             if n != self.sent[name]:
                 self.sent[name] = n
                 send(self.mq, DETECTIONS, t=shot, camera=name,
-                     boxes=[dict(label=k, score=float(p), bbox=[float(v) for v in b]) for k, p, b in boxes if k in KINDS])
+                     boxes=[dict(label=k, score=float(p), bbox=[float(v) for v in b]) for k, p, b in boxes])
 
     def start(self):
         """카메라 읽기와 사람 찾기를 시작."""

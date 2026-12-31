@@ -1,9 +1,9 @@
-# 복귀할 때 후면 카메라로 왼쪽 빨간 테이프를 따라 테이프 끝까지 후진하기 (auto/driving/driving.py의 from_rear, _fix_side, _pick, _check_end를 참고)
+# 복귀할 때 후면 카메라로 왼쪽 빨간 테이프를 따라 테이프 끝까지 후진하기 (끝 판단은 auto/driving/driving.py의 _check_end, _move를 옮긴 것)
 
 import math
 
 from .command import valid
-from .config import END_FRAMES, END_STOP, LINE_GONE, LINE_LOST, X_END
+from .config import END_FRAMES, END_STOP, LINE_GONE, LINE_LOST, REAR_BACK, X_END, X_LEARN, X_SKIP
 
 
 class BackLine:
@@ -11,6 +11,7 @@ class BackLine:
         self._stamp = None          # 마지막으로 받은 후면 화면의 시간
         self._line = None           # 마지막으로 찾은 차선 (y 차선 가운데가 0·왼쪽 +, psi [rad], 양쪽 테이프가 다 보였는지)
         self._seen_t = -math.inf    # 그 시간 [s]
+        self._scale = 1.0           # 실제로 간 거리 / 명령한 거리 (테이프가 보이는 동안 배움)
         self.start(0.0, 0.0)
 
     def start(self, ox, now):
@@ -18,14 +19,16 @@ class BackLine:
         self._start_t, self._ox = now, ox
         self._near = 0              # 끝이 가깝다고(또는 아니라고) 연속으로 본 화면 수
         self._left = None           # 테이프 끝까지 남은 거리 [m]. None = 아직 멂
+        self._learn = [None, 0.0]   # 배우기 시작한 때의 테이프 길이, 그 뒤(시작 전이면 후진을 시작한 뒤) 명령한 거리 [m]
         self._far = 0.0             # 끝이 가깝다고 본 화면의 남은 거리 (END_FRAMES를 채우기 전에 테이프가 안 보이게 되면 씀) [m]
 
     def see(self, line, ox, now):
         """후면 차선 값 (auto/driving의 lane_robot() 결과: ok, y, psi_deg, lane_mode, x_far, t). 뒤를 보므로 y는 좌우가 반대."""
-        if self._left is not None:                       # 지난번 뒤로 간 만큼 뺌
-            self._left += ox - self._ox
-        self._far += ox - self._ox
-        self._ox = ox
+        back, self._ox = self._ox - ox, ox               # 지난번보다 뒤로 간 거리 (명령으로 추정)
+        self._learn[1] += back
+        if self._left is not None:
+            self._left -= back * self._scale
+        self._far -= back * self._scale
         if line is None or line["t"] == self._stamp:
             return
         self._stamp = line["t"]
@@ -37,6 +40,12 @@ class BackLine:
         far = line["x_far"]
         if not valid(far):
             return
+        far -= REAR_BACK                                 # 후방 보정의 0점 → 로봇 뒤끝에서 잰 거리 (모드 2와 같은 기준)
+        start, gone = self._learn
+        if far < X_LEARN and (gone > X_SKIP if start is None else far > start):
+            self._learn = [far, 0.0]
+        elif start is not None and gone > X_SKIP:
+            self._scale = max(0.5, min(2.0, (start - far) / gone))
         near = far < X_END
         if near:
             self._far = far

@@ -350,6 +350,7 @@ class Control:
         if self.mode != "AUTO":
             self.auto.reset()
             self.guard.reset()
+        back = self.cut.back_wheels(front.robot, self.views["rear"].robot)      # 막은 뒤 후진하는 모터값 (후진 중이 아니면 None)
         if self.mode == "STOP" or not front.ready:      # 전방 각도 보정 중에도 정지
             return
         if self.mode == "AUTO":
@@ -368,6 +369,8 @@ class Control:
             if self.guard.why == "no_lane" and not self.guard._held:      # 막는 중이 아니면 라인을 놓친 처리는 driving.py에 맡김 (라인 끝: 반대쪽 카메라로 이어 가서 돌아섬)
                 guard = None
             self.wheels(self.auto.step(front.robot, rear.robot, guard))
+        elif back is not None:
+            self.wheels(back)
         elif not self.cut.active:      # 끼어드는 중이 아님 → 추종
             self.wheels(self.follow.step(front.data, self.cut.side_d))
         else:

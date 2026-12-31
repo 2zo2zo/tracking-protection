@@ -21,6 +21,7 @@ import math
 import time
 
 from .avoid import ConeAvoider
+from .back_drive import BackDrive
 from .back_line import BackLine
 from .command import Command, valid
 from .config import (LANE_INSIDE, LANE_MARGIN, FAST_SPEED, NORMAL_SPEED, LANE_OK_FRAMES, LANE_COAST, RETURN_GAP, AWAY_GAP, RETURN_FRAMES,
@@ -42,6 +43,7 @@ class CutIn:
         use_rear: 후면 카메라를 쓸지. True면 뒤에 있는 작업자(worker_x 음수)도 후진해서 막고, 뒤에 사람이 있거나 후면 값이 없으면 후진하지 않음."""
         self._rear = RearWatch() if use_rear else None
         self._line = BackLine()   # 복귀할 때 후면 카메라로 테이프 따라가기
+        self._drive = BackDrive()     # 막은 뒤 후진할 때의 바퀴 (모드 2 driving 코드를 베낀 것)
         self.psi = None           # 테이프를 따라 후진하는 중 후면 카메라로 잰 로봇 각도 [rad]. None = 전방 카메라 값을 쓸 것
         self.rear_why = ""        # 후진을 멈춘 이유 ("" = 안 멈춤)
         self._behind = False      # 막을 작업자를 마지막으로 본 곳이 로봇 뒤인지
@@ -88,6 +90,17 @@ class CutIn:
     def dodging(self):
         """후진하며 라바콘을 피하는 중이면 움직이는 쪽, 아니면 ""."""
         return self._avoid.dodging if self.state == "LINE" else ""
+
+    def back_wheels(self, front, rear):
+        """막은 뒤 후진 중(BACK, LINE)이면 모터값 4개, 아니면 None. step() 다음에 매번 부름. front, rear = auto/driving의 lane_robot() 결과.
+        차선 가운데로 옮겨 테이프 끝까지 후진 (back_drive.py). 끝에 닿으면 끼어들기 끝."""
+        if self.state not in ("BACK", "LINE"):
+            self._drive.reset()
+            return None
+        values = self._drive.step(front, rear, stop=not (self._cmd and self._cmd.speed))
+        if self._drive.done:
+            self.release()
+        return values
 
     def close(self):
         """LED 끄기."""

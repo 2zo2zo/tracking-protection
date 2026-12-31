@@ -24,14 +24,15 @@ HEF = HERE / "yolov8n_cone81_640.hef"
 NAMES = {0: "person", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck", 80: "cone"}      # 쓰는 종류 (모델은 81개: 0~79 = COCO, 80 = 라바콘)
 LABELS = [NAMES.get(i, str(i)) for i in range(81)]
 CALIB = HERE.parent / "coordinate" / "calib_front.npz"
-SCORE = 0.5     # 이보다 확신이 낮으면 무시
+SCORE = 0.5     # 이보다 확신이 낮으면 무시 (사람, 라바콘)
+CAR_SCORE = 0.3 # ★ 차량의 기준. 어두우면 정면 점수가 0.5 아래로 떨어져 낮춤 (임시값). 차가 아닌 것을 차로 보면 올리고, 놓치면 내림
 EDGE = 0.015    # 사람, 차량의 아래쪽이 화면 끝에서 이만큼(화면 높이의 비율) 안이면 화면 밖으로 잘린 것으로 봄
 
 
 class ConeLength:
     def __init__(self):
         self.H = np.load(CALIB)["H"]                        # 화면 위치 → 바닥 위치
-        self.yolo = HailoYolo(hef_path=str(HEF), score_th=SCORE, labels=LABELS)
+        self.yolo = HailoYolo(hef_path=str(HEF), score_th=min(SCORE, CAR_SCORE), labels=LABELS)
         self.close = self.yolo.close
         self.seen = []                                      # 마지막 화면에서 찾은 것 모두
 
@@ -42,7 +43,7 @@ class ConeLength:
         square = cv2.copyMakeBorder(frame, pad, pad, 0, 0, cv2.BORDER_CONSTANT, value=(114, 114, 114))
         self.seen = []
         for label, score, (x1, y1, x2, y2) in self.yolo.detect(square):
-            if label in NAMES.values():
+            if label in NAMES.values() and score >= (SCORE if label in ("person", "cone") else CAR_SCORE):
                 top, foot = max(0, y1 - pad), min(h, y2 - pad)
                 if label != "cone" and foot > h * (1 - EDGE):       # 채운 회색 때문에 몇 px 짧게 나옴 → 끝에 붙여야 좌표 계산이 발이 잘린 것을 앎
                     foot = h

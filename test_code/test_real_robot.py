@@ -1927,7 +1927,7 @@ def default_person_weights():
         Path.cwd(),
         Path.home(),
     )
-    for filename in ("yolov8n.pt", "yolov8n.onnx"):
+    for filename in ("yolov8n_cone81_640.onnx", "yolov8n.pt", "yolov8n.onnx"):
         for directory in directories:
             p = directory / filename
             if p.is_file():

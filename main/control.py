@@ -308,25 +308,18 @@ class Control:
         self.web_on, self.web_seq = False, None      # 지금 모드를 웹에서 켰는지, 마지막으로 처리한 요청 번호
 
     def load_yolo(self):
-        """사람과 라바콘을 찾는 AI 칩 모델 두 개. 라바콘은 AUTO일 때만 찾고, 켜지 못해도 사람은 계속 찾음."""
-        from hailo_yolo import HailoYolo             # 키트의 YOLOv8 (AI 칩)
-        yolo, cone = HailoYolo(), None
+        """사람, 차량, 라바콘을 한 번에 찾는 AI 칩 모델 하나. 라바콘은 AUTO일 때만 씀. 켜지 못하면 키트의 기본 모델로 사람과 차량만 찾음."""
         try:
             from dataset.coneleng import ConeLength
-            cone = ConeLength()
+            yolo, self.cone_off = ConeLength(), False
         except Exception as e:
-            print(f"[control] 라바콘 찾기를 못 켬 → AUTO에서 라바콘을 피하지 못함: {e}", flush=True)
-        self.cone_off = cone is None
+            print(f"[control] 합친 모델을 못 켬 → AUTO에서 라바콘을 피하지 못함: {e}", flush=True)
+            from hailo_yolo import HailoYolo         # 키트의 YOLOv8 (AI 칩)
+            yolo, self.cone_off = HailoYolo(), True
 
         def detect(frame):
-            found = [d for d in yolo.detect(frame) if d[0] in KINDS]
-            return found + find_cones(cone, frame) if cone and self.mode == "AUTO" else found
-
-        def close():
-            yolo.close()
-            if cone:
-                cone.close()
-        return detect, close
+            return [d for d in yolo.detect(frame) if d[0] in KINDS or d[0] == "cone" and self.mode == "AUTO"]
+        return detect, yolo.close
 
     def set_mode(self, mode):
         if mode != "STOP" and (self.bot.on or self.bot.pressed):

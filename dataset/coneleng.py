@@ -20,22 +20,38 @@ from hailo_yolo import HailoYolo
 from communication.interface import send
 from communication.topics import CONES
 
-HEF = HERE / "best_cone.hef"
+HEF = HERE / "yolov8n_cone81_640.hef"
+NAMES = {0: "person", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck", 80: "cone"}      # 쓰는 종류 (모델은 81개: 0~79 = COCO, 80 = 라바콘)
+LABELS = [NAMES.get(i, str(i)) for i in range(81)]
 CALIB = HERE.parent / "coordinate" / "calib_front.npz"
 SCORE = 0.5     # 이보다 확신이 낮으면 무시
-PAD = 80        # 640x480 화면 위아래를 채워 640x640으로 만듦 (학습 때처럼 비율 유지) [px]
+EDGE = 0.015    # 사람, 차량의 아래쪽이 화면 끝에서 이만큼(화면 높이의 비율) 안이면 화면 밖으로 잘린 것으로 봄
 
 
 class ConeLength:
     def __init__(self):
         self.H = np.load(CALIB)["H"]                        # 화면 위치 → 바닥 위치
-        self.yolo = HailoYolo(hef_path=str(HEF), score_th=SCORE, labels=["cone"])
+        self.yolo = HailoYolo(hef_path=str(HEF), score_th=SCORE, labels=LABELS)
         self.close = self.yolo.close
+        self.seen = []                                      # 마지막 화면에서 찾은 것 모두
+
+    def detect(self, frame):
+        """화면 하나 → 사람, 차량, 라바콘 네모칸 [(이름, 점수, (x1, y1, x2, y2))]. 한 번에 모두 찾음."""
+        h, w = frame.shape[:2]
+        pad = (w - h) // 2                                  # 위아래를 채워 정사각형으로 만듦 (학습 때처럼 비율 유지) [px]
+        square = cv2.copyMakeBorder(frame, pad, pad, 0, 0, cv2.BORDER_CONSTANT, value=(114, 114, 114))
+        self.seen = []
+        for label, score, (x1, y1, x2, y2) in self.yolo.detect(square):
+            if label in NAMES.values():
+                top, foot = max(0, y1 - pad), min(h, y2 - pad)
+                if label != "cone" and foot > h * (1 - EDGE):       # 채운 회색 때문에 몇 px 짧게 나옴 → 끝에 붙여야 좌표 계산이 발이 잘린 것을 앎
+                    foot = h
+                self.seen.append((label, score, (x1, top, x2, foot)))
+        return self.seen
 
     def boxes(self, frame):
-        """화면 하나 → 라바콘 네모칸만 [(이름, 점수, (x1, y1, x2, y2))]. 거리 없음, 보내지 않음 (후방 카메라용)."""
-        square = cv2.copyMakeBorder(frame, PAD, PAD, 0, 0, cv2.BORDER_CONSTANT, value=(114, 114, 114))
-        return [(label, score, (x1, y1 - PAD, x2, y2 - PAD)) for label, score, (x1, y1, x2, y2) in self.yolo.detect(square)]
+        """화면 하나 → 라바콘 네모칸만. 거리 없음, 보내지 않음 (후방 카메라용)."""
+        return [d for d in self.detect(frame) if d[0] == "cone"]
 
     def find(self, mq, frame, t):
         """전방 화면에서 찾아 보내고 돌려줌. 가까운 순서, 거리를 모르는 것(d None)이 맨 앞."""

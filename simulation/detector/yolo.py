@@ -6,6 +6,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 COCO = {0: "person", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}     # 설계서가 정한 종류만
+COCO_CONE = "coco+cone"      # 종류를 이렇게 적으면 COCO 80종 뒤에 라바콘(80번)을 더한 81종 모델
 GROUPS = {"person": 0, "cone": 1}       # 겹친 박스를 따로 지울 묶음. 나머지는 차량
 
 
@@ -13,6 +14,8 @@ def classes_of(labels):
     """쓸 종류 {번호: 이름}. labels = 모델을 학습한 순서의 이름들, 없으면 COCO 80종."""
     if not labels:
         return COCO
+    if labels == COCO_CONE:
+        return {**COCO, 80: "cone"}
     wrong = [k for k in labels if k != "cone" and k not in COCO.values()]
     if wrong:
         raise RuntimeError(f"모델의 종류 이름을 알 수 없습니다: {', '.join(map(str, wrong))} (config.yaml의 DETECTOR)")
@@ -25,8 +28,9 @@ def limits(d, classes):
 
 
 def check_count(classes, labels, count):
-    if labels and len(classes) != count:
-        raise RuntimeError(f"모델의 종류는 {count}가지인데 config.yaml의 DETECTOR에는 {len(classes)}가지가 적혀 있습니다.")
+    want = 81 if labels == COCO_CONE else len(classes)
+    if labels and want != count:
+        raise RuntimeError(f"모델의 종류는 {count}가지인데 config.yaml의 DETECTOR에는 {want}가지가 적혀 있습니다.")
 
 
 def clip(box, w, h):
@@ -119,7 +123,7 @@ class HailoYolo:
     def __init__(self, d):
         from picamera2.devices import Hailo
         self.classes = classes_of(d.get("HEF_LABELS"))
-        self.net = Hailo(d["HEF_MODEL"])
+        self.net = Hailo(str(ROOT / d["HEF_MODEL"]))
         self.size = self.net.get_input_shape()[:2]
         self.conf = limits(d, self.classes)
         self.labels = d.get("HEF_LABELS")
